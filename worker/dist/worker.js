@@ -290,7 +290,15 @@ export default {
       const r = await poll(env);
       return new Response(JSON.stringify(r), { headers: cors });
     }
-    return new Response(JSON.stringify({ ok: true, app: "IMAP Crash Tracker" }), { headers: cors });
+    // Health check: shows which settings are saved (never their values).
+    const k = url.searchParams.get("key");
+    return new Response(JSON.stringify({
+      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06c",
+      settings: {
+        DRIVENC_KEY: !!env.DRIVENC_KEY, ADMIN_KEY: !!env.ADMIN_KEY, VAPID_PRIVATE_JWK: !!env.VAPID_PRIVATE_JWK,
+        ...(k != null ? { keyMatches: !!env.ADMIN_KEY && k === env.ADMIN_KEY, keyLengthSent: k.length, keyLengthSaved: (env.ADMIN_KEY || "").length } : {}),
+      },
+    }), { headers: cors });
   },
 };
 

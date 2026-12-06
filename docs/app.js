@@ -42,10 +42,8 @@ const POLL_MS = 30000;
   });
   $("f").addEventListener("submit", e => {
     e.preventDefault();
-    const name = $("name").value.trim();
-    if (!name) return $("err").textContent = "Enter your name.";
-    if (!pickRoute) return $("err").textContent = "Pick your route.";
-    me = { name, group: pickGroup, route: pickRoute };
+    if (!pickRoute) return $("err").textContent = "Pick your zone.";
+    me = { group: pickGroup, route: pickRoute };
     store.set("imapct.me", me);
     unlockAudio();
     showBoard();
@@ -53,7 +51,6 @@ const POLL_MS = 30000;
   $("who").addEventListener("click", () => {
     clearInterval(timer); seen = null;
     store.del("imapct.me");
-    $("name").value = me?.name || "";
     me = null; showSignin();
   });
 
@@ -73,7 +70,7 @@ const POLL_MS = 30000;
   async function showBoard() {
     const { g, label } = routeInfo();
     $("signin").hidden = true; $("board").hidden = false;
-    $("who").style.display = ""; $("who").textContent = `${me.name.split(" ")[0]} · Change route`;
+    $("who").style.display = ""; $("who").textContent = "Change zone";
     $("rgroup").textContent = g.name + (g.note ? ` · ${g.note}` : "");
     $("rlabel").textContent = label;
     await loadTopics();

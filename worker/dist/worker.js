@@ -272,6 +272,21 @@ export default {
       await env.KV.put(await subKey(sub.endpoint), "1", { metadata: meta });
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
+    if (url.pathname === "/api/test-me" && req.method === "POST") {
+      // A phone asking for a test alert to itself (only phones already signed up).
+      const b = await req.json().catch(() => ({}));
+      const key = b.endpoint ? await subKey(b.endpoint) : "";
+      const rec = key ? await env.KV.getWithMetadata(key) : null;
+      const ph = rec?.metadata;
+      if (!ph?.e) return new Response(JSON.stringify({ error: "This phone isn't signed up for alerts yet." }), { status: 404, headers: cors });
+      if (!env.VAPID_PRIVATE_JWK) return new Response(JSON.stringify({ error: "Push key isn't set up on the server." }), { status: 500, headers: cors });
+      const route = ALL_ROUTES.find(r => r.id === ph.r);
+      const label = route ? `${zoneName(route)} · ${route.label}` : "your area (supervisor)";
+      const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a },
+        { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() }).catch(() => 0);
+      if (status === 404 || status === 410) await env.KV.delete(key);
+      return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
+    }
     if (url.pathname === "/api/unsubscribe" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
       if (b.endpoint) await env.KV.delete(await subKey(b.endpoint));

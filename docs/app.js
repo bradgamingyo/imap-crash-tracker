@@ -195,6 +195,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     btn.hidden = !["on", "off", "unknown"].includes(pushState);
     btn.textContent = pushState === "on" ? "Turn off phone alerts" : "Turn on phone alerts";
     btn.classList.toggle("hot", pushState !== "on");
+    $("testPush").hidden = pushState !== "on";
     note.textContent = "";
     if (pushState === "on") msg.textContent = "Phone alerts are on for this phone. You'll get one when a crash is reported on your zone.";
     else if (pushState === "ios-install") msg.innerHTML = "On iPhone, add the app to your Home Screen first: tap <b>Share</b> → <b>Add to Home Screen</b>, open it from the new icon, then turn on phone alerts here.";
@@ -234,6 +235,22 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     catch (e) { $("pushNote").textContent = "Couldn't change phone alerts: " + (e?.message || "try again"); }
     $("pushBtn").disabled = false;
     paintPush();
+  });
+  $("testPush").addEventListener("click", async () => {
+    const b = $("testPush");
+    b.disabled = true; $("pushNote").textContent = "Sending a test alert to this phone…";
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) throw new Error("phone alerts aren't on");
+      await savePush();   // make sure the server has this phone on the current zone
+      const r = await fetch(`${API_BASE}/api/test-me`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint }) });
+      const j = await r.json().catch(() => ({}));
+      $("pushNote").textContent = j.ok ? "Test sent. It should pop up in a few seconds (lock your phone to see it)." : "Test didn't go through: " + (j.error || "status " + (j.status || r.status));
+    } catch (e) {
+      $("pushNote").textContent = "Test didn't go through: " + (e?.message || "try again");
+    }
+    b.disabled = false;
   });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
   else refreshPush();

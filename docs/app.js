@@ -5,6 +5,8 @@ import { GROUPS, ALL_ROUTES, zoneName } from "./routes.js";
 // Leave empty to run with sample crashes.
 const API_BASE = "https://imap-crash-tracker1.bradgamingyo.workers.dev";
 const POLL_MS = 30000;
+// Public push key (its private half is the VAPID_PRIVATE_JWK secret in Cloudflare).
+const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxjkvQU5aOsG707VwHaMklDFWCLbVWu4";
 
 {
   const $ = id => document.getElementById(id);
@@ -20,7 +22,6 @@ const POLL_MS = 30000;
   let pickRoute = me?.route || null;
   let seen = null;            // crash ids already alerted on (null = first load, don't beep)
   let timer = null;
-  let topics = null;
   let audio = null;
 
   // ---------- sign in ----------
@@ -73,22 +74,11 @@ const POLL_MS = 30000;
     $("who").style.display = ""; $("who").textContent = "Change zone";
     $("rgroup").textContent = g.name + (g.note ? ` · ${g.note}` : "");
     $("rlabel").textContent = label;
-    await loadTopics();
+    paintPush();
+    if (pushState === "on") savePush().catch(() => {});   // keep this phone on the zone it just picked
     await refresh();
     clearInterval(timer);
     timer = setInterval(refresh, POLL_MS);
-  }
-
-  async function loadTopics() {
-    let server = "https://ntfy.sh", t = `imap-ct-${me.route}`;
-    if (API_BASE) {
-      try {
-        topics = topics || await (await fetch(`${API_BASE}/api/topics`)).json();
-        server = topics.server; t = topics.topics[me.route] || t;
-      } catch {}
-    }
-    $("ntfy").href = `${server}/${t}`;
-    $("topic").textContent = t;
   }
 
   async function getCrashes() {
@@ -183,13 +173,70 @@ const POLL_MS = 30000;
     } catch {}
   }
   $("test").addEventListener("click", () => { unlockAudio(); beep(); try { navigator.vibrate?.(300); } catch {} });
-  $("notif").addEventListener("click", async () => {
+  // ---------- phone alerts (web push, same as the IMAP Recognition Board) ----------
+  let pushState = "unknown";
+  const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isStandalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const b64uToBytes = (s) => { let t = s.replace(/-/g, "+").replace(/_/g, "/"); while (t.length % 4) t += "="; return Uint8Array.from(atob(t), (c) => c.charCodeAt(0)); };
+
+  async function refreshPush() {
+    if (!pushSupported()) pushState = isIOS() && !isStandalone() ? "ios-install" : "unsupported";
+    else if (Notification.permission === "denied") pushState = "denied";
+    else {
+      try { const reg = await navigator.serviceWorker.ready; pushState = (await reg.pushManager.getSubscription()) ? "on" : "off"; }
+      catch { pushState = "off"; }
+    }
+    paintPush();
+  }
+  function paintPush() {
+    const btn = $("pushBtn"), msg = $("pushMsg"), note = $("pushNote");
+    btn.hidden = !["on", "off", "unknown"].includes(pushState);
+    btn.textContent = pushState === "on" ? "Turn off phone alerts" : "Turn on phone alerts";
+    btn.classList.toggle("hot", pushState !== "on");
+    note.textContent = "";
+    if (pushState === "on") msg.textContent = "Phone alerts are on for this phone. You'll get one when a crash is reported on your zone.";
+    else if (pushState === "ios-install") msg.innerHTML = "On iPhone, add the app to your Home Screen first: tap <b>Share</b> → <b>Add to Home Screen</b>, open it from the new icon, then turn on phone alerts here.";
+    else if (pushState === "denied") msg.textContent = "Alerts are blocked for this app. Allow notifications for it in your phone's settings, then come back here.";
+    else if (pushState === "unsupported") msg.textContent = "This browser can't get phone alerts. Keep the app open for sound alerts.";
+    else msg.textContent = "Get an alert on this phone when a crash is reported on your zone, even when the app is closed.";
+  }
+  async function savePush() {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(VAPID_PUBLIC) });
+    const r = await fetch(`${API_BASE}/api/subscribe`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ route: me.route, sub: sub.toJSON() }),
+    });
+    if (!r.ok) throw new Error("server said " + r.status);
+  }
+  async function pushOn() {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") { pushState = perm === "denied" ? "denied" : "off"; return; }
+    await savePush();
+    pushState = "on";
+  }
+  async function pushOff() {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) {
+      fetch(`${API_BASE}/api/unsubscribe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {});
+      await sub.unsubscribe();
+    }
+    pushState = "off";
+  }
+  $("pushBtn").addEventListener("click", async () => {
     unlockAudio();
-    try {
-      const p = await Notification.requestPermission();
-      $("notif").textContent = p === "granted" ? "Browser alerts on" : "Browser blocked alerts";
-    } catch { $("notif").textContent = "Not available here"; }
+    $("pushBtn").disabled = true;
+    try { pushState === "on" ? await pushOff() : await pushOn(); }
+    catch (e) { $("pushNote").textContent = "Couldn't change phone alerts: " + (e?.message || "try again"); }
+    $("pushBtn").disabled = false;
+    paintPush();
   });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
+  else refreshPush();
+
   document.addEventListener("click", unlockAudio, { once: true });
 
   // ---------- sample data (used until the worker is connected) ----------

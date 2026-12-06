@@ -222,10 +222,20 @@ function matchEvent(ev, loc) {
 // ---------------- worker ----------------
 // IMAP Crash Tracker — alert worker (Cloudflare Workers, free plan).
 // Every minute: pull DriveNC events, keep the crashes, match them to IMAP routes,
-// push a phone alert (ntfy) to each matching route, and serve the list to the web app.
+// send a phone alert (web push, same system as the IMAP Recognition Board) to every phone
+// signed up for a matching zone, and serve the crash list to the web app.
+//
+// Settings (Cloudflare > Worker > Settings > Variables and Secrets):
+//   DRIVENC_KEY        (Secret)  DriveNC developer key
+//   ADMIN_KEY          (Secret)  password for /api/poll
+//   VAPID_PRIVATE_JWK  (Secret)  private push key (matches VAPID_PUBLIC below)
+//   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
+// Public half of the push key; the app uses the same value (docs/app.js).
+const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxjkvQU5aOsG707VwHaMklDFWCLbVWu4";
+const APP_URL = "https://bradgamingyo.github.io/imap-crash-tracker/";
 // NCDOT's public layer of the green mile-marker signs (point per sign, with SignMP).
 const MILE_MARKERS = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query";
 
@@ -238,7 +248,8 @@ export default {
     const url = new URL(req.url);
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOW_ORIGIN || "*",
-      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
     };
@@ -249,12 +260,22 @@ export default {
       // Public list: just the crashes and when we last checked.
       return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked }), { headers: cors });
     }
-    if (url.pathname === "/api/topics") {
-      // Lets the web app build each driver's "get phone alerts" link.
-      const prefix = env.NTFY_PREFIX || "imap-ct";
-      const topics = Object.fromEntries(ALL_ROUTES.map(r => [r.id, `${prefix}-${r.id}`]));
-      for (const g of GROUPS) topics[`${g.id}-all`] = `${prefix}-${g.id}-all`;
-      return new Response(JSON.stringify({ server: env.NTFY_SERVER || "https://ntfy.sh", topics }), { headers: cors });
+    if (url.pathname === "/api/subscribe" && req.method === "POST") {
+      // A phone turning on alerts (or changing zone). One record per phone.
+      const b = await req.json().catch(() => ({}));
+      const ok = ALL_ROUTES.some(r => r.id === b.route) || GROUPS.some(g => b.route === `${g.id}-all`);
+      const sub = b.sub || {};
+      if (!ok || !/^https:\/\//.test(sub.endpoint || "") || !sub.keys?.p256dh || !sub.keys?.auth) {
+        return new Response(JSON.stringify({ error: "bad request" }), { status: 400, headers: cors });
+      }
+      const meta = { r: b.route, e: sub.endpoint, p: sub.keys.p256dh, a: sub.keys.auth };
+      await env.KV.put(await subKey(sub.endpoint), "1", { metadata: meta });
+      return new Response(JSON.stringify({ ok: true }), { headers: cors });
+    }
+    if (url.pathname === "/api/unsubscribe" && req.method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      if (b.endpoint) await env.KV.delete(await subKey(b.endpoint));
+      return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
     if (url.pathname === "/api/poll" && url.searchParams.get("key") === env.ADMIN_KEY && env.ADMIN_KEY) {
       const r = await poll(env);
@@ -282,7 +303,7 @@ async function poll(env) {
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
-  const sends = [];
+  const sends = [];         // { rid, msg } to deliver
   for (const c of crashes) {
     const key = c.id;
     const before = alerted[key] || { routes: [], closed: false };
@@ -294,20 +315,20 @@ async function poll(env) {
     for (const rid of new Set(targets)) {
       // Weekend crews: only on Sat/Sun, and only when lanes are blocked or the road is closed.
       if (rid.startsWith("wk-") && !weekendOk) { held.add(rid); continue; }
-      sends.push(push(env, rid, c, c.possible.includes(rid), nowClosed));
+      sends.push({ rid, msg: message(rid, c, c.possible.includes(rid), nowClosed) });
     }
     // Supervisors: one alert per crash for the group.
     const groups = new Set([...c.routes, ...c.possible].map(rid => rid.split("-")[0]));
     if (!alerted[key]) for (const g of groups) {
       if (g === "wk" && !weekendOk) continue;
-      sends.push(push(env, `${g}-all`, c, !c.routes.length, false));
+      sends.push({ rid: `${g}-all`, msg: message(`${g}-all`, c, !c.routes.length, false) });
     }
     alerted[key] = {
       routes: [...new Set([...before.routes, ...c.routes, ...c.possible])].filter(r => !held.has(r)),
       closed: c.closed,
     };
   }
-  await Promise.allSettled(sends);
+  const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
 
   // Forget crashes that cleared.
   const live = new Set(crashes.map(c => c.id));
@@ -322,30 +343,106 @@ async function poll(env) {
                   JSON.stringify(prev.locs || {}) !== JSON.stringify(locs) ||
                   Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
   if (changed) await env.KV.put("state", JSON.stringify(next));
-  return { crashes: crashes.length, alertsSent: sends.length, wrote: changed };
+  return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
 }
 
-function push(env, rid, c, maybe, closure) {
-  const prefix = env.NTFY_PREFIX || "imap-ct";
-  const server = env.NTFY_SERVER || "https://ntfy.sh";
+function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
-  const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null, c.county && `${c.county} Co.`]
-    .filter(Boolean).join(" · ");
-  const title = closure ? `ALL LANES CLOSED – ${where}`
+  const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
+  const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `Crash in your area – ${where}`
-    : maybe ? `Possible crash on your road – ${where}` : `Crash on your route – ${where}`;
-  const body = [c.desc, c.lanes && `Lanes: ${c.lanes}`, route ? `${zoneName(route)}: ${route.label}` : "Supervisor alert"]
-    .filter(Boolean).join("\n");
-  const headers = {
-    Title: title.slice(0, 250),
-    Priority: closure || !maybe ? "high" : "default",
-    Tags: closure ? "rotating_light" : "car",
-  };
-  if (Number.isFinite(c.lat) && Number.isFinite(c.lon)) {
-    headers.Click = `https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}`;
+    : maybe ? `Possible crash on your road – ${where}` : `🚨 Crash on your route – ${where}`;
+  const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
+    .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
+  return { title, body, url: APP_URL, tag: `crash-${c.id}` };
+}
+
+// Send each alert to every phone signed up for that zone.
+// Phones live in KV as "sub:<hash>" with the subscription in the key's metadata,
+// so one list call loads them all (KV free plan: 1,000 lists a day; we only list when there's an alert).
+async function deliver(env, sends) {
+  if (!env.VAPID_PRIVATE_JWK) return { phones: 0, sent: 0, removed: 0, note: "VAPID_PRIVATE_JWK not set" };
+  const phones = [];
+  let cursor;
+  do {
+    const page = await env.KV.list({ prefix: "sub:", cursor });
+    for (const k of page.keys) if (k.metadata?.e) phones.push({ key: k.name, ...k.metadata });
+    cursor = page.list_complete ? null : page.cursor;
+  } while (cursor);
+  let sent = 0, removed = 0;
+  for (const { rid, msg } of sends) {
+    for (const ph of phones.filter(p => p.r === rid)) {
+      const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a }, msg).catch(() => 0);
+      if (status === 404 || status === 410) { removed++; await env.KV.delete(ph.key); }
+      else if (status >= 200 && status < 300) sent++;
+    }
   }
-  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
-  return fetch(`${server}/${prefix}-${rid}`, { method: "POST", headers, body });
+  return { phones: phones.length, sent, removed };
+}
+
+async function subKey(endpoint) {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint)));
+  return "sub:" + [...h.slice(0, 16)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/* ---------- Web Push (RFC 8291 + VAPID), same as the IMAP Board's push worker ---------- */
+const te = new TextEncoder();
+const enc = (s) => te.encode(s);
+const b64u = {
+  enc: (buf) => { let s = ""; new Uint8Array(buf).forEach((b) => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); },
+  dec: (str) => { let s = str.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "="; return Uint8Array.from(atob(s), (c) => c.charCodeAt(0)); },
+};
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0; parts.forEach((p) => { out.set(p, o); o += p.length; });
+  return out;
+}
+async function hkdf(salt, ikm, info, len) {
+  const key = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, key, len * 8));
+}
+async function encryptPayload(sub, text) {
+  const uaPub = b64u.dec(sub.p256dh), authSecret = b64u.dec(sub.auth);
+  const as = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey("raw", as.publicKey));
+  const uaKey = await crypto.subtle.importKey("raw", uaPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, as.privateKey, 256));
+  const ikm = await hkdf(authSecret, shared, concat(enc("WebPush: info\0"), uaPub, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdf(salt, ikm, enc("Content-Encoding: nonce\0"), 12);
+  const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, key, concat(enc(text), new Uint8Array([2]))));
+  const header = new Uint8Array(21 + asPub.length);
+  header.set(salt, 0);
+  new DataView(header.buffer).setUint32(16, 4096);
+  header[20] = asPub.length;
+  header.set(asPub, 21);
+  return concat(header, ct);
+}
+let signingKey = null;
+async function vapidHeader(env, endpoint) {
+  if (!signingKey) signingKey = await crypto.subtle.importKey("jwk", JSON.parse(env.VAPID_PRIVATE_JWK), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const head = b64u.enc(enc(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const claims = b64u.enc(enc(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: env.VAPID_SUBJECT || "mailto:jbuchanan@incidentclear.com" })));
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, signingKey, enc(head + "." + claims));
+  return `vapid t=${head}.${claims}.${b64u.enc(sig)}, k=${VAPID_PUBLIC}`;
+}
+async function sendPush(env, sub, msg) {
+  const payload = JSON.stringify({ ...msg, body: String(msg.body || "").slice(0, 300) });
+  const body = await encryptPayload(sub, payload);
+  const r = await fetch(sub.endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: await vapidHeader(env, sub.endpoint),
+      "Content-Encoding": "aes128gcm",
+      "Content-Type": "application/octet-stream",
+      TTL: "3600",
+      Urgency: "high",
+    },
+    body,
+  });
+  return r.status;
 }
 
 // Nearest NCDOT mile-marker sign within 2 km of the crash, preferring the road the report names.

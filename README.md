@@ -8,7 +8,7 @@ Alerts IMAP drivers the moment a crash is reported on their route.
 ## How it works
 
 ```
-DriveNC feed ──every minute──▶ Cloudflare Worker ──▶ ntfy push to each matching route (phone alert)
+DriveNC feed ──every minute──▶ Cloudflare Worker ──▶ web push to every phone signed up for a matching zone
                                      │
                                      └──▶ /api/crashes ──▶ web app (drivers sign in, pick route, live list + beep)
 ```
@@ -30,7 +30,7 @@ Sign up at https://www.drivenc.gov/developers and request a developer key. The f
 ### 2. Alert worker (deploys from this repo)
 1. Cloudflare → **Workers & Pages** → open the `imap-crash-tracker1` worker → **Settings → Build → Connect** → pick GitHub repo `bradgamingyo/imap-crash-tracker`, branch `main`, leave the build settings as they are → **Connect**.
 2. It builds and deploys within a minute or two. Cloudflare reads `wrangler.toml` and creates the storage itself.
-3. Worker → **Settings → Variables and Secrets**: add `DRIVENC_KEY` (Secret), `ADMIN_KEY` (Secret), `NTFY_PREFIX` (Text).
+3. Worker → **Settings → Variables and Secrets**: add `DRIVENC_KEY` (Secret), `ADMIN_KEY` (Secret) and `VAPID_PRIVATE_JWK` (Secret: the private push key that matches `VAPID_PUBLIC` in the code).
 4. Test: `https://imap-crash-tracker1.bradgamingyo.workers.dev/api/poll?key=<ADMIN_KEY>`.
 
 Every push to `main` redeploys the worker automatically.
@@ -40,13 +40,13 @@ GitHub repo → **Settings → Pages** → Source: *Deploy from a branch*, branc
 The app is then at https://bradgamingyo.github.io/imap-crash-tracker/
 
 ### 4. Drivers
-1. Open the site, enter name, pick area and route, tap **Start shift**.
-2. Install the free **ntfy** app (iPhone/Android) and tap **Subscribe in ntfy** so alerts arrive with the phone locked.
-3. Supervisors pick **Supervisor – every route in this area**.
+1. Open https://bradgamingyo.github.io/imap-crash-tracker/ and add it to the Home Screen (required on iPhone for alerts).
+2. Open it from the icon, pick area and zone, tap **Continue**.
+3. Tap **Turn on phone alerts** and allow notifications.
+Changing zone later moves that phone's alerts to the new zone automatically.
 
 ## Things to know
 - DriveNC only lists crashes NCDOT/SHP have entered, so there can be a few minutes' delay from the first 911 call. Scanner audio (phase 2) closes that gap for unencrypted local channels; most NC SHP talkgroups on VIPER are encrypted.
-- ntfy.sh topics are public to anyone who knows the name – keep `NTFY_PREFIX` private, or run a private ntfy server and set `NTFY_SERVER` + `NTFY_TOKEN`.
 - `/api/crashes` shows each crash's mile marker and where it came from (`mpFrom`: `sign` or `text`) so you can spot-check matches.
 - After editing `docs/routes.js` or `worker/src/index.js`, rebuild the paste-in file (or ask Claude to).
 - Route sheet line "I-40 MM 163 to 270" was copied as written; fix it in `routes.js` if it's a typo. I-485 "MM 67–23" is treated as wrapping past MM 0.

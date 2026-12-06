@@ -154,14 +154,13 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   </details>
 
   <div class="alerts">
-    <h3>Alerts when the app is closed</h3>
-    <p>This page beeps and buzzes while it's open. To get alerts with your phone locked, install the free <b>ntfy</b> app, then tap below to subscribe to your route.</p>
+    <h3>Phone alerts</h3>
+    <p id="pushMsg">Get an alert on this phone when a crash is reported on your zone, even when the app is closed.</p>
     <div class="row">
-      <a id="ntfy" class="btn hot" href="#">Subscribe in ntfy</a>
-      <button id="notif" type="button">Turn on browser alerts</button>
+      <button id="pushBtn" class="btn hot" type="button">Turn on phone alerts</button>
       <button id="test" type="button">Test sound</button>
     </div>
-    <p class="small">Topic: <code id="topic">–</code></p>
+    <p class="small" id="pushNote"></p>
   </div>
 </section>
 </div></main>

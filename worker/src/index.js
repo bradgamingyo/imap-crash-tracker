@@ -2,7 +2,7 @@
 // Every minute: pull DriveNC events, keep the crashes, match them to IMAP routes,
 // push a phone alert (ntfy) to each matching route, and serve the list to the web app.
 
-import { GROUPS, ALL_ROUTES, ALIASES, isCrash, matchEvent } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, isCrash, matchEvent, zoneName, blocksLanes, isWeekendNow } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 // NCDOT's public layer of the green mile-marker signs (point per sign, with SignMP).
@@ -68,13 +68,23 @@ async function poll(env) {
     const fresh = [...c.routes, ...c.possible].filter(r => !before.routes.includes(r));
     const nowClosed = c.closed && !before.closed;
     const targets = nowClosed ? [...c.routes, ...c.possible] : fresh;
+    const weekendOk = isWeekendNow() && blocksLanes(c);
+    const held = new Set();   // weekend routes not alerted yet (may qualify later)
     for (const rid of new Set(targets)) {
+      // Weekend crews: only on Sat/Sun, and only when lanes are blocked or the road is closed.
+      if (rid.startsWith("wk-") && !weekendOk) { held.add(rid); continue; }
       sends.push(push(env, rid, c, c.possible.includes(rid), nowClosed));
     }
     // Supervisors: one alert per crash for the group.
     const groups = new Set([...c.routes, ...c.possible].map(rid => rid.split("-")[0]));
-    if (!alerted[key]) for (const g of groups) sends.push(push(env, `${g}-all`, c, !c.routes.length, false));
-    alerted[key] = { routes: [...new Set([...before.routes, ...c.routes, ...c.possible])], closed: c.closed };
+    if (!alerted[key]) for (const g of groups) {
+      if (g === "wk" && !weekendOk) continue;
+      sends.push(push(env, `${g}-all`, c, !c.routes.length, false));
+    }
+    alerted[key] = {
+      routes: [...new Set([...before.routes, ...c.routes, ...c.possible])].filter(r => !held.has(r)),
+      closed: c.closed,
+    };
   }
   await Promise.allSettled(sends);
 
@@ -103,7 +113,7 @@ function push(env, rid, c, maybe, closure) {
   const title = closure ? `ALL LANES CLOSED – ${where}`
     : !route ? `Crash in your area – ${where}`
     : maybe ? `Possible crash on your road – ${where}` : `Crash on your route – ${where}`;
-  const body = [c.desc, c.lanes && `Lanes: ${c.lanes}`, route ? `Zone ${route.zone}: ${route.label}` : "Supervisor alert"]
+  const body = [c.desc, c.lanes && `Lanes: ${c.lanes}`, route ? `${zoneName(route)}: ${route.label}` : "Supervisor alert"]
     .filter(Boolean).join("\n");
   const headers = {
     Title: title.slice(0, 250),

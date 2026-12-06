@@ -92,6 +92,26 @@ export const GROUPS = [
         seg: [["I-40", 123, 148]] },
     ],
   },
+  {
+    id: "wk",
+    name: "Weekends",
+    note: "Sat & Sun 8 AM – 6 PM · lane blockages and road closures only",
+    weekend: true,
+    box: { minLat: 34.9, maxLat: 36.7, minLon: -81.6, maxLon: -78.3 },
+    routes: [
+      { id: "wk-clt", name: "Charlotte", label: "I-85 Exit 29 (Sam Wilson Rd) – Exit 58 (Concord Pkwy)",
+        seg: [["I-85", 29, 58]] },
+      { id: "wk-cltx", name: "Charlotte Express", label: "I-485 Express Lanes MM 51–67",
+        seg: [["I-485", 51, 67]] },
+      { id: "wk-ws", name: "Winston-Salem", label: "I-40 Exit 184 (Lewisville-Clemmons Rd) – Exit 208 (Sandy Ridge Rd)",
+        seg: [["I-40", 184, 208]] },
+      // I-40/I-85 share the road here and use I-85 exit numbers.
+      { id: "wk-gso", name: "Greensboro", label: "I-40/I-85 Exit 135 (Rock Creek Dairy Rd) – I-85 South to Exit 113A (Liberty Rd)",
+        seg: [["I-85", 113, 135]] },
+      { id: "wk-ral", name: "Raleigh", label: "I-540",
+        seg: [["I-540", 0, 999]] },
+    ],
+  },
 ];
 
 // Other names a road shows up under in DriveNC reports.
@@ -102,7 +122,19 @@ export const ALIASES = {
   "I-74": "I-74",
 };
 
-export const ALL_ROUTES = GROUPS.flatMap(g => g.routes.map(r => ({ ...r, group: g.id })));
+export const ALL_ROUTES = GROUPS.flatMap(g => g.routes.map(r => ({ ...r, group: g.id, weekend: !!g.weekend })));
+
+// "Zone 301", or the weekend route's name.
+export const zoneName = r => r.zone ? `Zone ${r.zone}` : r.name || "";
+
+// Lanes actually blocked (not just a shoulder).
+export const blocksLanes = c => c.closed || (/lane/i.test(`${c.lanes} ${c.desc}`) && !/^\s*(left |right )?shoulder/i.test(c.lanes || ""));
+
+// Saturday or Sunday in North Carolina right now.
+export function isWeekendNow(d = new Date()) {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" }).format(d);
+  return day === "Sat" || day === "Sun";
+}
 
 // ---------- matching ----------
 

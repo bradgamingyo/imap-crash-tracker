@@ -1,5 +1,5 @@
 // IMAP Crash Tracker — driver app
-import { GROUPS, ALL_ROUTES } from "./routes.js";
+import { GROUPS, ALL_ROUTES, zoneName } from "./routes.js";
 
 // Address of your alert worker, e.g. "https://imap-crash-tracker.yourname.workers.dev".
 // Leave empty to run with sample crashes.
@@ -30,7 +30,7 @@ const POLL_MS = 30000;
     const g = GROUPS.find(x => x.id === pickGroup);
     const list = [...g.routes, { id: `${g.id}-all`, label: "Supervisor – every zone in this area" }];
     $("routes").innerHTML = list.map(r =>
-      `<button type="button" class="rt" data-r="${r.id}" aria-pressed="${r.id === pickRoute}"><span class="pin"></span><span>${r.zone ? `<b class="zn">Zone ${esc(r.zone)}</b> ` : ""}${esc(r.label)}</span></button>`).join("");
+      `<button type="button" class="rt" data-r="${r.id}" aria-pressed="${r.id === pickRoute}"><span class="pin"></span><span>${zoneName(r) ? `<b class="zn">${esc(zoneName(r))}</b> ` : ""}${esc(r.label)}</span></button>`).join("");
   }
   $("groups").addEventListener("click", e => {
     const b = e.target.closest("[data-g]"); if (!b) return;
@@ -67,7 +67,7 @@ const POLL_MS = 30000;
     const g = GROUPS.find(x => x.id === me.group);
     const sup = me.route.endsWith("-all");
     const r = sup ? null : ALL_ROUTES.find(x => x.id === me.route);
-    return { g, sup, r, label: sup ? `All ${g.name} zones` : r ? (r.zone ? `Zone ${r.zone} · ${r.label}` : r.label) : "Unknown route" };
+    return { g, sup, r, label: sup ? `All ${g.name} zones` : r ? (zoneName(r) ? `${zoneName(r)} · ${r.label}` : r.label) : "Unknown route" };
   }
 
   async function showBoard() {

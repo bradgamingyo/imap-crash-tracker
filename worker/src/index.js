@@ -12,6 +12,7 @@
 import { GROUPS, ALL_ROUTES, ALIASES, isCrash, matchEvent, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
+const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
 // Charlotte-Mecklenburg Police live 911 dispatch crashes (free, public, refreshed every ~3 minutes).
 const CMPD_FEED = "https://cmpdinfo.charlottenc.gov/api/v2.1/Traffic";
 // Public half of the push key; the app uses the same value (docs/app.js).
@@ -114,6 +115,9 @@ async function poll(env) {
     locs[String(ev.ID)] = await nearestMarker(ev);
   }));
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
+  // Attach the nearest working NCDOT traffic cameras to each crash.
+  const cams = await loadCameras(env);
+  for (const c of crashes) c.cams = nearestCameras(cams, c);
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
@@ -266,6 +270,49 @@ async function sendPush(env, sub, msg) {
   });
   return r.status;
 }
+
+// DriveNC camera list, cached in KV and refreshed every 6 hours (cameras rarely move).
+async function loadCameras(env) {
+  const cached = await env.KV.get("cams", "json");
+  if (cached && Date.now() - cached.at < 6 * 3600 * 1000) return cached.list;
+  try {
+    const r = await fetch(`${CAMERAS}?key=${encodeURIComponent(env.DRIVENC_KEY)}&format=json`);
+    if (!r.ok) return cached?.list || [];
+    const raw = await r.json();
+    const list = [];
+    for (const cam of raw || []) {
+      const v = (cam.Views || []).find(x => x.Status === "Enabled" && x.Url);
+      if (!v || !Number.isFinite(cam.Latitude)) continue;
+      list.push({
+        id: cam.Id, road: cam.Roadway || "", dir: cam.Direction || "", name: v.Description || cam.Location || "",
+        lat: Math.round(cam.Latitude * 1e5) / 1e5, lon: Math.round(cam.Longitude * 1e5) / 1e5,
+        img: v.Url, video: v.VideoUrl || "",
+      });
+    }
+    if (list.length) await env.KV.put("cams", JSON.stringify({ at: Date.now(), list }));
+    return list.length ? list : (cached?.list || []);
+  } catch {
+    return cached?.list || [];
+  }
+}
+
+// Up to 2 cameras within 3 km of the crash, cameras on the crash's own road first.
+function nearestCameras(list, c) {
+  if (!Number.isFinite(c.lat) || !list.length) return [];
+  const road = String(c.road || "").toUpperCase().replace(/\s+/g, "-");
+  return list
+    .map(cam => ({ cam, d: km(c.lat, c.lon, cam.lat, cam.lon) }))
+    .filter(x => x.d <= 3)
+    .sort((a, b) => ((b.cam.road.toUpperCase() === road) - (a.cam.road.toUpperCase() === road)) ||
+                    (sameDir(b.cam.dir, c.dir) - sameDir(a.cam.dir, c.dir)) || a.d - b.d)
+    .slice(0, 2)
+    .map(({ cam, d }) => ({ id: cam.id, name: cam.name, road: cam.road, dir: cam.dir, img: cam.img, video: cam.video, mi: Math.round(d * 0.621 * 10) / 10 }));
+}
+
+const sameDir = (camDir, crashDir) => {
+  const k = x => (String(x || "").toLowerCase().match(/north|south|east|west|inner|outer/) || [""])[0];
+  return k(camDir) !== "" && k(camDir) === k(crashDir) ? 1 : 0;
+};
 
 // CMPD 911 crashes, turned into the same shape as DriveNC events.
 // Only crashes whose address names a highway on our routes are kept, so a crash on a side

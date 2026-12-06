@@ -122,6 +122,12 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .card a{font-weight:800;color:var(--asph)}
 :root[data-theme=dark] .card a{color:var(--ice)}
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]) .card a{color:var(--ice)}}
+.cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin:4px 0 12px}
+.cam{margin:0;background:#000;border-radius:10px;overflow:hidden}
+.cam.off{display:none}
+.cam img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#111}
+.cam figcaption{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between;padding:8px 10px;color:#fff;font-size:13px;background:#0b1626}
+.cam .live{min-height:36px;padding:0 12px;font-size:13px;background:var(--or);border-color:var(--or);color:#fff}
 .pill{display:inline-block;font-size:13px;font-weight:800;padding:1px 8px;border-radius:5px;background:var(--or);color:#fff;margin-right:6px;white-space:nowrap;vertical-align:2px}
 .pill.w{background:var(--amb);color:#fff}
 .empty{color:var(--mute);background:var(--panel);border:1px dashed var(--line);border-radius:12px;padding:18px;text-align:center}
@@ -181,7 +187,14 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   <h2 id="alarmTitle">CRASH ON YOUR ROUTE</h2>
   <div class="where" id="alarmWhere"></div>
   <p id="alarmDesc"></p>
+  <img id="alarmCam" alt="" hidden style="width:min(100%,460px);aspect-ratio:16/9;object-fit:cover;border-radius:12px;border:3px solid #fff;background:#000">
   <button id="alarmAck" type="button">Got it</button>
+</div>
+<div id="vid" hidden style="position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px">
+  <div style="color:#fff;font-weight:800" id="vidName"></div>
+  <video id="vidEl" playsinline muted controls autoplay style="width:min(100%,900px);aspect-ratio:16/9;background:#000;border-radius:10px"></video>
+  <div id="vidNote" style="color:#dbe7f4;font-size:14px;text-align:center"></div>
+  <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
 <script type="module" src="app.js"></script>
 </body>

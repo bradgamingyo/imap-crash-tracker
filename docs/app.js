@@ -165,9 +165,58 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <h4>${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
+      ${camsHtml(c)}
       ${map ? `<a href="${map}" target="_blank" rel="noopener">Open in Maps →</a>` : ""}
     </article>`;
   }
+
+  // ---------- NCDOT traffic cameras near the crash ----------
+  const safeUrl = u => /^https:\/\/[^\s"'<>]+$/.test(String(u || "")) ? u : "";
+  const bust = u => u + (u.includes("?") ? "&" : "?") + "t=" + Date.now();
+  function camsHtml(c) {
+    const cams = (c.cams || []).filter(k => safeUrl(k.img));
+    if (!cams.length) return "";
+    return `<div class="cams">${cams.map(k => `
+      <figure class="cam">
+        <img class="camimg" data-src="${esc(k.img)}" src="${esc(bust(k.img))}" alt="NCDOT camera ${esc(k.name)}" loading="lazy"
+             onerror="this.closest('figure').classList.add('off')">
+        <figcaption>
+          <span>${esc([k.road, k.dir].filter(Boolean).join(" · "))}${k.mi != null ? ` · ${esc(k.mi)} mi away` : ""}</span>
+          ${safeUrl(k.video) ? `<button type="button" class="live" data-video="${esc(k.video)}" data-name="${esc(k.name)}">▶ Live video</button>` : ""}
+        </figcaption>
+      </figure>`).join("")}</div>`;
+  }
+  // Snapshots refresh every 15 seconds while the app is open.
+  setInterval(() => {
+    if (document.hidden) return;
+    document.querySelectorAll("img.camimg").forEach(img => { img.src = bust(img.dataset.src); });
+  }, 15000);
+
+  // Live video player (NCDOT streams are HLS; iPhone plays them natively, others use hls.js).
+  let hls = null;
+  document.addEventListener("click", async e => {
+    const b = e.target.closest("button.live");
+    if (!b) return;
+    const url = safeUrl(b.dataset.video);
+    if (!url) return;
+    $("vidName").textContent = b.dataset.name || "NCDOT camera";
+    $("vidNote").textContent = "";
+    $("vid").hidden = false;
+    const v = $("vidEl");
+    if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = url; }
+    else {
+      try {
+        if (!window.Hls) await new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"; sc.onload = ok; sc.onerror = bad; document.head.appendChild(sc); });
+        hls = new window.Hls(); hls.loadSource(url); hls.attachMedia(v);
+      } catch { $("vidNote").textContent = "This browser can't play the live video. The snapshot still updates every 15 seconds."; }
+    }
+    v.play().catch(() => {});
+  });
+  $("vidClose").addEventListener("click", () => {
+    const v = $("vidEl"); v.pause(); v.removeAttribute("src"); v.load();
+    if (hls) { hls.destroy(); hls = null; }
+    $("vid").hidden = true;
+  });
 
   // ---------- alerting ----------
   function unlockAudio() {
@@ -214,6 +263,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("alarmTitle").textContent = sure ? "CRASH ON YOUR ROUTE" : "POSSIBLE CRASH ON YOUR ROAD";
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.desc || "";
+    const cam = (c.cams || []).find(k => safeUrl(k.img));
+    $("alarmCam").hidden = !cam;
+    if (cam) { $("alarmCam").src = bust(cam.img); $("alarmCam").alt = `NCDOT camera ${cam.name}`; }
     $("alarm").hidden = false;
     $("alarmAck").focus();
   }
@@ -317,7 +369,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       crashes: [
         { id: "s1", road, dir: "Eastbound", mp: mid, county: "Sample", lat: 36.07, lon: -79.79,
           desc: `Vehicle crash at Exit ${mid}. Right lane closed.`, lanes: "1 of 3 lanes closed",
-          closed: false, reported: now - 6 * 60000, routes: [route.id], possible: [] },
+          closed: false, reported: now - 6 * 60000, routes: [route.id], possible: [],
+          cams: [{ id: 4023, name: "CCTV10-I77-6N_WOODLAWN", road: "I-77", dir: "Northbound", mi: 0.3,
+                   img: "https://www.drivenc.gov/map/Cctv/4023", video: "https://cfmse04.services.ncdot.gov:8887/chan-5138_l/index.m3u8" }] },
         { id: "s2", road, dir: "Westbound", mp: null, county: "Sample", lat: 36.1, lon: -79.9,
           desc: "Crash reported, location being confirmed.", lanes: "", closed: false,
           reported: now - 2 * 60000, routes: [], possible: [route.id] },

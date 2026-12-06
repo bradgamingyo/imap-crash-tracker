@@ -25,7 +25,8 @@ export default {
 
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
-      return new Response(JSON.stringify(state), { headers: cors });
+      // Public list: just the crashes and when we last checked.
+      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked }), { headers: cors });
     }
     if (url.pathname === "/api/topics") {
       // Lets the web app build each driver's "get phone alerts" link.

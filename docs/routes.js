@@ -116,8 +116,10 @@ export function milepostIn(text) {
 }
 
 export function isCrash(ev) {
-  const t = `${ev.EventSubType || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
-  return CRASH_RE.test(t);
+  // Road work, weather and closures can mention "accidents" in side notes; skip them.
+  if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return false;
+  // Only the event's own type and description count, not the free-text comment.
+  return CRASH_RE.test(`${ev.EventSubType || ""} ${ev.Description || ""}`);
 }
 
 function inBox(b, lat, lon) {

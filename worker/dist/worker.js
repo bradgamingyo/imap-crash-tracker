@@ -1,5 +1,5 @@
 // IMAP Crash Tracker — single-file worker for pasting into the Cloudflare dashboard.
-// Generated from web/routes.js + worker/src/index.js; edit those, not this.
+// Generated from docs/routes.js + worker/src/index.js; edit those, not this.
 
 // IMAP Crash Tracker — route list (shared by the web app and the alert worker).
 // Edit this file to change routes. Each segment is a road plus a mile-marker range.
@@ -119,8 +119,10 @@ function milepostIn(text) {
 }
 
 function isCrash(ev) {
-  const t = `${ev.EventSubType || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
-  return CRASH_RE.test(t);
+  // Road work, weather and closures can mention "accidents" in side notes; skip them.
+  if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return false;
+  // Only the event's own type and description count, not the free-text comment.
+  return CRASH_RE.test(`${ev.EventSubType || ""} ${ev.Description || ""}`);
 }
 
 function inBox(b, lat, lon) {
@@ -201,7 +203,8 @@ export default {
 
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
-      return new Response(JSON.stringify(state), { headers: cors });
+      // Public list: just the crashes and when we last checked.
+      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked }), { headers: cors });
     }
     if (url.pathname === "/api/topics") {
       // Lets the web app build each driver's "get phone alerts" link.

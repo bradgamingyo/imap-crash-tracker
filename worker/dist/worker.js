@@ -277,6 +277,15 @@ export default {
       if (b.endpoint) await env.KV.delete(await subKey(b.endpoint));
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
+    if (url.pathname === "/api/test" && env.ADMIN_KEY && url.searchParams.get("key") === env.ADMIN_KEY) {
+      // Send a test alert to every phone on one zone: /api/test?key=ADMIN_KEY&route=g4-r6
+      const rid = url.searchParams.get("route") || "";
+      const route = ALL_ROUTES.find(r => r.id === rid);
+      const label = route ? `${zoneName(route)} · ${route.label}` : rid;
+      const msg = { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() };
+      const r = await deliver(env, [{ rid, msg }]);
+      return new Response(JSON.stringify({ route: label, ...r }), { headers: cors });
+    }
     if (url.pathname === "/api/poll" && url.searchParams.get("key") === env.ADMIN_KEY && env.ADMIN_KEY) {
       const r = await poll(env);
       return new Response(JSON.stringify(r), { headers: cors });

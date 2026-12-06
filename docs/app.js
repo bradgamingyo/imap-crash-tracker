@@ -118,8 +118,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("sign").classList.toggle("alert", n > 0);
     $("sign").classList.toggle("warn", !n && maybe.length > 0);
     $("stext").textContent = n ? `${n} crash${n > 1 ? "es" : ""} on your route` : maybe.length ? "Possible crash nearby – check below" : "All clear";
-    const t = data.checked ? new Date(data.checked) : new Date();
-    $("checked").textContent = `Last checked ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · updates every 30 seconds`;
+    // The worker checks DriveNC every minute; show when this phone last got the list.
+    const t = new Date();
+    $("checked").textContent = `Updated ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · refreshes every 30 seconds`;
 
     // Alert on crashes we haven't seen (skip the very first load).
     const alertIds = [...mine, ...maybe].map(c => c.id);

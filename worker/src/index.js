@@ -39,7 +39,7 @@ export default {
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
       // Public list: just the crashes and when we last checked.
-      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked }), { headers: cors });
+      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources }), { headers: cors });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
@@ -156,7 +156,8 @@ async function poll(env) {
   for (const k of Object.keys(alerted)) if (!live.has(k)) delete alerted[k];
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
-  const next = { crashes, alerted, locs, checked: Date.now() };
+  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus };
+  const next = { crashes, alerted, locs, sources, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
   const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
@@ -269,11 +270,13 @@ async function sendPush(env, sub, msg) {
 // CMPD 911 crashes, turned into the same shape as DriveNC events.
 // Only crashes whose address names a highway on our routes are kept, so a crash on a side
 // street next to an interchange is never mistaken for one on the interstate.
+let cmpdStatus = "not checked";
 async function cmpdEvents() {
   try {
     const r = await fetch(CMPD_FEED, { headers: { Accept: "application/json", "User-Agent": "IMAP-Crash-Tracker/1.0" } });
-    if (!r.ok) return [];
+    if (!r.ok) { cmpdStatus = `error ${r.status}`; return []; }
     const list = await r.json();
+    cmpdStatus = `ok: ${Array.isArray(list) ? list.length : 0} open CMPD events`;
     const ourRoads = new Set(ALL_ROUTES.flatMap(rt => rt.seg.map(([road]) => road)));
     const out = [];
     for (const e of Array.isArray(list) ? list : []) {
@@ -296,7 +299,8 @@ async function cmpdEvents() {
       });
     }
     return out;
-  } catch {
+  } catch (e) {
+    cmpdStatus = "error: " + (e?.message || e);
     return [];
   }
 }

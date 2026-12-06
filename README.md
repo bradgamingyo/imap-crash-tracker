@@ -2,7 +2,7 @@
 
 Alerts IMAP drivers the moment a crash is reported on their route.
 
-**Phase 1 (this code):** crashes come from NCDOT's DriveNC feed (the same TIMS data that SHP and NCDOT enter).
+**Crash sources:** NCDOT's DriveNC feed (TIMS, entered by NCDOT/SHP) statewide, plus Charlotte-Mecklenburg Police's live 911 dispatch feed (cmpdinfo.charlottenc.gov) for crashes CMPD gets on I-77, I-85, I-485, I-277 and Independence Blvd (US 74). The same crash from both sources only alerts once.
 **Phase 2 (later):** add scanner traffic through the Broadcastify Calls API with speech-to-text.
 
 ## How it works

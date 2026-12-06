@@ -142,7 +142,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const map = Number.isFinite(c.lat) ? `https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}` : null;
     return `<article class="card ${kind}">
       <h4>${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${esc(where)}</h4>
-      <div class="meta">${esc([c.county && c.county + " County", ago(c.reported)].filter(Boolean).join(" · "))}</div>
+      <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${map ? `<a href="${map}" target="_blank" rel="noopener">Open in Maps →</a>` : ""}
     </article>`;

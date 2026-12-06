@@ -143,8 +143,16 @@ function isWeekendNow(d = new Date()) {
 
 const CRASH_RE = /crash|accident|collision|wreck|overturn|rollover|vehicle fire|car fire|truck fire/i;
 
+// Street names police dispatch uses for highways on our routes.
+const STREET_NAMES = [
+  [/\bINDEPENDENCE\s+(BV|BLVD|BOULEVARD|FWY|FY|EXPY|EXPRESSWAY)\b/i, "US-74"],
+  [/\bBROOKSHIRE\s+(FWY|FY|FREEWAY)\b/i, "I-277"],
+  [/\bBELK\s+(FWY|FY|FREEWAY)\b/i, "I-277"],
+];
+
 function roadsIn(text) {
   const out = new Set();
+  for (const [re, road] of STREET_NAMES) if (re.test(text || "")) out.add(road);
   const re = /\b(I|US|NC|Interstate)[\s-]*(\d{1,3})\b/gi;
   let m;
   while ((m = re.exec(text || ""))) {
@@ -215,6 +223,7 @@ function matchEvent(ev, loc) {
     reported: (ev.Reported || ev.StartDate || 0) * 1000,
     updated: (ev.LastUpdated || 0) * 1000,
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
+    source: ev.source || "DriveNC",
     routes, possible,
   };
 }
@@ -233,6 +242,8 @@ function matchEvent(ev, loc) {
 
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
+// Charlotte-Mecklenburg Police live 911 dispatch crashes (free, public, refreshed every ~3 minutes).
+const CMPD_FEED = "https://cmpdinfo.charlottenc.gov/api/v2.1/Traffic";
 // Public half of the push key; the app uses the same value (docs/app.js).
 const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxjkvQU5aOsG707VwHaMklDFWCLbVWu4";
 const APP_URL = "https://bradgamingyo.github.io/imap-crash-tracker/";
@@ -323,10 +334,11 @@ async function poll(env) {
   });
   if (!res.ok) return { error: `DriveNC ${res.status}` };
   const events = await res.json();
+  const cmpd = await cmpdEvents();
 
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
-  const raw = events.filter(isCrash);
+  const raw = [...events.filter(isCrash), ...cmpd];
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     locs[String(ev.ID)] = await nearestMarker(ev);
@@ -339,7 +351,10 @@ async function poll(env) {
   for (const c of crashes) {
     const key = c.id;
     const before = alerted[key] || { routes: [], closed: false };
-    const fresh = [...c.routes, ...c.possible].filter(r => !before.routes.includes(r));
+    // Same crash already alerted from another source (within 2 km and 90 minutes)? Don't alert twice.
+    const dupOf = rid => Object.entries(alerted).some(([id, a]) => id !== key && a.routes.includes(rid) &&
+      a.lat != null && Number.isFinite(c.lat) && km(a.lat, a.lon, c.lat, c.lon) < 2 && Math.abs((a.t || 0) - (c.reported || 0)) < 90 * 60000);
+    const fresh = [...c.routes, ...c.possible].filter(r => !before.routes.includes(r) && !dupOf(r));
     const nowClosed = c.closed && !before.closed;
     const targets = nowClosed ? [...c.routes, ...c.possible] : fresh;
     const weekendOk = isWeekendNow() && blocksLanes(c);
@@ -353,11 +368,15 @@ async function poll(env) {
     const groups = new Set([...c.routes, ...c.possible].map(rid => rid.split("-")[0]));
     if (!alerted[key]) for (const g of groups) {
       if (g === "wk" && !weekendOk) continue;
+      if ([...c.routes, ...c.possible].filter(r => r.startsWith(g + "-")).every(dupOf)) continue;   // already sent from another source
       sends.push({ rid: `${g}-all`, msg: message(`${g}-all`, c, !c.routes.length, false) });
     }
     alerted[key] = {
       routes: [...new Set([...before.routes, ...c.routes, ...c.possible])].filter(r => !held.has(r)),
       closed: c.closed,
+      lat: Number.isFinite(c.lat) ? Math.round(c.lat * 1e4) / 1e4 : null,
+      lon: Number.isFinite(c.lon) ? Math.round(c.lon * 1e4) / 1e4 : null,
+      t: c.reported || 0,
     };
   }
   const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
@@ -475,6 +494,59 @@ async function sendPush(env, sub, msg) {
     body,
   });
   return r.status;
+}
+
+// CMPD 911 crashes, turned into the same shape as DriveNC events.
+// Only crashes whose address names a highway on our routes are kept, so a crash on a side
+// street next to an interchange is never mistaken for one on the interstate.
+async function cmpdEvents() {
+  try {
+    const r = await fetch(CMPD_FEED, { headers: { Accept: "application/json", "User-Agent": "IMAP-Crash-Tracker/1.0" } });
+    if (!r.ok) return [];
+    const list = await r.json();
+    const ourRoads = new Set(ALL_ROUTES.flatMap(rt => rt.seg.map(([road]) => road)));
+    const out = [];
+    for (const e of Array.isArray(list) ? list : []) {
+      const type = `${e.typeDescription || ""} ${e.typeSubDescription || ""}`;
+      if (!/ACCIDENT|HIT & RUN|CRASH|COLLISION/i.test(type)) continue;
+      const roads = roadsIn(e.address || "").filter(rd => ourRoads.has(ALIASES[rd] || rd));
+      if (!roads.length) continue;
+      const t = etToMs(e.eventDateTime);
+      out.push({
+        ID: `cmpd-${e.eventNo}`,
+        source: "CMPD 911",
+        EventType: "accidentsAndIncidents",
+        EventSubType: "crash",
+        RoadwayName: roads[0],
+        Description: `${titleCase(e.typeDescription)}${e.typeSubDescription ? " (" + titleCase(e.typeSubDescription) + ")" : ""} at ${titleCase(e.address)}. Reported to Charlotte-Mecklenburg 911.`,
+        County: "Mecklenburg",
+        Latitude: Number(e.latitude), Longitude: Number(e.longitude),
+        Reported: t / 1000, LastUpdated: t / 1000,
+        LanesAffected: "", IsFullClosure: false,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+const titleCase = s => String(s || "").toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(I|Us|Nc)-?(\d)/g, (m, a, d) => a.toUpperCase() + "-" + d);
+
+// CMPD times have no time zone; they're Eastern.
+function etToMs(s) {
+  const asUtc = Date.parse(String(s || "").replace(/(\.\d+)?([+-]\d\d:\d\d|Z)?$/, "") + "Z");
+  if (!Number.isFinite(asUtc)) return Date.now();
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    .formatToParts(new Date(asUtc)).map(p => [p.type, p.value]));
+  const etAsUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second);
+  return asUtc + (asUtc - etAsUtc);
+}
+
+function km(lat1, lon1, lat2, lon2) {
+  const dy = (lat2 - lat1) * 111, dx = (lon2 - lon1) * 111 * Math.cos(lat1 * Math.PI / 180);
+  return Math.hypot(dx, dy);
 }
 
 // Nearest NCDOT mile-marker sign within 2 km of the crash, preferring the road the report names.

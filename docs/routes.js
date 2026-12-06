@@ -140,8 +140,16 @@ export function isWeekendNow(d = new Date()) {
 
 const CRASH_RE = /crash|accident|collision|wreck|overturn|rollover|vehicle fire|car fire|truck fire/i;
 
+// Street names police dispatch uses for highways on our routes.
+const STREET_NAMES = [
+  [/\bINDEPENDENCE\s+(BV|BLVD|BOULEVARD|FWY|FY|EXPY|EXPRESSWAY)\b/i, "US-74"],
+  [/\bBROOKSHIRE\s+(FWY|FY|FREEWAY)\b/i, "I-277"],
+  [/\bBELK\s+(FWY|FY|FREEWAY)\b/i, "I-277"],
+];
+
 export function roadsIn(text) {
   const out = new Set();
+  for (const [re, road] of STREET_NAMES) if (re.test(text || "")) out.add(road);
   const re = /\b(I|US|NC|Interstate)[\s-]*(\d{1,3})\b/gi;
   let m;
   while ((m = re.exec(text || ""))) {
@@ -212,6 +220,7 @@ export function matchEvent(ev, loc) {
     reported: (ev.Reported || ev.StartDate || 0) * 1000,
     updated: (ev.LastUpdated || 0) * 1000,
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
+    source: ev.source || "DriveNC",
     routes, possible,
   };
 }

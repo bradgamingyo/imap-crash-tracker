@@ -14,14 +14,6 @@ import { GROUPS, ALL_ROUTES, ALIASES, isCrash, matchEvent, zoneName, blocksLanes
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 // Charlotte-Mecklenburg Police live 911 dispatch crashes (free, public, refreshed every ~3 minutes).
 const CMPD_FEED = "https://cmpdinfo.charlottenc.gov/api/v2.1/Traffic";
-// HERE traffic incidents (free plan: 1,000 requests a day). Turns on when HERE_API_KEY is set.
-const HERE_FEED = "https://data.traffic.hereapi.com/v7/incidents";
-// Areas to check: Metrolina, Triad (Statesville to Burlington), Triangle. Each is one request.
-const HERE_AREAS = [
-  [-81.65, 34.85, -80.25, 35.95],
-  [-81.25, 35.55, -78.95, 36.60],
-  [-79.25, 35.55, -78.35, 36.15],
-];
 // Public half of the push key; the app uses the same value (docs/app.js).
 const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxjkvQU5aOsG707VwHaMklDFWCLbVWu4";
 const APP_URL = "https://bradgamingyo.github.io/imap-crash-tracker/";
@@ -116,18 +108,12 @@ async function poll(env) {
 
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
-  const here = await hereEvents(env, prev);
-  const raw = [...events.filter(isCrash), ...cmpd, ...here.events];
+  const raw = [...events.filter(isCrash), ...cmpd];
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     locs[String(ev.ID)] = await nearestMarker(ev);
   }));
-  const crashes = raw.map(ev => {
-    let loc = locs[String(ev.ID)];
-    // A report that names no road only borrows the nearest sign's road if the sign is right there.
-    if (loc && !ev.RoadwayName && !(loc.km <= 0.5)) loc = null;
-    return matchEvent(ev, loc);
-  });
+  const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
@@ -170,14 +156,13 @@ async function poll(env) {
   for (const k of Object.keys(alerted)) if (!live.has(k)) delete alerted[k];
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
-  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus, HERE: here.status };
-  const next = { crashes, alerted, locs, sources, here: { events: here.events, at: here.at }, checked: Date.now() };
+  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus };
+  const next = { crashes, alerted, locs, sources, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
   const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
                   JSON.stringify(prev.alerted) !== JSON.stringify(alerted) ||
                   JSON.stringify(prev.locs || {}) !== JSON.stringify(locs) ||
-                  (prev.here?.at || 0) !== here.at ||
                   Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
   if (changed) await env.KV.put("state", JSON.stringify(next));
   return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
@@ -320,57 +305,6 @@ async function cmpdEvents() {
   }
 }
 
-// HERE accident reports on major roads, in the same shape as DriveNC events.
-// Polled only every few minutes so the free 1,000 requests a day is never used up;
-// in between, the last results are reused.
-async function hereEvents(env, prev) {
-  const last = prev.here || { events: [], at: 0 };
-  if (!env.HERE_API_KEY) return { ...last, status: "off (no HERE_API_KEY)" };
-  const everyMin = Math.max(5, Math.ceil(HERE_AREAS.length * 1440 / 900));
-  if (Date.now() - (last.at || 0) < everyMin * 60000 - 20000) {
-    return { ...last, status: `ok: ${last.events.length} accidents (checks every ${everyMin} min)` };
-  }
-  const out = [];
-  const errors = [];
-  await Promise.all(HERE_AREAS.map(async ([w, s, e, n]) => {
-    const q = new URLSearchParams({
-      in: `bbox:${w},${s},${e},${n}`, locationReferencing: "shape",
-      type: "accident", functionalClasses: "1,2", lang: "en-US", apiKey: env.HERE_API_KEY,
-    });
-    try {
-      const r = await fetch(`${HERE_FEED}?${q}`, { headers: { Accept: "application/json" } });
-      if (!r.ok) { errors.push(`${r.status}`); return; }
-      const j = await r.json();
-      for (const it of j.results || []) {
-        const d = it.incidentDetails || {};
-        const loc = it.location || {};
-        const pt = loc.shape?.links?.[0]?.points?.[0];
-        if (!pt) continue;
-        const text = [d.description?.value, d.summary?.value, loc.description].filter(Boolean).join(" ");
-        const roads = roadsIn(text);
-        const t = Date.parse(d.startTime || d.entryTime || "") || Date.now();
-        out.push({
-          ID: `here-${d.id || d.originalId}`,
-          source: "HERE",
-          EventType: "accidentsAndIncidents",
-          EventSubType: "crash",
-          RoadwayName: roads[0] || "",
-          Description: (d.description?.value || d.summary?.value || "Accident") + (loc.description && !String(d.description?.value || "").includes(loc.description) ? ` (${loc.description})` : ""),
-          County: "",
-          Latitude: pt.lat, Longitude: pt.lng,
-          Reported: t / 1000, LastUpdated: t / 1000,
-          LanesAffected: d.roadClosed ? "Road closed" : "",
-          IsFullClosure: !!d.roadClosed,
-        });
-      }
-    } catch (e) { errors.push(String(e?.message || e)); }
-  }));
-  const seen = new Set();
-  const events = out.filter(e => !seen.has(e.ID) && seen.add(e.ID));
-  if (errors.length === HERE_AREAS.length) return { ...last, at: Date.now(), status: `error: ${errors.join(", ")}` };
-  return { events, at: Date.now(), status: `ok: ${events.length} accidents${errors.length ? ` (some areas failed: ${errors.join(", ")})` : ""}` };
-}
-
 const titleCase = s => String(s || "").toLowerCase().replace(/\b([a-z])/g, m => m.toUpperCase()).replace(/\b(I|Us|Nc)-?(\d)/g, (m, a, d) => a.toUpperCase() + "-" + d);
 
 // CMPD times have no time zone; they're Eastern.
@@ -408,7 +342,7 @@ async function nearestMarker(ev) {
     const d = a => (a.Latitude - lat) ** 2 + ((a.Longitude - lon) * Math.cos(lat * Math.PI / 180)) ** 2;
     const onRoad = signs.filter(a => norm(a.RouteName) === want);
     const best = (onRoad.length ? onRoad : signs).sort((a, b) => d(a) - d(b))[0];
-    return { road: best.RouteName, mp: Math.round(Number(best.SignMP)), km: Math.round(km(lat, lon, best.Latitude, best.Longitude) * 100) / 100 };
+    return { road: best.RouteName, mp: Math.round(Number(best.SignMP)) };
   } catch {
     return null;
   }

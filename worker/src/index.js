@@ -103,7 +103,7 @@ function push(env, rid, c, maybe, closure) {
   const title = closure ? `ALL LANES CLOSED – ${where}`
     : !route ? `Crash in your area – ${where}`
     : maybe ? `Possible crash on your road – ${where}` : `Crash on your route – ${where}`;
-  const body = [c.desc, c.lanes && `Lanes: ${c.lanes}`, route ? `Route: ${route.label}` : "Supervisor alert"]
+  const body = [c.desc, c.lanes && `Lanes: ${c.lanes}`, route ? `Zone ${route.zone}: ${route.label}` : "Supervisor alert"]
     .filter(Boolean).join("\n");
   const headers = {
     Title: title.slice(0, 250),

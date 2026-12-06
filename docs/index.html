@@ -67,6 +67,7 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
 .tabs2 button[aria-pressed=true]{background:var(--deep);color:#fff;box-shadow:0 2px 8px rgba(0,40,90,.3)}
 .routes{display:grid;gap:6px}
 .rt{justify-content:flex-start;gap:12px;text-align:left;min-height:52px;padding:8px 14px;background:#f2f6fb;color:#14202e;border:1px solid #cfdcea;width:100%;font-weight:600}
+.rt .zn{color:var(--deep);margin-right:4px}
 .rt .pin{flex:none;width:14px;height:14px;border-radius:50%;border:2px solid var(--sky)}
 .rt[aria-pressed=true]{border-color:var(--asph);box-shadow:inset 4px 0 0 var(--or);background:#e6eef8}
 .rt[aria-pressed=true] .pin{background:var(--asph);border-color:var(--asph)}
@@ -79,7 +80,7 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
     <div class="auth-head">
       <img src="logo.png" alt="Incident Clear" width="110" height="70" style="display:block;margin:0 auto 10px;height:auto;max-width:110px">
       <h2>Start your shift</h2>
-      <p>Pick your route and you'll be alerted when a crash is reported on it.</p>
+      <p>Pick your zone and you'll be alerted when a crash is reported on it.</p>
     </div>
     <div class="auth-stripe"></div>
     <form id="f" class="auth-body" novalidate>
@@ -87,7 +88,7 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
       <input id="name" type="text" autocomplete="name" placeholder="First and last name">
       <div class="lbl">Area</div>
       <div id="groups" class="tabs2"></div>
-      <div class="lbl">Route</div>
+      <div class="lbl">Zone</div>
       <div id="routes" class="routes"></div>
       <p id="err" class="err"></p>
       <button class="pri go" type="submit">Start shift</button>

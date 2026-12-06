@@ -28,9 +28,9 @@ const POLL_MS = 30000;
     $("groups").innerHTML = GROUPS.map(g =>
       `<button type="button" class="chip" data-g="${g.id}" aria-pressed="${g.id === pickGroup}">${esc(g.name)}</button>`).join("");
     const g = GROUPS.find(x => x.id === pickGroup);
-    const list = [...g.routes, { id: `${g.id}-all`, label: "Supervisor – every route in this area" }];
+    const list = [...g.routes, { id: `${g.id}-all`, label: "Supervisor – every zone in this area" }];
     $("routes").innerHTML = list.map(r =>
-      `<button type="button" class="rt" data-r="${r.id}" aria-pressed="${r.id === pickRoute}"><span class="pin"></span><span>${esc(r.label)}</span></button>`).join("");
+      `<button type="button" class="rt" data-r="${r.id}" aria-pressed="${r.id === pickRoute}"><span class="pin"></span><span>${r.zone ? `<b class="zn">Zone ${esc(r.zone)}</b> ` : ""}${esc(r.label)}</span></button>`).join("");
   }
   $("groups").addEventListener("click", e => {
     const b = e.target.closest("[data-g]"); if (!b) return;
@@ -67,7 +67,7 @@ const POLL_MS = 30000;
     const g = GROUPS.find(x => x.id === me.group);
     const sup = me.route.endsWith("-all");
     const r = sup ? null : ALL_ROUTES.find(x => x.id === me.route);
-    return { g, sup, r, label: sup ? `All ${g.name} routes` : r?.label || "Unknown route" };
+    return { g, sup, r, label: sup ? `All ${g.name} zones` : r ? (r.zone ? `Zone ${r.zone} · ${r.label}` : r.label) : "Unknown route" };
   }
 
   async function showBoard() {

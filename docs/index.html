@@ -192,8 +192,9 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
 </div>
 <div id="vid" hidden style="position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px">
   <div style="color:#fff;font-weight:800" id="vidName"></div>
-  <video id="vidEl" playsinline muted controls autoplay style="width:min(100%,900px);aspect-ratio:16/9;background:#000;border-radius:10px"></video>
-  <div id="vidNote" style="color:#dbe7f4;font-size:14px;text-align:center"></div>
+  <img id="vidImg" alt="NCDOT camera view" style="width:min(100%,900px);aspect-ratio:16/9;object-fit:contain;background:#000;border-radius:10px">
+  <div style="color:#dbe7f4;font-size:14px;text-align:center">Updates every few seconds as NCDOT refreshes the camera.<br>
+    For live video, open the camera on <a href="https://www.drivenc.gov/map" target="_blank" rel="noopener" style="color:#fff;font-weight:800">DriveNC</a>.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
 <script type="module" src="app.js"></script>

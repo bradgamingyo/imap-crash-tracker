@@ -182,7 +182,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
              onerror="this.closest('figure').classList.add('off')">
         <figcaption>
           <span>${esc([k.road, k.dir].filter(Boolean).join(" · "))}${k.mi != null ? ` · ${esc(k.mi)} mi away` : ""}</span>
-          ${safeUrl(k.video) ? `<button type="button" class="live" data-video="${esc(k.video)}" data-name="${esc(k.name)}">▶ Live video</button>` : ""}
+          <button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">⛶ Full screen</button>
         </figcaption>
       </figure>`).join("")}</div>`;
   }
@@ -192,31 +192,22 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     document.querySelectorAll("img.camimg").forEach(img => { img.src = bust(img.dataset.src); });
   }, 15000);
 
-  // Live video player (NCDOT streams are HLS; iPhone plays them natively, others use hls.js).
-  let hls = null;
-  document.addEventListener("click", async e => {
+  // Full-screen camera view: the NCDOT snapshot, refreshed every 5 seconds while open.
+  // (NCDOT's live video streams don't play outside DriveNC's own player, so we use snapshots.)
+  let vidTimer = null;
+  document.addEventListener("click", e => {
     const b = e.target.closest("button.live");
     if (!b) return;
-    const url = safeUrl(b.dataset.video);
+    const url = safeUrl(b.dataset.img);
     if (!url) return;
     $("vidName").textContent = b.dataset.name || "NCDOT camera";
-    $("vidNote").textContent = "";
+    const img = $("vidImg");
+    img.src = bust(url);
+    clearInterval(vidTimer);
+    vidTimer = setInterval(() => { img.src = bust(url); }, 5000);
     $("vid").hidden = false;
-    const v = $("vidEl");
-    if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = url; }
-    else {
-      try {
-        if (!window.Hls) await new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"; sc.onload = ok; sc.onerror = bad; document.head.appendChild(sc); });
-        hls = new window.Hls(); hls.loadSource(url); hls.attachMedia(v);
-      } catch { $("vidNote").textContent = "This browser can't play the live video. The snapshot still updates every 15 seconds."; }
-    }
-    v.play().catch(() => {});
   });
-  $("vidClose").addEventListener("click", () => {
-    const v = $("vidEl"); v.pause(); v.removeAttribute("src"); v.load();
-    if (hls) { hls.destroy(); hls = null; }
-    $("vid").hidden = true;
-  });
+  $("vidClose").addEventListener("click", () => { clearInterval(vidTimer); $("vid").hidden = true; $("vidImg").removeAttribute("src"); });
 
   // ---------- alerting ----------
   function unlockAudio() {

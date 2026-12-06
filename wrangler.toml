@@ -1,0 +1,16 @@
+# IMAP Crash Tracker — alert worker. Cloudflare deploys this automatically on every push.
+name = "imap-crash-tracker1"
+main = "worker/src/index.js"
+compatibility_date = "2026-11-01"
+
+# Keep the settings and secrets entered in the Cloudflare dashboard
+# (DRIVENC_KEY, ADMIN_KEY, NTFY_PREFIX) instead of wiping them on deploy.
+keep_vars = true
+
+# Check DriveNC every minute.
+[triggers]
+crons = ["* * * * *"]
+
+# Storage. No id on purpose: Cloudflare creates it automatically on first deploy.
+[[kv_namespaces]]
+binding = "KV"

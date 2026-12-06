@@ -1,0 +1,318 @@
+// IMAP Crash Tracker — single-file worker for pasting into the Cloudflare dashboard.
+// Generated from web/routes.js + worker/src/index.js; edit those, not this.
+
+// IMAP Crash Tracker — route list (shared by the web app and the alert worker).
+// Edit this file to change routes. Each segment is a road plus a mile-marker range.
+// NC exit numbers match mile markers, so "Exit 124" and "MM 124" are treated the same.
+// Group and route names below are placeholders: rename them to what your crews call them.
+
+const GROUPS = [
+  {
+    id: "g1",
+    name: "Triad – Group 1",
+    note: "Division 7, 9, and 11",
+    // Rough box used only when a crash report has no mile marker.
+    box: { minLat: 35.4, maxLat: 36.7, minLon: -81.4, maxLon: -78.7 },
+    routes: [
+      { id: "g1-r1", label: "I-85 MM 84–87 & I-285 (US 52) MM 85–103",
+        seg: [["I-85", 84, 87], ["I-285", 85, 103]] },
+      { id: "g1-r2", label: "I-285 (US 52) MM 103–129",
+        seg: [["I-285", 103, 129]] },
+      { id: "g1-r3", label: "I-40 MM 162–189",
+        seg: [["I-40", 162, 189]] },
+      { id: "g1-r4", label: "I-40 MM 189–208 & I-74 MM 55–63",
+        seg: [["I-40", 189, 208], ["I-74", 55, 63]] },
+      { id: "g1-r5", label: "I-40 MM 208–209 & US 421 MM 227 & I-74 MM 42–53",
+        seg: [["I-40", 208, 209], ["US-421", 227, 227], ["I-74", 42, 53]] },
+      { id: "g1-r6", label: "US 421 MM 224–249",
+        seg: [["US-421", 224, 249]] },
+      { id: "g1-r7", label: "I-85 MM 63–88",
+        seg: [["I-85", 63, 88]] },
+      { id: "g1-r8", label: "I-85 MM 86–111",
+        seg: [["I-85", 86, 111]] },
+      { id: "g1-r9", label: "I-77 MM 54–73A & US 421 MM 249–265B",
+        seg: [["I-77", 54, 73], ["US-421", 249, 265]] },
+    ],
+  },
+  {
+    id: "g2",
+    name: "Triad – Group 2",
+    note: "Division 7, 9, and 11",
+    box: { minLat: 35.4, maxLat: 36.7, minLon: -81.4, maxLon: -78.7 },
+    routes: [
+      { id: "g2-r1", label: "I-40 MM 138–160",
+        seg: [["I-40", 138, 160]] },
+      // Copied as written on the route sheet ("I-40 MM 163 to 270"); fix if that's a typo.
+      { id: "g2-r2", label: "I-85 MM 160–170 & I-40 MM 163–270",
+        seg: [["I-85", 160, 170], ["I-40", 163, 270]] },
+      { id: "g2-r3", label: "I-74 MM 63–86",
+        seg: [["I-74", 63, 86]] },
+      { id: "g2-r4", label: "I-85 Exit 124–126A & US 421 Exit 174–194",
+        seg: [["I-85", 124, 126], ["US-421", 174, 194]] },
+      { id: "g2-r5", label: "I-73 Exit 70–95",
+        seg: [["I-73", 70, 95]] },
+    ],
+  },
+  {
+    id: "g4",
+    name: "Charlotte",
+    note: "",
+    box: { minLat: 34.9, maxLat: 35.95, minLon: -81.6, maxLon: -80.4 },
+    routes: [
+      { id: "g4-r1", label: "I-77 MM 36–54 & I-40 MM 148–162",
+        seg: [["I-77", 36, 54], ["I-40", 148, 162]] },
+      { id: "g4-r2", label: "I-85 MM 41–63",
+        seg: [["I-85", 41, 63]] },
+      { id: "g4-r3", label: "I-485 MM 23–44",
+        seg: [["I-485", 23, 44]] },
+      { id: "g4-r4", label: "I-485 MM 44–67",
+        seg: [["I-485", 44, 67]] },
+      { id: "g4-r5", label: "I-485 Express Lanes MM 51–67",
+        seg: [["I-485", 51, 67]] },
+      // "MM 67 – MM 23" on a loop wraps past the end (I-485 is ~67 miles around).
+      { id: "g4-r6", label: "I-485 MM 67–23 (wraps past MM 0)",
+        seg: [["I-485", 67, 999], ["I-485", 0, 23]] },
+      { id: "g4-r7", label: "US 74 MM 253–274",
+        seg: [["US-74", 253, 274]] },
+      { id: "g4-r8", label: "I-77 MM 1–11 & I-277 loop",
+        seg: [["I-77", 1, 11], ["I-277", 0, 999]] },
+      { id: "g4-r9", label: "I-85 MM 23–41",
+        seg: [["I-85", 23, 41]] },
+      { id: "g4-r10", label: "I-85 MM 1–23",
+        seg: [["I-85", 1, 23]] },
+      { id: "g4-r11", label: "I-40 MM 123–148",
+        seg: [["I-40", 123, 148]] },
+    ],
+  },
+];
+
+// Other names a road shows up under in DriveNC reports.
+const ALIASES = {
+  "US-52": "I-285",
+  "I-277": "I-277",
+  "US-74": "US-74",
+  "I-74": "I-74",
+};
+
+const ALL_ROUTES = GROUPS.flatMap(g => g.routes.map(r => ({ ...r, group: g.id })));
+
+// ---------- matching ----------
+
+const CRASH_RE = /crash|accident|collision|wreck|overturn|rollover|vehicle fire|car fire|truck fire/i;
+
+function roadsIn(text) {
+  const out = new Set();
+  const re = /\b(I|US|NC|Interstate)[\s-]*(\d{1,3})\b/gi;
+  let m;
+  while ((m = re.exec(text || ""))) {
+    let p = m[1].toUpperCase();
+    if (p === "INTERSTATE") p = "I";
+    const r = `${p}-${parseInt(m[2], 10)}`;
+    out.add(ALIASES[r] || r);
+  }
+  return [...out];
+}
+
+function milepostIn(text) {
+  const m = /(?:mile\s*marker|mile\s*post|milepost|\bmm|\bexit)\s*#?\s*(\d{1,3})/i.exec(text || "");
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function isCrash(ev) {
+  const t = `${ev.EventSubType || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
+  return CRASH_RE.test(t);
+}
+
+function inBox(b, lat, lon) {
+  return lat >= b.minLat && lat <= b.maxLat && lon >= b.minLon && lon <= b.maxLon;
+}
+
+// Turns one DriveNC event into a crash record with the routes it hits.
+// routes = sure match (road + mile marker in range)
+// possible = road matches and it's in the area, but the report gave no mile marker
+// `loc` (optional) = { road, mp } from the nearest NCDOT mile-marker sign to the crash's
+// coordinates. It beats text parsing, since DriveNC descriptions usually name cross streets.
+function matchEvent(ev, loc) {
+  const text = `${ev.RoadwayName || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
+  const named = roadsIn(ev.RoadwayName || "");
+  // Descriptions mention cross streets too, so use the report's own road when it has one.
+  let roads = named.length ? named : roadsIn(text);
+  let mp = milepostIn(`${ev.Description || ""} ${ev.Comment || ""} ${ev.RoadwayName || ""}`);
+  if (loc && loc.mp != null) {
+    const r = ALIASES[loc.road] || loc.road;
+    // Trust the sign when it's on the road the report names (or the report names none).
+    if (!named.length || named.includes(r)) { mp = loc.mp; roads = [r]; }
+  }
+  const lat = Number(ev.Latitude), lon = Number(ev.Longitude);
+  const routes = [], possible = [];
+  for (const g of GROUPS) {
+    for (const r of g.routes) {
+      const onRoad = r.seg.filter(([road]) => roads.includes(road));
+      if (!onRoad.length) continue;
+      if (mp != null) {
+        if (onRoad.some(([, a, b]) => mp >= Math.min(a, b) - 1 && mp <= Math.max(a, b) + 1)) routes.push(r.id);
+      } else if (inBox(g.box, lat, lon)) {
+        possible.push(r.id);
+      }
+    }
+  }
+  return {
+    id: String(ev.ID),
+    road: ev.RoadwayName || roads[0] || "Unknown road",
+    dir: ev.DirectionOfTravel || "",
+    mp,
+    desc: ev.Description || "",
+    county: ev.County || "",
+    lat, lon,
+    lanes: ev.LanesAffected || "",
+    closed: !!ev.IsFullClosure,
+    severity: ev.Severity || "",
+    reported: (ev.Reported || ev.StartDate || 0) * 1000,
+    updated: (ev.LastUpdated || 0) * 1000,
+    mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
+    routes, possible,
+  };
+}
+
+// ---------------- worker ----------------
+// IMAP Crash Tracker — alert worker (Cloudflare Workers, free plan).
+// Every minute: pull DriveNC events, keep the crashes, match them to IMAP routes,
+// push a phone alert (ntfy) to each matching route, and serve the list to the web app.
+
+
+const FEED = "https://www.drivenc.gov/api/v2/get/event";
+// NCDOT's public layer of the green mile-marker signs (point per sign, with SignMP).
+const MILE_MARKERS = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query";
+
+export default {
+  async scheduled(_evt, env, ctx) {
+    ctx.waitUntil(poll(env));
+  },
+
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const cors = {
+      "Access-Control-Allow-Origin": env.ALLOW_ORIGIN || "*",
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    };
+    if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+
+    if (url.pathname === "/api/crashes") {
+      const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
+      return new Response(JSON.stringify(state), { headers: cors });
+    }
+    if (url.pathname === "/api/topics") {
+      // Lets the web app build each driver's "get phone alerts" link.
+      const prefix = env.NTFY_PREFIX || "imap-ct";
+      const topics = Object.fromEntries(ALL_ROUTES.map(r => [r.id, `${prefix}-${r.id}`]));
+      for (const g of GROUPS) topics[`${g.id}-all`] = `${prefix}-${g.id}-all`;
+      return new Response(JSON.stringify({ server: env.NTFY_SERVER || "https://ntfy.sh", topics }), { headers: cors });
+    }
+    if (url.pathname === "/api/poll" && url.searchParams.get("key") === env.ADMIN_KEY && env.ADMIN_KEY) {
+      const r = await poll(env);
+      return new Response(JSON.stringify(r), { headers: cors });
+    }
+    return new Response(JSON.stringify({ ok: true, app: "IMAP Crash Tracker" }), { headers: cors });
+  },
+};
+
+async function poll(env) {
+  const res = await fetch(`${FEED}?key=${encodeURIComponent(env.DRIVENC_KEY)}&format=json`, {
+    headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" },
+  });
+  if (!res.ok) return { error: `DriveNC ${res.status}` };
+  const events = await res.json();
+
+  const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
+  const locs = structuredClone(prev.locs || {});
+  const raw = events.filter(isCrash);
+  // Find the mile marker for crashes we haven't located yet (cached by crash id).
+  await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
+    locs[String(ev.ID)] = await nearestMarker(ev);
+  }));
+  const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
+  const alerted = structuredClone(prev.alerted || {});
+
+  // Alert each route once per crash (again only if it turns into a full closure).
+  const sends = [];
+  for (const c of crashes) {
+    const key = c.id;
+    const before = alerted[key] || { routes: [], closed: false };
+    const fresh = [...c.routes, ...c.possible].filter(r => !before.routes.includes(r));
+    const nowClosed = c.closed && !before.closed;
+    const targets = nowClosed ? [...c.routes, ...c.possible] : fresh;
+    for (const rid of new Set(targets)) {
+      sends.push(push(env, rid, c, c.possible.includes(rid), nowClosed));
+    }
+    // Supervisors: one alert per crash for the group.
+    const groups = new Set([...c.routes, ...c.possible].map(rid => rid.split("-")[0]));
+    if (!alerted[key]) for (const g of groups) sends.push(push(env, `${g}-all`, c, !c.routes.length, false));
+    alerted[key] = { routes: [...new Set([...before.routes, ...c.routes, ...c.possible])], closed: c.closed };
+  }
+  await Promise.allSettled(sends);
+
+  // Forget crashes that cleared.
+  const live = new Set(crashes.map(c => c.id));
+  for (const k of Object.keys(alerted)) if (!live.has(k)) delete alerted[k];
+  for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
+
+  const next = { crashes, alerted, locs, checked: Date.now() };
+  // KV free plan allows ~1,000 writes a day: only write when something changed,
+  // plus a heartbeat every 10 minutes so the app can show "last checked".
+  const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
+                  JSON.stringify(prev.alerted) !== JSON.stringify(alerted) ||
+                  JSON.stringify(prev.locs || {}) !== JSON.stringify(locs) ||
+                  Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
+  if (changed) await env.KV.put("state", JSON.stringify(next));
+  return { crashes: crashes.length, alertsSent: sends.length, wrote: changed };
+}
+
+function push(env, rid, c, maybe, closure) {
+  const prefix = env.NTFY_PREFIX || "imap-ct";
+  const server = env.NTFY_SERVER || "https://ntfy.sh";
+  const route = ALL_ROUTES.find(r => r.id === rid);
+  const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null, c.county && `${c.county} Co.`]
+    .filter(Boolean).join(" · ");
+  const title = closure ? `ALL LANES CLOSED – ${where}`
+    : !route ? `Crash in your area – ${where}`
+    : maybe ? `Possible crash on your road – ${where}` : `Crash on your route – ${where}`;
+  const body = [c.desc, c.lanes && `Lanes: ${c.lanes}`, route ? `Route: ${route.label}` : "Supervisor alert"]
+    .filter(Boolean).join("\n");
+  const headers = {
+    Title: title.slice(0, 250),
+    Priority: closure || !maybe ? "high" : "default",
+    Tags: closure ? "rotating_light" : "car",
+  };
+  if (Number.isFinite(c.lat) && Number.isFinite(c.lon)) {
+    headers.Click = `https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}`;
+  }
+  if (env.NTFY_TOKEN) headers.Authorization = `Bearer ${env.NTFY_TOKEN}`;
+  return fetch(`${server}/${prefix}-${rid}`, { method: "POST", headers, body });
+}
+
+// Nearest NCDOT mile-marker sign within 2 km of the crash, preferring the road the report names.
+async function nearestMarker(ev) {
+  const lat = Number(ev.Latitude), lon = Number(ev.Longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !lat) return null;
+  const body = new URLSearchParams({
+    geometry: `${lon},${lat}`, geometryType: "esriGeometryPoint", inSR: "4326",
+    spatialRel: "esriSpatialRelIntersects", distance: "2000", units: "esriSRUnit_Meter",
+    outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json",
+  });
+  try {
+    const r = await fetch(MILE_MARKERS, { method: "POST", body });
+    const j = await r.json();
+    const signs = (j.features || []).map(f => f.attributes).filter(a => a.SignMP != null);
+    if (!signs.length) return null;
+    const norm = n => ALIASES[n] || n;
+    const want = norm(String(ev.RoadwayName || "").toUpperCase().replace(/\s+/g, "-").replace(/^INTERSTATE-/, "I-"));
+    const d = a => (a.Latitude - lat) ** 2 + ((a.Longitude - lon) * Math.cos(lat * Math.PI / 180)) ** 2;
+    const onRoad = signs.filter(a => norm(a.RouteName) === want);
+    const best = (onRoad.length ? onRoad : signs).sort((a, b) => d(a) - d(b))[0];
+    return { road: best.RouteName, mp: Math.round(Number(best.SignMP)) };
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "imap-crash-tracker",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "wrangler": "^4.45.0" }
+}

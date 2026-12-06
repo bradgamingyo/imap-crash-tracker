@@ -1,0 +1,172 @@
+// IMAP Crash Tracker — route list (shared by the web app and the alert worker).
+// Edit this file to change routes. Each segment is a road plus a mile-marker range.
+// NC exit numbers match mile markers, so "Exit 124" and "MM 124" are treated the same.
+// Group and route names below are placeholders: rename them to what your crews call them.
+
+export const GROUPS = [
+  {
+    id: "g1",
+    name: "Triad – Group 1",
+    note: "Division 7, 9, and 11",
+    // Rough box used only when a crash report has no mile marker.
+    box: { minLat: 35.4, maxLat: 36.7, minLon: -81.4, maxLon: -78.7 },
+    routes: [
+      { id: "g1-r1", label: "I-85 MM 84–87 & I-285 (US 52) MM 85–103",
+        seg: [["I-85", 84, 87], ["I-285", 85, 103]] },
+      { id: "g1-r2", label: "I-285 (US 52) MM 103–129",
+        seg: [["I-285", 103, 129]] },
+      { id: "g1-r3", label: "I-40 MM 162–189",
+        seg: [["I-40", 162, 189]] },
+      { id: "g1-r4", label: "I-40 MM 189–208 & I-74 MM 55–63",
+        seg: [["I-40", 189, 208], ["I-74", 55, 63]] },
+      { id: "g1-r5", label: "I-40 MM 208–209 & US 421 MM 227 & I-74 MM 42–53",
+        seg: [["I-40", 208, 209], ["US-421", 227, 227], ["I-74", 42, 53]] },
+      { id: "g1-r6", label: "US 421 MM 224–249",
+        seg: [["US-421", 224, 249]] },
+      { id: "g1-r7", label: "I-85 MM 63–88",
+        seg: [["I-85", 63, 88]] },
+      { id: "g1-r8", label: "I-85 MM 86–111",
+        seg: [["I-85", 86, 111]] },
+      { id: "g1-r9", label: "I-77 MM 54–73A & US 421 MM 249–265B",
+        seg: [["I-77", 54, 73], ["US-421", 249, 265]] },
+    ],
+  },
+  {
+    id: "g2",
+    name: "Triad – Group 2",
+    note: "Division 7, 9, and 11",
+    box: { minLat: 35.4, maxLat: 36.7, minLon: -81.4, maxLon: -78.7 },
+    routes: [
+      { id: "g2-r1", label: "I-40 MM 138–160",
+        seg: [["I-40", 138, 160]] },
+      // Copied as written on the route sheet ("I-40 MM 163 to 270"); fix if that's a typo.
+      { id: "g2-r2", label: "I-85 MM 160–170 & I-40 MM 163–270",
+        seg: [["I-85", 160, 170], ["I-40", 163, 270]] },
+      { id: "g2-r3", label: "I-74 MM 63–86",
+        seg: [["I-74", 63, 86]] },
+      { id: "g2-r4", label: "I-85 Exit 124–126A & US 421 Exit 174–194",
+        seg: [["I-85", 124, 126], ["US-421", 174, 194]] },
+      { id: "g2-r5", label: "I-73 Exit 70–95",
+        seg: [["I-73", 70, 95]] },
+    ],
+  },
+  {
+    id: "g4",
+    name: "Charlotte",
+    note: "",
+    box: { minLat: 34.9, maxLat: 35.95, minLon: -81.6, maxLon: -80.4 },
+    routes: [
+      { id: "g4-r1", label: "I-77 MM 36–54 & I-40 MM 148–162",
+        seg: [["I-77", 36, 54], ["I-40", 148, 162]] },
+      { id: "g4-r2", label: "I-85 MM 41–63",
+        seg: [["I-85", 41, 63]] },
+      { id: "g4-r3", label: "I-485 MM 23–44",
+        seg: [["I-485", 23, 44]] },
+      { id: "g4-r4", label: "I-485 MM 44–67",
+        seg: [["I-485", 44, 67]] },
+      { id: "g4-r5", label: "I-485 Express Lanes MM 51–67",
+        seg: [["I-485", 51, 67]] },
+      // "MM 67 – MM 23" on a loop wraps past the end (I-485 is ~67 miles around).
+      { id: "g4-r6", label: "I-485 MM 67–23 (wraps past MM 0)",
+        seg: [["I-485", 67, 999], ["I-485", 0, 23]] },
+      { id: "g4-r7", label: "US 74 MM 253–274",
+        seg: [["US-74", 253, 274]] },
+      { id: "g4-r8", label: "I-77 MM 1–11 & I-277 loop",
+        seg: [["I-77", 1, 11], ["I-277", 0, 999]] },
+      { id: "g4-r9", label: "I-85 MM 23–41",
+        seg: [["I-85", 23, 41]] },
+      { id: "g4-r10", label: "I-85 MM 1–23",
+        seg: [["I-85", 1, 23]] },
+      { id: "g4-r11", label: "I-40 MM 123–148",
+        seg: [["I-40", 123, 148]] },
+    ],
+  },
+];
+
+// Other names a road shows up under in DriveNC reports.
+export const ALIASES = {
+  "US-52": "I-285",
+  "I-277": "I-277",
+  "US-74": "US-74",
+  "I-74": "I-74",
+};
+
+export const ALL_ROUTES = GROUPS.flatMap(g => g.routes.map(r => ({ ...r, group: g.id })));
+
+// ---------- matching ----------
+
+const CRASH_RE = /crash|accident|collision|wreck|overturn|rollover|vehicle fire|car fire|truck fire/i;
+
+export function roadsIn(text) {
+  const out = new Set();
+  const re = /\b(I|US|NC|Interstate)[\s-]*(\d{1,3})\b/gi;
+  let m;
+  while ((m = re.exec(text || ""))) {
+    let p = m[1].toUpperCase();
+    if (p === "INTERSTATE") p = "I";
+    const r = `${p}-${parseInt(m[2], 10)}`;
+    out.add(ALIASES[r] || r);
+  }
+  return [...out];
+}
+
+export function milepostIn(text) {
+  const m = /(?:mile\s*marker|mile\s*post|milepost|\bmm|\bexit)\s*#?\s*(\d{1,3})/i.exec(text || "");
+  return m ? parseInt(m[1], 10) : null;
+}
+
+export function isCrash(ev) {
+  const t = `${ev.EventSubType || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
+  return CRASH_RE.test(t);
+}
+
+function inBox(b, lat, lon) {
+  return lat >= b.minLat && lat <= b.maxLat && lon >= b.minLon && lon <= b.maxLon;
+}
+
+// Turns one DriveNC event into a crash record with the routes it hits.
+// routes = sure match (road + mile marker in range)
+// possible = road matches and it's in the area, but the report gave no mile marker
+// `loc` (optional) = { road, mp } from the nearest NCDOT mile-marker sign to the crash's
+// coordinates. It beats text parsing, since DriveNC descriptions usually name cross streets.
+export function matchEvent(ev, loc) {
+  const text = `${ev.RoadwayName || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
+  const named = roadsIn(ev.RoadwayName || "");
+  // Descriptions mention cross streets too, so use the report's own road when it has one.
+  let roads = named.length ? named : roadsIn(text);
+  let mp = milepostIn(`${ev.Description || ""} ${ev.Comment || ""} ${ev.RoadwayName || ""}`);
+  if (loc && loc.mp != null) {
+    const r = ALIASES[loc.road] || loc.road;
+    // Trust the sign when it's on the road the report names (or the report names none).
+    if (!named.length || named.includes(r)) { mp = loc.mp; roads = [r]; }
+  }
+  const lat = Number(ev.Latitude), lon = Number(ev.Longitude);
+  const routes = [], possible = [];
+  for (const g of GROUPS) {
+    for (const r of g.routes) {
+      const onRoad = r.seg.filter(([road]) => roads.includes(road));
+      if (!onRoad.length) continue;
+      if (mp != null) {
+        if (onRoad.some(([, a, b]) => mp >= Math.min(a, b) - 1 && mp <= Math.max(a, b) + 1)) routes.push(r.id);
+      } else if (inBox(g.box, lat, lon)) {
+        possible.push(r.id);
+      }
+    }
+  }
+  return {
+    id: String(ev.ID),
+    road: ev.RoadwayName || roads[0] || "Unknown road",
+    dir: ev.DirectionOfTravel || "",
+    mp,
+    desc: ev.Description || "",
+    county: ev.County || "",
+    lat, lon,
+    lanes: ev.LanesAffected || "",
+    closed: !!ev.IsFullClosure,
+    severity: ev.Severity || "",
+    reported: (ev.Reported || ev.StartDate || 0) * 1000,
+    updated: (ev.LastUpdated || 0) * 1000,
+    mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
+    routes, possible,
+  };
+}

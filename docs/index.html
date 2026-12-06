@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMAP Crash Tracker</title>
+<meta name="description" content="Live crash alerts for IMAP operators, matched to your route.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="icon" type="image/png" href="logo.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#00529f">
+<meta name="apple-mobile-web-app-title" content="Crash Tracker">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+/* IMAP Crash Tracker — same look as the IMAP Recognition Board:
+   Incident Clear blue header with logo, red/white chevron stripe, Overpass lettering,
+   pale-blue panels; red takes over only when a crash is on your route. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1626);--panel:light-dark(#f2f6fb,#12233a);--line:light-dark(#cfdcea,#22395a);--ink:light-dark(#14202e,#eaf1f9);--mute:light-dark(#4f5f72,#a9bccf);--or:#ec2027;--orInk:light-dark(#c4161c,#ff7a7f);--asph:#00529f;--deep:#003e7e;--sky:#538abe;--ice:#b3cce2;--ok:light-dark(#1f7a3a,#58c27d);--amb:light-dark(#9a5a00,#f0a640)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+[hidden]{display:none!important}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(20px,3.5vw,40px) max(5vw,16px) 48px}
+.wrap{max-width:760px;margin:0 auto}
+button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+.pri{background:var(--asph);border-color:var(--asph);color:#fff}.pri:hover{background:var(--deep)}
+:focus-visible{outline:3px solid var(--or);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{background:var(--asph);color:#f4f4f2;padding:16px max(5vw,16px)}
+.top .wrap{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between}
+.brand{display:flex;gap:14px;align-items:center}
+.logo{display:block;height:46px;width:auto;flex:none;filter:drop-shadow(0 1px 0 rgba(0,0,0,.15))}
+.top h1{font-size:clamp(26px,4vw,36px);line-height:1.05;margin:0;font-weight:800}
+.top p{margin:2px 0 0;color:var(--ice);font-size:14px}
+.top .me{background:var(--deep);color:#fff;border-color:#2d69a8}
+.chev{height:10px;background:repeating-linear-gradient(135deg,var(--or) 0 16px,#fff 16px 32px);border-bottom:3px solid var(--deep)}
+.note{background:var(--panel);border-left:4px solid var(--asph);padding:10px 14px;border-radius:6px;margin:0 0 18px;font-size:14px}
+@media(max-width:600px){.logo{height:36px}}
+</style>
+<header class="top"><div class="wrap">
+  <div class="brand"><img class="logo" src="logo.png" alt="Incident Clear logo" width="72" height="46"><div><h1>Crash Tracker</h1><p>Live crash alerts for your IMAP route</p></div></div>
+  <button id="who" class="me" type="button" style="display:none"></button>
+</div></header>
+<div class="chev"></div>
+
+<main class="band"><div class="wrap">
+  <p id="demo" class="note" hidden>Sample crashes shown — the live feed isn't connected yet.</p>
+
+<style>
+.auth-card{max-width:520px;margin:0 auto;background:#fff;color:#14202e;border-radius:18px;overflow:hidden;box-shadow:0 18px 50px rgba(0,30,70,.22);border:1px solid var(--line)}
+.auth-head{text-align:center;padding:26px 24px 18px;background:linear-gradient(180deg,#fff 0%,#fff 55%,var(--ice) 100%)}
+.auth-head h2{margin:0;font-size:24px;font-weight:800;color:var(--deep)}
+.auth-head p{margin:6px 0 0;color:#4a5d75;font-size:15px}
+.auth-stripe{height:6px;background:linear-gradient(90deg,var(--or) 0 72%,var(--sky) 72% 100%)}
+.auth-body{padding:20px 24px 24px}
+.lbl{display:block;font-weight:800;color:var(--deep);margin:16px 0 8px;font-size:15px}
+.auth-body input{font:16px Overpass,system-ui,sans-serif;padding:10px 12px;min-height:46px;border-radius:9px;border:1px solid #cfdcea;background:#fff;color:#14202e;width:100%}
+.tabs2{display:flex;flex-wrap:wrap;gap:4px;background:var(--ice);border-radius:22px;padding:4px}
+.tabs2 button{flex:1 1 auto;border:0;background:transparent;border-radius:999px;font-weight:800;color:var(--deep);min-height:40px}
+.tabs2 button[aria-pressed=true]{background:var(--deep);color:#fff;box-shadow:0 2px 8px rgba(0,40,90,.3)}
+.routes{display:grid;gap:6px}
+.rt{justify-content:flex-start;gap:12px;text-align:left;min-height:52px;padding:8px 14px;background:#f2f6fb;color:#14202e;border:1px solid #cfdcea;width:100%;font-weight:600}
+.rt .pin{flex:none;width:14px;height:14px;border-radius:50%;border:2px solid var(--sky)}
+.rt[aria-pressed=true]{border-color:var(--asph);box-shadow:inset 4px 0 0 var(--or);background:#e6eef8}
+.rt[aria-pressed=true] .pin{background:var(--asph);border-color:var(--asph)}
+.err{color:#c4161c;font-weight:600;min-height:1.4em;margin:12px 0 0}
+.go{width:100%;margin-top:8px;padding:14px;font-size:17px;min-height:52px}
+.foot{text-align:center;color:var(--mute);font-size:13px;margin-top:14px}
+</style>
+<section id="signin" hidden>
+  <div class="auth-card">
+    <div class="auth-head">
+      <img src="logo.png" alt="Incident Clear" width="110" height="70" style="display:block;margin:0 auto 10px;height:auto;max-width:110px">
+      <h2>Start your shift</h2>
+      <p>Pick your route and you'll be alerted when a crash is reported on it.</p>
+    </div>
+    <div class="auth-stripe"></div>
+    <form id="f" class="auth-body" novalidate>
+      <label class="lbl" for="name">Your name</label>
+      <input id="name" type="text" autocomplete="name" placeholder="First and last name">
+      <div class="lbl">Area</div>
+      <div id="groups" class="tabs2"></div>
+      <div class="lbl">Route</div>
+      <div id="routes" class="routes"></div>
+      <p id="err" class="err"></p>
+      <button class="pri go" type="submit">Start shift</button>
+    </form>
+  </div>
+  <p class="foot">Incident Clear IMAP operators</p>
+</section>
+
+<style>
+.hero{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px;box-shadow:inset 5px 0 0 var(--ok)}
+.hero .tag{font-size:13px;color:var(--asph);font-weight:700}
+:root[data-theme=dark] .hero .tag{color:var(--ice)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .hero .tag{color:var(--ice)}}
+.hero h2{font-size:clamp(24px,5vw,32px);line-height:1.1;margin:4px 0 12px;text-wrap:balance}
+.state{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;color:var(--ok)}
+.dot{width:14px;height:14px;border-radius:50%;background:currentColor;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 25%,transparent)}
+.hero.warn{box-shadow:inset 5px 0 0 var(--amb)}.hero.warn .state{color:var(--amb)}
+.hero.alert{background:var(--or);border-color:var(--or);color:#fff;box-shadow:0 10px 30px rgba(180,0,20,.3)}
+.hero.alert .tag,.hero.alert .state{color:#fff}
+.hero.alert .dot{animation:pulse 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 12px rgba(255,255,255,0)}}
+.small{font-size:14px;color:var(--mute);margin:10px 2px 0}
+h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:10px;box-shadow:inset 4px 0 0 var(--or)}
+.card.maybe{box-shadow:inset 4px 0 0 var(--amb)}
+.card.other{box-shadow:none}
+.card h4{margin:0;font-size:19px;line-height:1.25}
+.card .meta{color:var(--mute);font-size:14px;margin:4px 0 8px}
+.card p{margin:0 0 10px}
+.card a{font-weight:800;color:var(--asph)}
+:root[data-theme=dark] .card a{color:var(--ice)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .card a{color:var(--ice)}}
+.pill{display:inline-block;font-size:13px;font-weight:800;padding:1px 8px;border-radius:5px;background:var(--or);color:#fff;margin-right:6px;white-space:nowrap;vertical-align:2px}
+.pill.w{background:var(--amb);color:#fff}
+.empty{color:var(--mute);background:var(--panel);border:1px dashed var(--line);border-radius:12px;padding:18px;text-align:center}
+details{margin-top:24px;border-top:1px solid var(--line)}
+summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:flex;align-items:center}
+.alerts{background:var(--deep);color:#f1f1ef;border-radius:14px;padding:20px;margin-top:30px}
+.alerts h3{margin:0 0 6px;font-size:22px}
+.alerts p{margin:0;color:#dbe7f4}
+.alerts .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.alerts .btn,.alerts button{background:transparent;color:#fff;border-color:#2d69a8}
+.alerts .btn.hot{background:var(--or);border-color:var(--or)}
+.alerts code{background:rgba(255,255,255,.1);padding:2px 6px;border-radius:4px;overflow-wrap:anywhere}
+.alerts .small{color:var(--ice)}
+</style>
+<section id="board" hidden>
+  <div id="sign" class="hero">
+    <div class="tag" id="rgroup"></div>
+    <h2 id="rlabel"></h2>
+    <div class="state"><span class="dot"></span><span id="stext">All clear</span></div>
+  </div>
+  <p class="small" id="checked">Checking…</p>
+
+  <h3 class="sec">On your route</h3>
+  <div id="mine"></div>
+  <div id="maybeWrap" hidden>
+    <h3 class="sec">Maybe on your route</h3>
+    <p class="small" style="margin:-4px 2px 10px">Reported on your road in your area, but without a mile marker.</p>
+    <div id="maybe"></div>
+  </div>
+  <details id="elseWrap">
+    <summary id="elseSum">Other crashes in your area</summary>
+    <div id="else"></div>
+  </details>
+
+  <div class="alerts">
+    <h3>Alerts when the app is closed</h3>
+    <p>This page beeps and buzzes while it's open. To get alerts with your phone locked, install the free <b>ntfy</b> app, then tap below to subscribe to your route.</p>
+    <div class="row">
+      <a id="ntfy" class="btn hot" href="#">Subscribe in ntfy</a>
+      <button id="notif" type="button">Turn on browser alerts</button>
+      <button id="test" type="button">Test sound</button>
+    </div>
+    <p class="small">Topic: <code id="topic">–</code></p>
+  </div>
+</section>
+</div></main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

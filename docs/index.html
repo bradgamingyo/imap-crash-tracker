@@ -107,6 +107,9 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
 .hero.alert{background:var(--or);border-color:var(--or);color:#fff;box-shadow:0 10px 30px rgba(180,0,20,.3)}
 .hero.alert .tag,.hero.alert .state{color:#fff}
 .hero.alert .dot{animation:pulse 1s infinite}
+.endshift{margin-top:16px;width:100%;min-height:48px;font-weight:800;background:var(--bg);border:1px solid var(--line);color:var(--ink)}
+.endshift.confirm{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.hero.alert .endshift{background:#fff;color:#b3001b;border-color:#fff}
 @keyframes pulse{50%{box-shadow:0 0 0 12px rgba(255,255,255,0)}}
 .small{font-size:14px;color:var(--mute);margin:10px 2px 0}
 h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
@@ -138,6 +141,7 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     <div class="tag" id="rgroup"></div>
     <h2 id="rlabel"></h2>
     <div class="state"><span class="dot"></span><span id="stext">All clear</span></div>
+    <button id="endShift" class="endshift" type="button">End shift &amp; log out</button>
   </div>
   <p class="small" id="checked">Checking…</p>
 

@@ -55,6 +55,27 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     me = null; showSignin();
   });
 
+  // End shift: stop alerts on this phone, forget the zone, go back to the zone picker.
+  let endArmed = null;
+  $("endShift").addEventListener("click", async () => {
+    const b = $("endShift");
+    if (!endArmed) {                                   // first tap asks to confirm
+      b.textContent = "Tap again to end shift"; b.classList.add("confirm");
+      endArmed = setTimeout(() => { endArmed = null; b.textContent = "End shift & log out"; b.classList.remove("confirm"); }, 4000);
+      return;
+    }
+    clearTimeout(endArmed); endArmed = null;
+    b.disabled = true; b.textContent = "Ending shift…";
+    stopSiren();
+    try { if (pushState === "on") await pushOff(); } catch {}
+    clearInterval(timer); seen = null;
+    store.del("imapct.me");
+    me = null; pickRoute = null;
+    b.disabled = false; b.textContent = "End shift & log out"; b.classList.remove("confirm");
+    showSignin();
+    $("err").textContent = "Shift ended. Phone alerts are off for this phone.";
+  });
+
   function showSignin() {
     $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none";
     drawPicker();

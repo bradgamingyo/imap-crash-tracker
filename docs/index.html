@@ -165,6 +165,20 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   </div>
 </section>
 </div></main>
+<style>
+#alarm{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;color:#fff;background:#b3001b;animation:flash .9s steps(1) infinite}
+@keyframes flash{50%{background:#ec2027}}
+#alarm h2{margin:0;font-size:clamp(30px,8vw,54px);line-height:1.05;font-weight:800}
+#alarm .where{font-size:22px;font-weight:800}
+#alarm p{margin:0;max-width:40ch;font-size:17px}
+#alarmAck{min-height:64px;min-width:220px;font-size:22px;font-weight:800;border-radius:14px;border:0;background:#fff;color:#b3001b;margin-top:10px}
+</style>
+<div id="alarm" role="alertdialog" aria-labelledby="alarmTitle" hidden>
+  <h2 id="alarmTitle">CRASH ON YOUR ROUTE</h2>
+  <div class="where" id="alarmWhere"></div>
+  <p id="alarmDesc"></p>
+  <button id="alarmAck" type="button">Got it</button>
+</div>
 <script type="module" src="app.js"></script>
 </body>
 </html>

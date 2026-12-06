@@ -152,28 +152,55 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function unlockAudio() {
     try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
   }
-  function beep() {
+  // Loud two-tone warning siren (like an emergency vehicle "hi-lo"), played until acknowledged.
+  let sirenTimer = null, sirenStop = null;
+  function siren(ms) {
     if (!audio) return;
-    const t0 = audio.currentTime;
-    [0, .35, .7].forEach(d => {
-      const o = audio.createOscillator(), v = audio.createGain();
-      o.type = "square"; o.frequency.value = 880;
-      v.gain.setValueAtTime(.0001, t0 + d); v.gain.exponentialRampToValueAtTime(.3, t0 + d + .02);
-      v.gain.exponentialRampToValueAtTime(.0001, t0 + d + .25);
-      o.connect(v).connect(audio.destination); o.start(t0 + d); o.stop(t0 + d + .3);
-    });
+    stopSiren();
+    const out = audio.createDynamicsCompressor();          // keeps it as loud as possible without distorting
+    out.threshold.value = -6; out.ratio.value = 12;
+    const master = audio.createGain(); master.gain.value = 1;
+    master.connect(out).connect(audio.destination);
+    const oscs = [];
+    const mk = (type, detune) => { const o = audio.createOscillator(); o.type = type; o.detune.value = detune; o.connect(master); oscs.push(o); return o; };
+    const a = mk("sawtooth", 0), b2 = mk("square", 7);    // two harsh layers for a piercing tone
+    const t0 = audio.currentTime, end = t0 + ms / 1000;
+    for (let t = t0, hi = true; t < end; t += 0.45, hi = !hi) {
+      const f = hi ? 1050 : 760;                           // hi-lo warning tones
+      a.frequency.setValueAtTime(f, t); b2.frequency.setValueAtTime(f, t);
+    }
+    master.gain.setValueAtTime(1, end - 0.05); master.gain.linearRampToValueAtTime(0, end);
+    oscs.forEach(o => { o.start(t0); o.stop(end); });
+    sirenStop = () => { oscs.forEach(o => { try { o.stop(); } catch {} }); try { master.disconnect(); } catch {} };
   }
+  function stopSiren() { if (sirenStop) sirenStop(); sirenStop = null; clearTimeout(sirenTimer); try { navigator.vibrate?.(0); } catch {} }
+
   function alarm(c, sure) {
-    beep();
-    try { navigator.vibrate?.([400, 150, 400, 150, 400]); } catch {}
+    unlockAudio();
+    siren(60000);                                           // up to a minute, or until "Got it" is tapped
+    try { navigator.vibrate?.(Array(30).fill([700, 300]).flat()); } catch {}
+    showAlarm(c, sure);
+    sirenTimer = setTimeout(stopSiren, 60000);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
         new Notification(sure ? "Crash on your route" : "Possible crash on your road",
-          { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id });
+          { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: true });
       }
     } catch {}
   }
-  $("test").addEventListener("click", () => { unlockAudio(); beep(); try { navigator.vibrate?.(300); } catch {} });
+  function showAlarm(c, sure) {
+    const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
+    $("alarmTitle").textContent = sure ? "CRASH ON YOUR ROUTE" : "POSSIBLE CRASH ON YOUR ROAD";
+    $("alarmWhere").textContent = where;
+    $("alarmDesc").textContent = c.desc || "";
+    $("alarm").hidden = false;
+    $("alarmAck").focus();
+  }
+  $("alarmAck").addEventListener("click", () => { stopSiren(); $("alarm").hidden = true; });
+  $("test").addEventListener("click", () => {
+    unlockAudio(); siren(3000);
+    try { navigator.vibrate?.([700, 300, 700, 300, 700]); } catch {}
+  });
   // ---------- phone alerts (web push, same as the IMAP Recognition Board) ----------
   let pushState = "unknown";
   const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;

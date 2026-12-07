@@ -1134,7 +1134,7 @@ async function bcfyPoll(env) {
   const found = [], followups = [], notes = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
   const clips = [];
-  for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, aiOut ? 15 : BCFY_MAX_PER_RUN)) {
+  for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN)) {
     try {
       const audio = await fetch(c.url);
       if (!audio.ok) continue;

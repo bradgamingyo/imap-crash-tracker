@@ -610,6 +610,7 @@ const BCFY_GROUPS = [
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
   "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
   "7118-52170",   // NC Highway Patrol Troop D District 2 (Guilford Co) dispatch, on VIPER
+  "7118-51830",   // NCDOT IMAP Dispatch Forsyth (IMDspFDR), on VIPER
 ];
 // Which county / zone group each channel covers (for cross-street look-ups and the fatality fallback area).
 const BCFY_COUNTY = { "7118-52170": "Guilford" };
@@ -619,7 +620,7 @@ const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
-const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
+const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";

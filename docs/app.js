@@ -373,6 +373,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   document.addEventListener("visibilitychange", refreshNow);
   window.addEventListener("pageshow", refreshNow);
   window.addEventListener("focus", refreshNow);
+  // A phone alert arrived while the app is open: the alarm comes from the app instead, right now.
+  navigator.serviceWorker?.addEventListener("message", ev => {
+    if (ev.data?.type === "push" && me) { lastRefresh = Date.now(); refresh(); }
+  });
   window.addEventListener("hashchange", () => { if (me && location.hash.includes("alert=")) { lastRefresh = Date.now(); refresh(); } });
   window.addEventListener("pageshow", wakeAudio);
   window.addEventListener("focus", wakeAudio);

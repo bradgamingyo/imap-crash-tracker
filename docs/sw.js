@@ -4,7 +4,7 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { body: e.data ? e.data.text() : "" }; }
-  e.waitUntil(self.registration.showNotification(d.title || "IMAP Crash Tracker", {
+  const opts = {
     body: d.body || "A crash was reported on your zone.",
     icon: "icon-192.png",
     badge: "icon-192.png",
@@ -13,7 +13,24 @@ self.addEventListener("push", (e) => {
     requireInteraction: true,
     vibrate: d.fatal ? [1000, 200, 1000, 200, 1000, 200, 1000] : d.level === "entrap" ? [700, 250, 700, 250, 700] : [400, 150, 400, 150, 400],
     data: { url: d.url || "./" },
-  }));
+  };
+  e.waitUntil((async () => {
+    // App open on screen? Then the app's own alarm handles it: tell it to check now, and skip the phone alert.
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const open = wins.filter(c => c.visibilityState === "visible");
+    if (open.length && !/^test-/.test(d.tag || "")) {
+      open.forEach(c => c.postMessage({ type: "push", tag: d.tag }));
+      // iPhones require every push to show something, or they turn phone alerts off.
+      // So there: show it silently and remove it right away.
+      if (/iPhone|iPad|Macintosh/.test(self.navigator.userAgent)) {
+        await self.registration.showNotification(d.title || "IMAP Crash Tracker", { ...opts, silent: true, vibrate: [], requireInteraction: false, renotify: false });
+        const shown = await self.registration.getNotifications(d.tag ? { tag: d.tag } : undefined);
+        shown.forEach(n => n.close());
+      }
+      return;
+    }
+    await self.registration.showNotification(d.title || "IMAP Crash Tracker", opts);
+  })());
 });
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();

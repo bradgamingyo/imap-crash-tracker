@@ -17,12 +17,18 @@ self.addEventListener("push", (e) => {
 });
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const url = (e.notification.data && e.notification.data.url) || "./";
+  // Open the app straight to this incident's alarm.
+  const d = e.notification.data || {};
+  const id = String(d.id || (e.notification.tag || "").replace(/^(inc|fatal|entrap)-/, ""));
+  const url = new URL(d.url || "./", self.location.href);
+  if (id && !/^test-/.test(e.notification.tag || "")) url.hash = "alert=" + encodeURIComponent(id);
   e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
     for (const c of list) {
-      if (new URL(c.url).origin === self.location.origin && "focus" in c) return c.focus();
+      if (new URL(c.url).origin === self.location.origin && "navigate" in c) {
+        return c.focus().then(() => c.navigate(url.href)).catch(() => c.focus());
+      }
     }
-    return self.clients.openWindow(url);
+    return self.clients.openWindow(url.href);
   }));
 });
 

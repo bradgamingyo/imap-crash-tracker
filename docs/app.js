@@ -25,7 +25,20 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const wants = c => ["crash", "fire"].includes(c.kind || "crash") || kinds.includes(c.kind);   // crashes and vehicle fires always
   let pickGroup = me?.group || GROUPS[0].id;
   let pickRoute = me?.route || null;
-  let seen = null;            // crash ids already alerted on (null = first load, don't beep)
+  // Crash ids this phone has already alarmed for. Kept on the phone, so reopening the app
+  // (even after the phone closed it in the background) still alarms for anything new since.
+  const SEEN_KEY = "imapct.seen";
+  function loadSeen() {
+    const m = store.get(SEEN_KEY) || {};
+    const keep = Object.entries(m).filter(([, t]) => Date.now() - t < 12 * 3600e3);   // forget after 12 h
+    return keep.length ? new Set(keep.map(([k]) => k)) : null;
+  }
+  function saveSeen(set) {
+    const old = store.get(SEEN_KEY) || {}, now = Date.now(), out = {};
+    for (const k of set) out[k] = old[k] || now;
+    store.set(SEEN_KEY, out);
+  }
+  let seen = null;            // null = nothing remembered yet: first look is silent
   let justSignedIn = false;   // right after picking a zone: alarm for anything already active on it
   let timer = null;
   let audio = null;
@@ -57,7 +70,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     showBoard();
   });
   $("who").addEventListener("click", () => {
-    clearInterval(timer); seen = null;
+    clearInterval(timer); seen = null; store.del(SEEN_KEY);
     store.del("imapct.me");
     me = null; showSignin();
   });
@@ -75,7 +88,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     b.disabled = true; b.textContent = "Ending shift…";
     stopSiren();
     try { await pushPause(); } catch {}   // stop alerts to this phone (they come back automatically at next sign-in)
-    clearInterval(timer); seen = null;
+    clearInterval(timer); seen = null; store.del(SEEN_KEY);
     store.del("imapct.me");
     me = null; pickRoute = null;
     b.disabled = false; b.textContent = "End shift & log out"; b.classList.remove("confirm");
@@ -161,6 +174,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const lvl = c => c.fatal ? "fatal" : "entrap";
     const alertIds = [...mine, ...maybe].map(c => c.id).concat(fatalNear.map(c => c.id + ":" + lvl(c)));
     if (!seen && justSignedIn) seen = new Set();   // just signed in: treat everything active as new
+    if (!seen) seen = loadSeen();                     // reopened: alarm for anything new since last time
+    // Opened by tapping a phone alert: show that incident's alarm right away.
+    const tapped = new URLSearchParams(location.hash.slice(1)).get("alert");
+    if (tapped) {
+      history.replaceState(null, "", location.pathname + location.search);
+      const c = crashes.find(x => x.id === tapped);
+      if (c && seen) seen.delete(c.id);
+      if (c && !seen) seen = new Set();
+    }
     justSignedIn = false;
     if (seen) {
       // Fatalities first, then entrapments; these always alarm, whatever the phone's settings.
@@ -173,6 +195,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       else if (fresh.length) alarm(fresh[0], mine.includes(fresh[0]));
     }
     seen = new Set([...(seen || []), ...alertIds]);
+    saveSeen(seen);
   }
 
   function ago(ms) {
@@ -344,6 +367,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     voiceReady = false;   // re-prime the voice on the next tap
   }
   document.addEventListener("visibilitychange", wakeAudio);
+  // Back in the app: check right away instead of waiting for the next 30-second check.
+  let lastRefresh = 0;
+  const refreshNow = () => { if (!document.hidden && me && Date.now() - lastRefresh > 3000) { lastRefresh = Date.now(); refresh(); } };
+  document.addEventListener("visibilitychange", refreshNow);
+  window.addEventListener("pageshow", refreshNow);
+  window.addEventListener("focus", refreshNow);
+  window.addEventListener("hashchange", () => { if (me && location.hash.includes("alert=")) { lastRefresh = Date.now(); refresh(); } });
   window.addEventListener("pageshow", wakeAudio);
   window.addEventListener("focus", wakeAudio);
   // Any tap anywhere also counts as permission to play sound again.

@@ -894,13 +894,16 @@ async function poll(env) {
     for (const c of crashes) {
       const ours = c.routes.length || c.possible.length || (c.nearby || []).length;
       const v = camv[c.id];
-      const due = !v || (v.seen !== "yes" && (v.n || 1) < 2 && Date.now() - v.at > 5 * 60000);
+      const due = !v || (c.kind === "slow" && v.q !== 2) || (v.seen !== "yes" && (v.n || 1) < 2 && Date.now() - v.at > 5 * 60000)
+        || (c.kind === "slow" && Date.now() - v.at > 10 * 60000 && (v.n || 1) < 6);   // congestion changes: keep looking
       if (!ours || c.kind === "camera" || !c.cams?.length || !due || runs >= CONFIRM_PER_RUN || camn.count >= CONFIRM_DAILY_MAX) continue;
       runs++; camn.count++;
-      const cam = c.cams[Math.min((v?.n || 0), c.cams.length - 1)];   // nearest first, the next one on the re-look
+      const cam = c.kind === "slow" ? c.cams[0] : c.cams[Math.min((v?.n || 0), c.cams.length - 1)];   // nearest first, the next one on the re-look
       const r = await camConfirm(env, cam, c).catch(e => ({ seen: "unclear", err: String(e?.message || e).slice(0, 100) }));
       if (r.err) camn.err = r.err;
-      camv[c.id] = { seen: r.seen === "yes" || v?.seen !== "no" ? r.seen : v.seen, where: r.where || "", name: cam.name, at: Date.now(), n: (v?.n || 0) + 1 };
+      const fresh = c.kind === "slow" && v?.q !== 2;   // the congestion question replaces older answers
+      camv[c.id] = { seen: fresh || c.kind === "slow" || r.seen === "yes" || v?.seen !== "no" ? (r.seen === "unclear" && !fresh && v ? v.seen : r.seen) : v.seen,
+        where: r.where || "", name: cam.name, at: Date.now(), n: fresh ? 1 : (v?.n || 0) + 1, ...(c.kind === "slow" ? { q: 2 } : {}) };
     }
   }
   for (const k of Object.keys(camv)) if (!crashes.some(c => c.id === k)) delete camv[k];
@@ -1312,7 +1315,13 @@ async function camConfirm(env, cam, c) {
   if (!r.ok) return { seen: "unclear" };
   const bytes = new Uint8Array(await r.arrayBuffer());
   if (bytes.length < 3000 || bytes.length > 1.5e6) return { seen: "unclear" };
-  const prompt = `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
+  // Congestion reports ask about a backup; everything else asks about an incident.
+  const prompt = c.kind === "slow"
+    ? `This is a still image from NCDOT traffic camera ${cam.name}, near a report of slow traffic on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
+      `Is traffic backed up in either direction: a long line of vehicles bunched close together, stopped or crawling, on the highway or its ramps? ` +
+      `A few cars spread out and moving freely does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "which side or lanes are backed up, e.g. \"traffic moving away from camera, all lanes\", or \"\""}. ` +
+      `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`
+    : `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
     `Is there visible sign of an incident: vehicles stopped on the shoulder or in a lane, damaged or crossways vehicles, a tow truck working, emergency vehicles, flashing lights, or a traffic backup? ` +
     `Normal moving traffic does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | backup only | \"\""}. ` +
     `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`;
@@ -1331,8 +1340,8 @@ async function camConfirm(env, cam, c) {
   }
   throw new Error(err || "no Gemini model");
 }
-const camLine = c => c.cam?.seen === "yes" ? `\n📷 Confirmed on camera${c.cam.where ? ` – ${c.cam.where}` : ""}`
-  : c.cam?.seen === "no" ? "\n📷 Not visible on the nearest camera" : "";
+const camLine = c => c.cam?.seen === "yes" ? `\n📷 ${c.kind === "slow" ? "Backup visible" : "Confirmed"} on camera${c.cam.where ? ` – ${c.cam.where}` : ""}`
+  : c.cam?.seen === "no" ? (c.kind === "slow" ? "\n📷 Traffic looks normal on the nearest camera" : "\n📷 Not visible on the nearest camera") : "";
 
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).
 function pushCrash(c) {

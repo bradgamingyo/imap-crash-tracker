@@ -284,12 +284,13 @@ async function sendPush(env, sub, msg) {
 
 // ---------- Broadcastify ----------
 const BCFY_API = "https://api.bcfy.io";
-// Scanner calls are only pulled during shift hours (Eastern) to keep the metered cost down.
+// Scanner calls are only pulled during weekday shift hours (Eastern) to keep the metered cost down.
 const BCFY_HOURS = { start: "05:30", end: "13:30" };
 function bcfyOnShift(now = new Date()) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(now).map(x => [x.type, x.value]));
   const t = `${p.hour}:${p.minute}`;
+  if (p.weekday === "Sat" || p.weekday === "Sun") return false;
   return t >= BCFY_HOURS.start && t < BCFY_HOURS.end;
 }
 const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

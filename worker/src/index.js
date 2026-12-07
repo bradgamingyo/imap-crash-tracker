@@ -615,7 +615,7 @@ async function flowRun(env) {
 }
 async function flowEvents(env, known) {
   const st = await env.KV.get("flowstate", "json");
-  if (!st || Date.now() - st.at > 16 * 60000) return { events: [], status: env.TOMTOM_KEY ? "no recent sweep" : "off (TOMTOM_KEY not set)" };
+  if (!st || Date.now() - st.at > 22 * 60000) return { events: [], status: env.TOMTOM_KEY ? "no recent sweep" : "off (TOMTOM_KEY not set)" };
   const events = [];
   for (const x of st.runs || []) {
     if (x.n < 2) continue;
@@ -752,7 +752,7 @@ async function camConfirm(env, cam, c) {
   for (const m of confirmModel ? [confirmModel, ...CONFIRM_MODELS.filter(x => x !== confirmModel)] : CONFIRM_MODELS) {
     const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
       method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
-    if (!g.ok) { err = `${m} ${g.status}`; if ([404, 429, 500, 503].includes(g.status)) continue; break; }
+    if (!g.ok) { err = `${m} ${g.status}`; if ([404, 429, 500, 502, 503, 504, 524].includes(g.status)) continue; break; }
     confirmModel = m;
     const j = await g.json();
     const a = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "{}");
@@ -1030,7 +1030,7 @@ async function geminiTranscribe(env, clips) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
     if (r.status === 404) { err = `${model} not found`; continue; }
-    if (!r.ok) { err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`; if ([429, 500, 503].includes(r.status)) continue; break; }
+    if (!r.ok) { err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`; if ([429, 500, 502, 503, 504, 524].includes(r.status)) continue; break; }
     geminiTxModel = model;
     const j = await r.json();
     const arr = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "[]");

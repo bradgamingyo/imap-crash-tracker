@@ -489,7 +489,7 @@ const BCFY_GROUPS = [
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
   "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
 ];
-const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
+const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";

@@ -780,7 +780,16 @@ export default {
       // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
       if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
-      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0), url.searchParams.get("model") || null).catch(e => ({ status: "error " + (e?.message || e) }));
+      if (url.searchParams.get("purge") === "1") {
+        // Remove sightings saved after a given time (default: last 15 minutes) — e.g. from a test run.
+        const since = Number(url.searchParams.get("since") || (Date.now() / 1000 - 900));
+        const list = (await env.KV.get("camhits", "json")) || [];
+        const keep = list.filter(e => e.Reported < since);
+        await env.KV.put("camhits", JSON.stringify(keep));
+        return new Response(JSON.stringify({ removed: list.length - keep.length, kept: keep.length }));
+      }
+      // Test runs never save: they only report what the model saw.
+      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0), url.searchParams.get("model") || null, true).catch(e => ({ status: "error " + (e?.message || e) }));
       return new Response(JSON.stringify({ status: r.status, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/transcribe-file") {
@@ -1269,7 +1278,7 @@ function patrolCams(list) {
     return ok;
   }).sort((a, b) => a.id - b.id);
 }
-async function camPatrol(env, known, forceSlot = null, forceModel = null) {
+async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = false) {
   // Saved sightings; "pending" ones (a vehicle stopped IN a lane, seen once) wait for the next sweep to confirm.
   const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < (e.pending ? 45 : PATROL_TTL_MIN) * 60000);
   const shown = () => saved.filter(e => !e.pending);
@@ -1350,7 +1359,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null) {
     });
     added++;
   }
-  if (added) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
+  if (added && !dry) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
   return { events: shown(), status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
 }
 

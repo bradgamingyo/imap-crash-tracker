@@ -140,6 +140,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("rlabel").textContent = label;
     paintPush();
     autoPush();   // phone alerts come back on by themselves at sign-in (unless turned off on purpose)
+    if (store.get("imapct.loc") === "on" && typeof locStart === "function") setTimeout(() => locStart(), 0); else $("locOut").hidden = true;
     await refresh();
     clearInterval(timer);
     timer = setInterval(refresh, POLL_MS);
@@ -746,6 +747,73 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     }
     b.disabled = false;
   });
+  // ---------- My mile marker (optional, uses the phone's location while the app is open) ----------
+  // Finds the nearest NCDOT mile-marker sign on our roads. Nothing is sent to our server.
+  const MM_URL = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query";
+  const LOC_KEY = "imapct.loc";
+  const OUR_ROADS = [...new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)))];
+  const roadNames = rd => rd === "US-52" ? ["US-52", "I-285"] : [rd];
+  let locWatch = null, lastFix = null, lastQuery = { t: 0, lat: 0, lon: 0 }, mmHistory = [];
+  const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
+    const h = Math.sin(x / 2) ** 2 + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+  function locShow(on) { $("locBtn").hidden = on; $("locOut").hidden = !on; }
+  function locStart() {
+    if (!("geolocation" in navigator)) { $("locBtn").textContent = "📍 Location not available on this phone"; return; }
+    store.set(LOC_KEY, "on"); locShow(true);
+    $("locRoad").textContent = "Finding you…"; $("locMM").textContent = ""; $("locSub").textContent = "";
+    locWatch = navigator.geolocation.watchPosition(onFix, err => {
+      $("locRoad").textContent = err.code === 1 ? "Location is blocked" : "Can't get location";
+      $("locSub").textContent = err.code === 1 ? "Allow location for this app in your phone's settings." : "Try again outside or with a better signal.";
+    }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+  }
+  function locStop() {
+    if (locWatch != null) navigator.geolocation.clearWatch(locWatch);
+    locWatch = null; store.set(LOC_KEY, "off"); locShow(false); mmHistory = [];
+  }
+  async function onFix(pos) {
+    const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+    lastFix = { lat, lon, accuracy };
+    // Ask NCDOT again only after moving ~150 m or every 20 s.
+    if (Date.now() - lastQuery.t < 20000 && kmBetween(lat, lon, lastQuery.lat, lastQuery.lon) < 0.15) return;
+    lastQuery = { t: Date.now(), lat, lon };
+    try {
+      const names = OUR_ROADS.flatMap(roadNames).map(n => `'${n}'`).join(",");
+      const q = new URLSearchParams({ geometry: `${lon},${lat}`, geometryType: "esriGeometryPoint", inSR: "4326",
+        distance: "1", units: "esriSRUnit_StatuteMile", spatialRel: "esriSpatialRelIntersects",
+        where: `RouteName IN (${names})`, outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
+      const j = await (await fetch(`${MM_URL}?${q}`)).json();
+      const signs = (j.features || []).map(f => f.attributes)
+        .map(a => ({ road: a.RouteName === "I-285" ? "US-52" : a.RouteName, mp: a.SignMP, d: kmBetween(lat, lon, a.Latitude, a.Longitude) }))
+        .sort((x, y) => x.d - y.d);
+      const s = signs[0];
+      if (!s) { $("locRoad").textContent = "Not on a zone road"; $("locMM").textContent = ""; $("locSub").textContent = "No mile marker within a mile on our highways."; return; }
+      // Between two signs: estimate the tenth using the two nearest on the same road.
+      const other = signs.find(x => x.road === s.road && x !== s && Math.abs(x.mp - s.mp) <= 1.1);
+      let mp = s.mp;
+      if (other && s.d + other.d > 0) mp = s.mp + (other.mp - s.mp) * (s.d / (s.d + other.d));
+      mp = Math.round(mp * 10) / 10;
+      // Direction from how the mile marker is changing (NC mile markers go up heading north / east).
+      mmHistory = [...mmHistory, { road: s.road, mp, t: Date.now() }].filter(x => x.road === s.road && Date.now() - x.t < 120000).slice(-6);
+      let dir = "";
+      if (mmHistory.length >= 2) {
+        const dm = mmHistory[mmHistory.length - 1].mp - mmHistory[0].mp;
+        if (Math.abs(dm) >= 0.2) dir = NS_ROADS.has(s.road) ? (dm > 0 ? "Northbound" : "Southbound") : (dm > 0 ? "Eastbound" : "Westbound");
+      }
+      const zone = ALL_ROUTES.find(r => r.seg.some(([rd, a, b]) => rd === s.road && mp >= Math.min(a, b) && mp <= Math.max(a, b)));
+      $("locRoad").textContent = s.road.replace(/^US-/, "US ");
+      $("locMM").textContent = `MM ${mp.toFixed(1)}`;
+      $("locSub").textContent = [dir, zone ? zoneName(zone) : "outside our zones", s.d > 0.3 ? `${(s.d / 1.609).toFixed(1)} mi from the road` : ""].filter(Boolean).join(" · ");
+    } catch { $("locSub").textContent = "Couldn't reach NCDOT — will retry."; lastQuery.t = 0; }
+  }
+  $("locBtn").addEventListener("click", locStart);
+  $("locOff").addEventListener("click", locStop);
+  // Keep it on if it was on last time; pause while the app is in the background.
+  document.addEventListener("visibilitychange", () => {
+    if (store.get(LOC_KEY) !== "on" || !me) return;
+    if (document.hidden) { if (locWatch != null) navigator.geolocation.clearWatch(locWatch); locWatch = null; }
+    else if (locWatch == null) locStart();
+  });
+
   // ---------- Test panel: preview every alert type ----------
   const TESTS = [
     ["crash", "Crash on your route"],

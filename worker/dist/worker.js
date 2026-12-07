@@ -1340,7 +1340,7 @@ async function camConfirm(env, cam, c) {
   }
   throw new Error(err || "no Gemini model");
 }
-const camLine = c => c.cam?.seen === "yes" ? `\n📷 ${c.kind === "slow" ? "Backup visible" : "Confirmed"} on camera${c.cam.where ? ` – ${c.cam.where}` : ""}`
+const camLine = c => c.cam?.seen === "yes" ? "\n📷 Incident verified with cameras"
   : c.cam?.seen === "no" ? (c.kind === "slow" ? "\n📷 Traffic looks normal on the nearest camera" : "\n📷 Not visible on the nearest camera") : "";
 
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).

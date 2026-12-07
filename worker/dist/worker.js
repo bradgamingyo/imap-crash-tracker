@@ -619,8 +619,13 @@ export default {
       const u = String(url.searchParams.get("u") || "");
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "txf:" + u)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
       if (!want || url.searchParams.get("sig") !== want || !u.startsWith("https://bradgamingyo.github.io/imap-crash-tracker/")) return new Response("not signed");
-      const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
-      const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" });
+      let out;
+      try {
+        const r = await fetch(u);
+        if (!r.ok) return new Response(JSON.stringify({ error: `fetch ${r.status}` }));
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" });
+      } catch (e) { return new Response(JSON.stringify({ error: String(e?.message || e) })); }
       const segs = (out?.segments || []).map(x => ({ s: Math.round(x.start * 100) / 100, e: Math.round(x.end * 100) / 100, t: x.text,
         w: (x.words || []).map(w => `${w.word}@${Math.round(w.start * 100) / 100}-${Math.round(w.end * 100) / 100}`).join(" ") }));
       return new Response(JSON.stringify({ text: out?.text, segs }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });

@@ -299,8 +299,9 @@ export function scannerRoad(text) {
   return null;
 }
 // A street address ("5500 Reidsville Road") — means the call is somewhere off our highways.
-const ADDRESS_RE = /\b\d{2,5}\s+(?:block of\s+)?(?:[NSEW]\.?\s+|north\s+|south\s+|east\s+|west\s+)?[A-Za-z][A-Za-z'.-]*(?:\s+[A-Za-z][A-Za-z'.-]*){0,3}\s+(?:road|rd|street|st|drive|dr|lane|ln|court|ct|avenue|ave|boulevard|blvd|way|circle|cir|trail|trl|place|pl|parkway|pkwy|terrace|ter)\b/i;
+const ADDRESS_RE = /\b\d{2,5},?\s+(?:block of\s+)?(?:[NSEW]\.?\s+|north\s+|south\s+|east\s+|west\s+)?[A-Za-z][A-Za-z'.-]*(?:\s+[A-Za-z][A-Za-z'.-]*){0,3}\s+(?:road|rd|street|st|drive|dr|lane|ln|court|ct|avenue|ave|boulevard|blvd|way|circle|cir|trail|trl|place|pl|parkway|pkwy|terrace|ter)\b/i;
 export const hasStreetAddress = t => ADDRESS_RE.test(String(t || ""));
+export const streetAddress = t => (String(t || "").match(ADDRESS_RE) || [null])[0]?.replace(/,(?=\s)/, "") || null;
 // Is this call about a crash at all (to link a follow-up call to the first alert)?
 export const isCrashTalk = t => isFatal(t) || isEntrapment(t) || isVehicleFire(t) || SCAN_CRASH.test(String(t || ""));
 

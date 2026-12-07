@@ -10,7 +10,8 @@
 //   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
 import { CLIPS } from "../../docs/voice.js";
-import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, scannerRoad, hasStreetAddress, isCrashTalk, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
+import { isFatal as isFatalText, isEntrapment as isEntrapText, isVehicleFire as isVehicleFireText } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, scannerRoad, hasStreetAddress, streetAddress, isCrashTalk, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
@@ -515,8 +516,30 @@ async function bcfyPoll(env) {
         if (at.mp != null) { const pt = await markerPoint(at.road, at.mp); if (pt) { e.Latitude = pt.lat; e.Longitude = pt.lon; } }
         e.Description = e.Description.replace(/ — no (road|mile marker) heard$/, "") + ` / "${f.text.slice(0, 200)}"`;
         f.linked = true;
-      } else if (hasStreetAddress(f.text)) { e.offRoute = true; f.linked = true; }   // a street address: not our highway
+      } else if (hasStreetAddress(f.text)) {
+        // A street address: alert only if it's within a mile of one of our routes.
+        const near = await addressNearRoute(streetAddress(f.text));
+        if (near) { fillNear(e, near); e.Description += ` / "${f.text.slice(0, 200)}"`; }
+        else e.offRoute = true;
+        f.linked = true;
+      }
       if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId }].slice(0, 4); e.LastUpdated = f.c.ts; }
+    }
+    // A crash call that only gives a street address (and wasn't a follow-up): alert if within a mile of a route.
+    for (const f of followups.filter(x => !x.linked && hasStreetAddress(x.text))) {
+      const near = await addressNearRoute(streetAddress(f.text));
+      if (!near) continue;
+      const t = f.text;
+      const ev = {
+        ID: `scan-${f.c.groupId}-${f.c.ts}`, source: "Scanner – unconfirmed", kind: isVehicleFireText(t) ? "fire" : "crash",
+        EventType: "accidentsAndIncidents", EventSubType: "crash", DirectionOfTravel: "",
+        Description: `Radio dispatch (${f.c.display || f.c.grouping || f.c.groupId}): "${t.slice(0, 280)}"`,
+        County: "Forsyth", Reported: f.c.ts, LastUpdated: f.c.ts, LanesAffected: "", IsFullClosure: false,
+        fatal: isFatalText(t), entrap: isEntrapText(t), area: "g1",
+        audio: [{ url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId }],
+      };
+      fillNear(ev, near);
+      if (!list.some(e => e.near === ev.near && Math.abs(e.Reported - ev.Reported) < 600)) list.push(ev);
     }
     for (const { c, hit, text } of found.filter(x => !x.linked)) {
       let lat = null, lon = null;
@@ -552,6 +575,39 @@ async function scannerEvents(env) {
   // Only scanner reports with a verified location (road + mile marker) become alerts.
   return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000 &&
     !e.offRoute && e.RoadwayName && e.mp != null);
+}
+
+// ---------- Street address → is it within a mile of one of our routes? ----------
+// Free geocoding by OpenStreetMap (Nominatim), limited to Forsyth County; then the nearest
+// NCDOT mile-marker sign on one of our zones within a mile.
+async function addressNearRoute(addr) {
+  if (!addr) return null;
+  try {
+    const q = new URLSearchParams({ q: `${addr.replace(/\bblock of\s+/i, "")}, Forsyth County, North Carolina`, format: "json", limit: "1", countrycodes: "us",
+      viewbox: "-80.56,36.27,-80.02,35.95", bounded: "1" });
+    const g = await (await fetch(`https://nominatim.openstreetmap.org/search?${q}`, {
+      headers: { "User-Agent": "IMAP-Crash-Tracker/1.0 (https://bradgamingyo.github.io/imap-crash-tracker/)", "Accept-Language": "en" } })).json();
+    if (!g?.[0]) return null;
+    const lat = +g[0].lat, lon = +g[0].lon;
+    const body = new URLSearchParams({ geometry: `${lon},${lat}`, geometryType: "esriGeometryPoint", inSR: "4326",
+      distance: "1.1", units: "esriSRUnit_StatuteMile", spatialRel: "esriSpatialRelIntersects",
+      outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
+    const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
+    let best = null;
+    for (const { attributes: a } of j.features || []) {
+      const road = ALIASES[a.RouteName] || a.RouteName;
+      const onRoute = ALL_ROUTES.some(r => r.seg.some(([rd, f, t]) => rd === road && a.SignMP >= Math.min(f, t) - 0.5 && a.SignMP <= Math.max(f, t) + 0.5));
+      if (!onRoute) continue;
+      const d = km(lat, lon, a.Latitude, a.Longitude) / 1.609;
+      if (d <= 1.0 && (!best || d < best.miles)) best = { road, mp: Math.round(a.SignMP * 10) / 10, miles: Math.round(d * 10) / 10 };
+    }
+    return best ? { ...best, lat, lon, addr } : null;
+  } catch { return null; }
+}
+function fillNear(e, n) {
+  e.RoadwayName = n.road; e.mp = n.mp; e.Latitude = n.lat; e.Longitude = n.lon;   // Navigate goes to the address itself
+  e.near = n.addr;
+  e.Description = `${e.Description} — near ${n.addr}, ${n.miles} mi from ${n.road} MM ${n.mp}`;
 }
 
 // Coordinates of a mile-marker sign (for scanner reports, which give a mile marker but no GPS).

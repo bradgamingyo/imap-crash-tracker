@@ -169,7 +169,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // Turn-by-turn directions from where the driver is now.
   const isApple = () => /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent);
   function navLinks(c) {
-    if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon)) return "";
+    // Only send drivers somewhere when the location is confirmed by a mile marker.
+    if (c.mp == null || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) {
+      return `<div class="nav"><button class="navbtn" type="button" disabled aria-disabled="true">➤ Navigate</button>
+        <span class="navoff">No mile marker yet – location not confirmed</span></div>`;
+    }
     const ll = `${c.lat},${c.lon}`;
     const google = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
     const apple = `https://maps.apple.com/?daddr=${ll}&dirflg=d`;

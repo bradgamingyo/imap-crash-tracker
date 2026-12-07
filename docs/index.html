@@ -131,6 +131,10 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .nav{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
 .navbtn{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:9px;background:var(--asph);color:#fff!important;text-decoration:none}
 .navalt{font-size:14px}
+.navbtn:disabled{background:var(--line);color:var(--mute)!important;cursor:not-allowed;border:0}
+.navoff{font-size:13px;color:var(--mute)}
+#alarmNav .navoff{color:#fff}
+#alarmNav .navbtn:disabled{background:rgba(255,255,255,.35);color:#fff!important}
 .cams{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px;margin:4px 0 12px}
 .cam{margin:0;background:#000;border-radius:10px;overflow:hidden}
 .cam.off{display:none}

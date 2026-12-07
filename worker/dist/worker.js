@@ -558,6 +558,22 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/omz-check") {
+      // Setup check: can the worker reach OpenMHz (free radio recordings)? Signed like /api/scanner-status.
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "omz")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const sys = (url.searchParams.get("s") || "cltuasip25").replace(/[^\w-]/g, "");
+      const what = url.searchParams.get("w") === "calls" ? `calls/newer?time=${Date.now() - 600000}` : "talkgroups";
+      const r = await fetch(`https://api.openmhz.com/${sys}/${what}`, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0 (https://bradgamingyo.github.io/imap-crash-tracker/)", Accept: "application/json" } });
+      const t = await r.text();
+      let out = t.slice(0, 20000);
+      try {
+        const j = JSON.parse(t);
+        if (what === "talkgroups") out = JSON.stringify(Object.values(j.talkgroups || j).map(g => [g.num, g.alpha, g.description, g.tag, g.group]), null, 0).slice(0, 30000);
+        else out = JSON.stringify({ n: (j.calls || []).length, sample: (j.calls || []).slice(0, 5) }, null, 1);
+      } catch {}
+      return new Response(JSON.stringify({ status: r.status, body: out }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/bcfy") {
       // Read-only look-ups against the Broadcastify API (for setting up the scanner feed).
       // Locked: the request must be signed with BCFY_SECRET, so only someone holding the key can use it.

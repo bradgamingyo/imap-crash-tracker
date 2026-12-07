@@ -248,6 +248,7 @@ function matchEvent(ev, loc) {
     mp,
     desc: ev.Description || "",
     summary: ev.summary || undefined,
+    spot: ev.spot || undefined,
     county: ev.County || "",
     lat, lon,
     lanes: ev.LanesAffected || "",
@@ -869,7 +870,9 @@ async function camPatrol(env, known, forceSlot = null) {
     `For each image decide whether it shows a likely traffic incident: a vehicle stopped on the shoulder or in a travel lane, ` +
     `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights. ` +
     `Normal moving traffic, slow or heavy traffic, cars in parking lots, and empty work zones do NOT count. ` +
-    `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words"}. ` +
+    `For a "yes", also say where it is: "where" = right shoulder, left shoulder, median, right lane, middle lane, left lane, two or more lanes, all lanes, on-ramp, off-ramp or gore area — ` +
+    `right/left as a driver in that direction of traffic sees it, not as the camera sees it; and "side" = which traffic it's in if you can tell ("traffic moving away from camera" or "traffic coming toward camera"), else "". ` +
+    `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words", "where": "...", "side": "..."}. ` +
     `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.`;
   const parts = [{ text: prompt }];
   pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
@@ -897,7 +900,9 @@ async function camPatrol(env, known, forceSlot = null) {
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
       Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
-      Description: `AI spotted on camera ${x.cam.name}: ${String(a.what || "possible incident").slice(0, 80)}. Check the camera before rolling.`,
+      spot: String(a.where || "").slice(0, 40),
+      Description: `AI spotted on camera ${x.cam.name}: ${String(a.what || "possible incident").slice(0, 80)}` +
+        `${a.where ? ` — ${String(a.where).slice(0, 40)}` : ""}${a.side ? ` (${String(a.side).slice(0, 40)})` : ""}. Check the camera before rolling.`,
       area: PATROL_GROUP,
     });
     added++;
@@ -909,7 +914,7 @@ async function camPatrol(env, known, forceSlot = null) {
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).
 function pushCrash(c) {
   if (!c || String(c.id || "").startsWith("test-")) return undefined;
-  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, county: c.county, lat: c.lat, lon: c.lon,
+  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, county: c.county, lat: c.lat, lon: c.lon,
     lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap,
     nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
@@ -922,7 +927,7 @@ function message(rid, c, maybe, closure) {
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
-    : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}`
+    : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");

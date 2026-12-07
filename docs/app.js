@@ -291,7 +291,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     return `<article class="card ${kind} k-${k}">
       <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
-      ${c.summary ? `<div class="sum">📝 ${esc(c.summary)}</div>` : ""}
+      ${c.summary ? `<div class="sum">📝 ${esc(c.summary)}</div>` : ""}${c.spot ? `<div class="sum">📍 ${esc(c.spot.replace(/^\w/, x => x.toUpperCase()))}</div>` : ""}
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
       ${camsHtml(c)}

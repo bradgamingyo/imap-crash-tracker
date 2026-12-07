@@ -836,7 +836,7 @@ const FLOW_NEAR_M = 90;          // a zone point matches road lines within this 
 // Zone points: quarter-mile spots along every Triad zone road, cached a week.
 async function flowPoints(env) {
   const cached = await env.KV.get("flowpts", "json");
-  if (cached && cached.v === 2 && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
+  if (cached && cached.v === 3 && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
   const zones = GROUPS.find(g => g.id === FLOW_GROUP)?.routes || [];
   const segs = [];
   for (const r of zones) for (const [rd, a, b] of r.seg) segs.push([rd, Math.min(a, b), Math.max(a, b)]);
@@ -847,13 +847,19 @@ async function flowPoints(env) {
       outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json", resultRecordCount: "4000" });
     const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
     for (const { attributes: x } of j.features || []) {
-      const mp = Math.round(x.SignMP * 2.5) / 2.5, k = `${rd}|${mp.toFixed(1)}`;
+      const mp = Math.round(x.SignMP * 2) / 2, k = `${rd}|${mp.toFixed(1)}`;
       if (Math.abs(x.SignMP - mp) > 0.11 || seen.has(k) || !Number.isFinite(x.Latitude)) continue;
       seen.add(k); pts.push([rd, mp, Math.round(x.Latitude * 1e5) / 1e5, Math.round(x.Longitude * 1e5) / 1e5]);
     }
   }
   pts.sort((p, q) => p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] - q[1]);
-  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ v: 2, at: Date.now(), pts }));
+  // Signs are mostly a mile apart: add the half-mile point between two signs (straight-line midpoint).
+  for (let i = 0, n = pts.length; i + 1 < n; i++) {
+    const [r1, m1, a1, o1] = pts[i], [r2, m2, a2, o2] = pts[i + 1];
+    if (r1 === r2 && m2 - m1 === 1 && !seen.has(`${r1}|${(m1 + 0.5).toFixed(1)}`)) pts.push([r1, m1 + 0.5, Math.round((a1 + a2) / 2 * 1e5) / 1e5, Math.round((o1 + o2) / 2 * 1e5) / 1e5]);
+  }
+  pts.sort((p, q) => p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] - q[1]);
+  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ v: 3, at: Date.now(), pts }));
   return pts;
 }
 
@@ -985,7 +991,7 @@ async function flowSweep(env, opt = {}) {
     let cur = null;
     for (const mp of mps) {
       const slow = m.get(mp) <= FLOW_SLOW;
-      if (slow && cur && mp - cur.to <= 1.1) { cur.to = mp; cur.min = Math.min(cur.min, m.get(mp)); cur.sum += m.get(mp); cur.n++; continue; }
+      if (slow && cur && mp - cur.to <= 0.6) { cur.to = mp; cur.min = Math.min(cur.min, m.get(mp)); cur.sum += m.get(mp); cur.n++; continue; }
       if (cur && cur.to - cur.from >= FLOW_MIN_MI - 0.01) runs.push(cur);
       cur = slow ? { road, dir, from: mp, to: mp, min: m.get(mp), sum: m.get(mp), n: 1 } : null;
     }

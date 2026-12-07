@@ -71,6 +71,11 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
+    if (url.pathname === "/api/bcfy") {
+      // Read-only look-ups against the Broadcastify API (for setting up the scanner feed).
+      // Locked: the request must be signed with BCFY_SECRET, so only someone holding the key can use it.
+      return bcfyProxy(url, env);
+    }
     if (url.pathname === "/api/unsubscribe" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
       if (b.endpoint) await env.KV.delete(await subKey(b.endpoint));
@@ -92,9 +97,10 @@ export default {
     // Health check: shows which settings are saved (never their values).
     const k = url.searchParams.get("key");
     return new Response(JSON.stringify({
-      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06c",
+      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06e",
       settings: {
         DRIVENC_KEY: !!env.DRIVENC_KEY, ADMIN_KEY: !!env.ADMIN_KEY, VAPID_PRIVATE_JWK: !!env.VAPID_PRIVATE_JWK,
+        BCFY: !!(env.BCFY_KID && env.BCFY_ISS && env.BCFY_SECRET),
         ...(k != null ? { keyMatches: !!env.ADMIN_KEY && k === env.ADMIN_KEY, keyLengthSent: k.length, keyLengthSaved: (env.ADMIN_KEY || "").length } : {}),
       },
     }), { headers: cors });
@@ -274,6 +280,37 @@ async function sendPush(env, sub, msg) {
     body,
   });
   return r.status;
+}
+
+// ---------- Broadcastify ----------
+const BCFY_API = "https://api.bcfy.io";
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const b64urlText = t => b64url(new TextEncoder().encode(t));
+async function hmac(secret, text) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(text)));
+}
+// Short-lived (10 min) signed token, made fresh for each request as Broadcastify asks.
+async function bcfyJwt(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = b64urlText(JSON.stringify({ alg: "HS256", typ: "JWT", kid: String(env.BCFY_KID).trim() }));
+  const body = b64urlText(JSON.stringify({ iss: String(env.BCFY_ISS).trim(), iat: now, exp: now + 600 }));
+  return `${head}.${body}.${b64url(await hmac(String(env.BCFY_SECRET).trim(), `${head}.${body}`))}`;
+}
+async function bcfyGet(env, path) {
+  const r = await fetch(BCFY_API + path, { headers: { Authorization: `Bearer ${await bcfyJwt(env)}`, Accept: "application/json" } });
+  return { status: r.status, text: await r.text() };
+}
+async function bcfyProxy(url, env) {
+  const json = (o, status = 200) => new Response(JSON.stringify(o, null, 1), { status, headers: { "Content-Type": "application/json" } });
+  if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET) return json({ error: "BCFY secrets not set" }, 500);
+  const path = url.searchParams.get("path") || "";
+  if (!/^\/(calls|common)\/v1\/[\w\/\-.?=&,%]*$/.test(path)) return json({ error: "bad path" }, 400);
+  const want = [...await hmac(String(env.BCFY_SECRET).trim(), path)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+  if (url.searchParams.get("sig") !== want) return json({ error: "not signed" }, 403);
+  const r = await bcfyGet(env, path);
+  let body; try { body = JSON.parse(r.text); } catch { body = r.text.slice(0, 4000); }
+  return json({ status: r.status, path, body });
 }
 
 // DriveNC camera list, cached in KV and refreshed every 6 hours (cameras rarely move).

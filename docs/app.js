@@ -26,6 +26,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   let pickGroup = me?.group || GROUPS[0].id;
   let pickRoute = me?.route || null;
   let seen = null;            // crash ids already alerted on (null = first load, don't beep)
+  let justSignedIn = false;   // right after picking a zone: alarm for anything already active on it
   let timer = null;
   let audio = null;
 
@@ -51,6 +52,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!pickRoute) return $("err").textContent = "Pick your zone.";
     me = { group: pickGroup, route: pickRoute };
     store.set("imapct.me", me);
+    justSignedIn = true;
     unlockAudio();
     showBoard();
   });
@@ -158,11 +160,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Alert on crashes we haven't seen (skip the very first load).
     const lvl = c => c.fatal ? "fatal" : "entrap";
     const alertIds = [...mine, ...maybe].map(c => c.id).concat(fatalNear.map(c => c.id + ":" + lvl(c)));
+    if (!seen && justSignedIn) seen = new Set();   // just signed in: treat everything active as new
+    justSignedIn = false;
     if (seen) {
       // Fatalities first, then entrapments; these always alarm, whatever the phone's settings.
       const urgent = fatalNear.filter(c => !seen.has(c.id + ":" + lvl(c)) && !(c.entrap && seen.has(c.id + ":fatal")))
         .sort((a, b) => (b.fatal ? 1 : 0) - (a.fatal ? 1 : 0));
-      const fresh = [...mine, ...maybe].filter(c => !seen.has(c.id) && wants(c));
+      // Most serious first: closures, vehicle fires, crashes, then possible crashes, disabled, debris.
+      const rank = c => (maybe.includes(c) ? 3 : 0) + (c.closed ? 0 : c.kind === "fire" ? 1 : c.kind === "crash" ? 2 : c.kind === "disabled" ? 4 : 5);
+      const fresh = [...mine, ...maybe].filter(c => !seen.has(c.id) && wants(c)).sort((a, b) => rank(a) - rank(b));
       if (urgent.length) alarm(urgent[0], true, lvl(urgent[0]));
       else if (fresh.length) alarm(fresh[0], mine.includes(fresh[0]));
     }

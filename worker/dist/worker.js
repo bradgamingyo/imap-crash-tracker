@@ -2,6 +2,7 @@
 // Generated from docs/routes.js + docs/voice.js + worker/src/index.js; edit those, not this.
 
 import { DurableObject } from "cloudflare:workers";
+
 // IMAP Crash Tracker — route list (shared by the web app and the alert worker).
 // Edit this file to change routes. Each segment is a road plus a mile-marker range.
 // NC exit numbers match mile markers, so "Exit 124" and "MM 124" are treated the same.
@@ -1260,6 +1261,18 @@ const PATROL_TTL_MIN = 30;            // a camera sighting stays on the board th
 const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"];
 let geminiModel = null;               // the first model name that works, remembered while the worker stays warm
 
+// Sun height above the horizon (degrees) at a place, now. Simple NOAA formula, plenty for "is it daylight".
+function sunElevation(lat, lon, d = new Date()) {
+  const rad = Math.PI / 180, jd = d.getTime() / 86400000 + 2440587.5, n = jd - 2451545;
+  const L = (280.46 + 0.9856474 * n) % 360, g = (357.528 + 0.9856003 * n) % 360 * rad;
+  const lam = (L + 1.915 * Math.sin(g) + 0.02 * Math.sin(2 * g)) * rad, eps = 23.439 * rad;
+  const dec = Math.asin(Math.sin(eps) * Math.sin(lam));
+  const ra = Math.atan2(Math.cos(eps) * Math.sin(lam), Math.cos(lam));
+  const gmst = (18.697374558 + 24.06570982441908 * n) % 24;
+  const ha = ((gmst * 15 + lon) * rad - ra);
+  return Math.asin(Math.sin(lat * rad) * Math.sin(dec) + Math.cos(lat * rad) * Math.cos(dec) * Math.cos(ha)) / rad;
+}
+
 // Road + mile marker from an NCDOT camera name, e.g. "CCTV09-US421-233.5S_NC150" → US-421 MM 233.5.
 function camRoadMp(cam) {
   const m = /-(I|US|NC)[\s-]?(\d{1,3})[\s-]+(\d{1,3}(?:\.\d+)?)/i.exec(cam.name || "");
@@ -1284,13 +1297,16 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   const shown = () => saved.filter(e => !e.pending);
   if (!env.GEMINI_KEY) return { events: shown(), status: "off (GEMINI_KEY not set)" };
   if (!bcfyOnShift() && forceSlot == null) return { events: shown(), status: "off shift" };
+  // In the dark, headlights and taillights look like emergency lights to the AI: patrol only in daylight.
+  if (sunElevation(36.1, -80.25) < 4 && forceSlot == null) return { events: shown(), status: "paused: too dark for cameras" };
   // Second opinion: the stronger model looks at each waiting sighting's camera (2 a minute).
   if (!dry) {
     let changed = false, n = 0;
     for (const e of [...saved].filter(e => e.pending && !e.verified)) {
       if (n++ >= 2) break;
-      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "" }).catch(() => ({ seen: "unclear" }));
-      if (r.seen === "yes") { e.verified = true; if (r.where) e.spot = r.where; }
+      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description }).catch(() => ({ seen: "unclear" }));
+      // A plain backup isn't an incident for the patrol (congestion alerts cover that).
+      if (r.seen === "yes" && !/backup/i.test(r.where || "")) { e.verified = true; if (r.where) e.spot = r.where; }
       else saved.splice(saved.indexOf(e), 1);   // the stronger model doesn't see it: drop
       changed = true;
     }
@@ -1405,6 +1421,12 @@ async function camConfirm(env, cam, c) {
       `Is traffic backed up in either direction: a long line of vehicles bunched close together, stopped or crawling, on the highway or its ramps? ` +
       `A few cars spread out and moving freely does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "which side or lanes are backed up, e.g. \"traffic moving away from camera, all lanes\", or \"\""}. ` +
       `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`
+    : c.claim
+    ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
+      `Your job is to check that claim strictly. Say "yes" ONLY if you can clearly see it yourself in this picture. Headlights, taillights, ` +
+      `brake lights, street lights, sun glare and reflections at dusk or night are NOT emergency lights; normal or heavy moving traffic is NOT an incident. ` +
+      `If it's dark, blurry or you are not sure, answer "no". ` +
+      `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | \"\""}.`
     : `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
     `IMPORTANT: these are single still snapshots, not live video. Each camera only sends a new picture every few minutes, ` +
     `so you cannot see motion. A vehicle in a travel lane is almost always just moving traffic caught mid-drive: only call it stopped ` +

@@ -191,6 +191,10 @@ export default {
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "tx:" + u)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
       if (!want || url.searchParams.get("sig") !== want || !/^https:\/\/calls\.broadcastify\.com\//.test(u)) return new Response("not signed");
       const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
+      if (url.searchParams.get("gemini") === "1") {
+        const r = await geminiTranscribe(env, [{ bytes }]).then(t => ({ text: t[0], model: geminiTxModel })).catch(e => ({ error: String(e?.message || e) }));
+        return new Response(JSON.stringify({ ...r, parsed: r.text ? parseScanner(r.text) : null }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
       const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en", initial_prompt: SCAN_PROMPT });
       const text = String(out?.text || "").trim();
       return new Response(JSON.stringify({ text, parsed: parseScanner(text), road: scannerRoad(text) }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -628,6 +632,29 @@ const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
+// Gemini fallback transcription: many radio clips in one request (free tier counts requests, not clips).
+const GEMINI_TX_MODELS = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"];
+let geminiTxModel = null;
+async function geminiTranscribe(env, clips) {
+  const parts = [{ text: `Transcribe each of these ${clips.length} short police, fire and highway dispatch radio clips (Forsyth and Guilford County, North Carolina) word for word. ` +
+    `Write numbers as digits (I-40, mile marker 192, 10-50, unit 534). Keywords you may hear: ${SCAN_PROMPT} ` +
+    `Answer only with a JSON array of ${clips.length} strings, one per clip in order; use "" for a clip with no speech.` }];
+  clips.forEach((x, i) => parts.push({ text: `Clip ${i + 1}:` }, { inline_data: { mime_type: "audio/aac", data: toBase64(x.bytes) } }));
+  const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json" } });
+  let err = "";
+  for (const model of geminiTxModel ? [geminiTxModel] : GEMINI_TX_MODELS) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
+    if (r.status === 404) { err = `${model} not found`; continue; }
+    if (!r.ok) { err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`; if (r.status === 429) continue; break; }
+    geminiTxModel = model;
+    const j = await r.json();
+    const arr = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "[]");
+    return clips.map((_, i) => String(arr[i] || "").trim());
+  }
+  throw new Error(err || "no Gemini model");
+}
+
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
   if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–9:30 PM)";
@@ -636,6 +663,11 @@ async function bcfyPoll(env) {
   let dirty = false;   // free KV plan allows ~1,000 saves a day, so only save when something changed
   if (st.day !== day) { st.day = day; st.count = 0; st.pos = {}; st.log = []; dirty = true; }
   if (st.count >= BCFY_DAILY_MAX) return `paused: daily limit ${BCFY_DAILY_MAX} reached`;
+  // Cloudflare's free AI allowance used up for today (it resets 7 PM Eastern): transcribe with Gemini
+  // instead, in batches every 3 minutes so it stays inside Gemini's free requests (the calls wait at Broadcastify meanwhile).
+  const aiOut = st.aiOut && Date.now() - st.aiOut < 12 * 3600000 && new Date(st.aiOut).getUTCDate() === new Date().getUTCDate();
+  if (aiOut && !env.GEMINI_KEY) return "paused: Cloudflare AI allowance used up until 7 PM";
+  if (aiOut && new Date().getUTCMinutes() % 3 !== 0) return "Gemini mode: next batch within 3 min";
   const now = Math.floor(Date.now() / 1000);
   // Ask only for calls newer than the last one seen (never re-read = never re-billed).
   const posOk = st.pos.last && now - st.pos.last < 7200;
@@ -651,23 +683,47 @@ async function bcfyPoll(env) {
   if (body.lastPos && body.lastPos !== st.pos.last) { st.pos = { last: body.lastPos }; dirty = true; }
   const found = [], followups = [], notes = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
-  for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, BCFY_MAX_PER_RUN)) {
+  const clips = [];
+  for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, aiOut ? 15 : BCFY_MAX_PER_RUN)) {
     try {
       const audio = await fetch(c.url);
       if (!audio.ok) continue;
       const bytes = new Uint8Array(await audio.arrayBuffer());
-      if (bytes.length > 4 * 1024 * 1024) continue;
+      if (bytes.length <= 4 * 1024 * 1024) clips.push({ c, bytes });
+    } catch {}
+  }
+  const texts = new Map();
+  let useGemini = aiOut;
+  for (const { c, bytes } of useGemini ? [] : clips) {
+    try {
       let out;
       try { out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en", initial_prompt: SCAN_PROMPT }); }
-      catch { out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" }); }
-      const text = String(out?.text || "").trim();
-      if (!text) continue;
-      st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
-      if (IMAP_DISPATCH.has(c.groupId)) { notes.push(imapNote(c, text)); continue; }
-      const hit = parseScanner(text);
-      if (hit) found.push({ c, hit, text });
-      else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
-    } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); dirty = true; }
+      catch (e) {
+        if (/neuron|4006|daily free allocation|Workers Paid/i.test(String(e?.message || e))) throw e;
+        out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" });
+      }
+      texts.set(c, String(out?.text || "").trim());
+    } catch (e) {
+      const msg = String(e?.message || e);
+      st.log = [`${new Date().toISOString()} ${c.groupId} ${msg.slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true;
+      if (/neuron|4006|daily free allocation|Workers Paid/i.test(msg)) { st.aiOut = Date.now(); useGemini = !!env.GEMINI_KEY; break; }
+    }
+  }
+  if (useGemini) {
+    const rest = clips.filter(x => !texts.has(x.c));
+    if (rest.length) {
+      try { (await geminiTranscribe(env, rest)).forEach((t, i) => texts.set(rest[i].c, t)); }
+      catch (e) { st.log = [`${new Date().toISOString()} gemini ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true; }
+    }
+  }
+  for (const { c } of clips) {
+    const text = texts.get(c) || "";
+    if (!text) continue;
+    st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
+    if (IMAP_DISPATCH.has(c.groupId)) { notes.push(imapNote(c, text)); continue; }
+    const hit = parseScanner(text);
+    if (hit) found.push({ c, hit, text });
+    else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
   }
   // Held reports (road heard, mile marker not understood yet): read their transcript again with the
   // latest rules, so improvements apply to calls already heard.

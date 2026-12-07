@@ -319,10 +319,32 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // ---------- alerting ----------
   let voiceReady = false;
   function unlockAudio() {
-    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+    try {
+      // Phones can break the sound engine while the app is in the background ("interrupted"/"closed"):
+      // throw the broken one away and start a fresh one.
+      if (audio && (audio.state === "closed" || audio.state === "interrupted")) { try { audio.close(); } catch {} audio = null; }
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      audio.resume().catch(() => {});
+    } catch {}
     // Phones only allow speech after a tap; a silent word on the first tap unlocks the voice for later.
     if (!voiceReady) try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); voiceReady = true; } catch {}
   }
+  // Coming back to the app: wake the sound back up (phones pause it in the background),
+  // and clear stuck speech (iPhones sometimes stop speaking after the app was in the background).
+  function wakeAudio() {
+    if (document.hidden) return;
+    unlockAudio();
+    try { if (!fatalOn) speechSynthesis.cancel(); } catch {}
+    voiceReady = false;   // re-prime the voice on the next tap
+  }
+  document.addEventListener("visibilitychange", wakeAudio);
+  window.addEventListener("pageshow", wakeAudio);
+  window.addEventListener("focus", wakeAudio);
+  // Any tap anywhere also counts as permission to play sound again.
+  for (const ev of ["pointerdown", "touchend", "keydown"]) document.addEventListener(ev, () => {
+    if (!audio || audio.state !== "running" || !voiceReady) unlockAudio();
+  }, { capture: true, passive: true });
+
   // ---------- Alert sounds: the more severe the alert, the louder and harsher the sound ----------
   // Level (quietest → loudest): debris, disabled, maybe, crash, closure, entrap, fatal.
   const SOUNDS = {
@@ -469,6 +491,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const VIB = { debris: [3, 200, 800], disabled: [4, 300, 600], maybe: [8, 400, 400], crash: [30, 700, 300], fire: [25, 500, 200], closure: [30, 900, 200], entrap: [15, 700, 250], fatal: [30, 1000, 200] }[snd];
     try { navigator.vibrate?.(Array(VIB[0]).fill([VIB[1], VIB[2]]).flat()); } catch {}
     showAlarm(c, sure, level);
+    // If the phone wouldn't let the sound start (no tap since coming back), offer one big button.
+    lastAlarm = { c, sure, level };
+    setTimeout(() => { $("alarmSound").hidden = !!(audio && audio.state === "running"); }, 500);
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {
         new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? "Crash on your route" : "Possible crash on your road",
@@ -494,6 +519,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("alarmAck").focus();
   }
   $("alarmAck").addEventListener("click", () => { stopSiren(); $("alarm").hidden = true; });
+  let lastAlarm = null;
+  $("alarmSound").addEventListener("click", () => {
+    unlockAudio(); $("alarmSound").hidden = true;
+    if (lastAlarm) { const { c, sure, level } = lastAlarm; setTimeout(() => alarm(c, sure, level), 150); }   // restart with sound
+  });
   $("test").addEventListener("click", () => {
     unlockAudio(); siren(3000);
     try { navigator.vibrate?.([700, 300, 700, 300, 700]); } catch {}

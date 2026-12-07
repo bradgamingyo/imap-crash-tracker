@@ -551,12 +551,13 @@ async function bcfyGet(env, path) {
   return { status: r.status, text: await r.text() };
 }
 async function bcfyProxy(url, env) {
-  const json = (o, status = 200) => new Response(JSON.stringify(o, null, 1), { status, headers: { "Content-Type": "application/json" } });
-  if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET) return json({ error: "BCFY secrets not set" }, 500);
+  // Always answer 200 so setup tools can read the error text.
+  const json = o => new Response(JSON.stringify(o, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET) return json({ error: "BCFY secrets not set" });
   const path = url.searchParams.get("path") || "";
-  if (!/^\/(calls|common)\/v1\/[\w\/\-.?=&,%]*$/.test(path)) return json({ error: "bad path" }, 400);
+  if (!/^\/(calls|common)\/v1\/[\w\/\-.?=&,%]*$/.test(path)) return json({ error: "bad path", path });
   const want = [...await hmac(String(env.BCFY_SECRET).trim(), path)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
-  if (url.searchParams.get("sig") !== want) return json({ error: "not signed" }, 403);
+  if (url.searchParams.get("sig") !== want) return json({ error: "not signed", secretLength: String(env.BCFY_SECRET).trim().length });
   const r = await bcfyGet(env, path);
   let body; try { body = JSON.parse(r.text); } catch { body = r.text.slice(0, 4000); }
   return json({ status: r.status, path, body });

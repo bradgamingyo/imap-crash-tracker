@@ -329,7 +329,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   // ---------- Dispatch audio (scanner reports) ----------
   // Playing a dispatch clip silences the siren so it can be heard.
-  document.addEventListener("play", e => { if (e.target.closest?.(".dispatch")) stopSiren(); }, true);
+  document.addEventListener("play", e => { if (e.target.closest?.(".dispatch, .cadi, .clog")) stopSiren(); }, true);
   function audioHtml(c) {
     const list = (c.audio || []).filter(a => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(a.url || ""));
     if (!list.length) return "";
@@ -511,6 +511,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try {
       const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}`, { cache: "no-store" })).json();
       $("cadDay").textContent = j.day || "";
+      // Don't redraw (and cut off) a radio call that's playing.
+      if ([...$("cadList").querySelectorAll("audio")].some(x => !x.paused && !x.ended)) return;
       const items = (j.items || []).sort((a, b) => b.upd - a.upd);
       $("cadList").innerHTML = items.length ? items.map(cadHtml).join("") : `<div class="cadempty">No IMAP calls for your zone yet today.</div>`;
     } catch { $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
@@ -524,13 +526,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
     const last = (x.log || [])[x.log.length - 1] || {};
     const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
-    return `<details class="cad ${cls}" data-no="${esc(x.no)}"${cadOpen.has(x.no) ? " open" : ""}><summary>
+    // The latest radio call plays right on the entry (outside the tap-to-open area); every call is in the log below it.
+    const main = okUrl(last.url);
+    return `<div class="cadi ${cls}"><details class="cad ${cls}" data-no="${esc(x.no)}"${cadOpen.has(x.no) ? " open" : ""}><summary>
       <div class="r1"><span>#${esc(x.no)} · ${esc(t(x.at))} · ${esc(zn)}</span><span class="cst">${esc(st.toUpperCase())}</span></div>
       <div class="r2">${esc(String(x.type || "Call").toUpperCase())}</div>
       <div class="r3">📍 ${esc(where)}</div>
       ${x.veh ? `<div class="r4">🚗 ${esc(x.veh)}</div>` : ""}
       <div class="r4">“${esc(last.text || "")}”${x.log.length > 1 ? ` <span class="lt">(${x.log.length} transmissions)</span>` : ""}</div>
-    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>`;
+    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
   }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

@@ -903,15 +903,17 @@ async function bcfyPoll(env) {
     const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
     // A page with no location ("MVA, rollover, entrapment") is usually followed within a few minutes by
     // the dispatcher giving the location. Link them: fill in the road, or drop it if it's a street address.
-    const linkTo = c => list.find(e => !e.RoadwayName && !e.offRoute && c.ts - e.Reported >= 0 && c.ts - e.Reported < 240);
+    const linkTo = (c, at) => list.find(e => !e.offRoute && (!e.RoadwayName || (e.mp == null && (!at || at.road === e.RoadwayName))) &&
+      c.ts - e.Reported >= 0 && c.ts - e.Reported < 240);
     for (const f of [...found.map(x => ({ c: x.c, text: x.text, hit: x.hit })), ...followups]) {
-      const e = linkTo(f.c);
-      if (!e || f.c.ts === e.Reported) continue;
       const at = f.hit?.road ? { road: f.hit.road, dir: f.hit.dir, mp: f.hit.mp } : scannerRoad(f.text);
+      const e = linkTo(f.c, at);
+      if (!e || f.c.ts === e.Reported) continue;
+      if (at && e.RoadwayName && at.mp == null) continue;   // nothing new
       if (at) {
-        e.RoadwayName = at.road; e.DirectionOfTravel = at.dir; e.mp = at.mp;
+        e.RoadwayName = at.road; e.DirectionOfTravel = at.dir || e.DirectionOfTravel; e.mp = at.mp ?? e.mp;
         if (at.mp != null) { const pt = await markerPoint(at.road, at.mp); if (pt) { e.Latitude = pt.lat; e.Longitude = pt.lon; } }
-        e.Description = e.Description.replace(/ — no road heard$/, "") + ` / "${f.text.slice(0, 200)}"`;
+        e.Description = e.Description.replace(/ — no (road|mile marker) heard$/, "") + ` / "${f.text.slice(0, 200)}"`;
         f.linked = true;
       } else if (hasStreetAddress(f.text)) { e.offRoute = true; f.linked = true; }   // a street address: not our highway
       if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId }].slice(0, 4); e.LastUpdated = f.c.ts; }
@@ -947,8 +949,9 @@ async function bcfyPoll(env) {
 
 async function scannerEvents(env) {
   const list = (await env.KV.get("scanner", "json")) || [];
+  // Only scanner reports with a verified location (road + mile marker) become alerts.
   return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000 &&
-    !e.offRoute);                                                      // location turned out to be a street address
+    !e.offRoute && e.RoadwayName && e.mp != null);
 }
 
 // Coordinates of a mile-marker sign (for scanner reports, which give a mile marker but no GPS).

@@ -27,6 +27,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   let pickGroup = me?.group || GROUPS[0].id;
   let pickRoutes = new Set(me?.routes || []);
   const MAX_ZONES = 6;
+  // Which group (Triad, Greensboro, Metrolina…) a zone id (or "<group>-all") belongs to.
+  const groupOf = id => GROUPS.find(g => id === `${g.id}-all` || g.routes.some(r => r.id === id));
   // Crash ids this phone has already alarmed for. Kept on the phone, so reopening the app
   // (even after the phone closed it in the background) still alarms for anything new since.
   const SEEN_KEY = "imapct.seen";
@@ -47,27 +49,37 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   // ---------- sign in ----------
   function drawPicker() {
+    // Group tabs just switch which list is shown; picks in other groups are kept (count shown on the tab).
+    const cnt = g => [...pickRoutes].filter(id => groupOf(id) === g).length;
     $("groups").innerHTML = GROUPS.map(g =>
-      `<button type="button" class="chip" data-g="${g.id}" aria-pressed="${g.id === pickGroup}">${esc(g.name)}</button>`).join("");
+      `<button type="button" class="chip" data-g="${g.id}" aria-pressed="${g.id === pickGroup}">${esc(g.name)}${cnt(g) ? ` (${cnt(g)})` : ""}</button>`).join("");
     const g = GROUPS.find(x => x.id === pickGroup);
     const list = [...g.routes, { id: `${g.id}-all`, label: "Supervisor – every zone in this area" }];
     // Checkboxes: pick one or more zones (or Supervisor = every zone in the area).
     $("routes").innerHTML = list.map(r =>
       `<button type="button" class="rt" role="checkbox" data-r="${r.id}" aria-checked="${pickRoutes.has(r.id)}" aria-pressed="${pickRoutes.has(r.id)}"><span class="box">${pickRoutes.has(r.id) ? "✓" : ""}</span><span>${zoneName(r) ? `<b class="zn">${esc(zoneName(r))}</b> ` : ""}${esc(r.label)}</span></button>`).join("");
     const n = [...pickRoutes].filter(id => !id.endsWith("-all")).length;
-    $("pickNote").textContent = pickRoutes.size ? (n > 1 ? `${n} zones selected` : "") : "Pick one or more zones.";
+    const picked = [...pickRoutes].map(id => id.endsWith("-all") ? `All ${groupOf(id)?.name}` : zoneName(ALL_ROUTES.find(r => r.id === id)) || ALL_ROUTES.find(r => r.id === id)?.name || id);
+    $("pickNote").textContent = pickRoutes.size > 1 || (pickRoutes.size && groupOf([...pickRoutes][0])?.id !== pickGroup)
+      ? `Selected: ${picked.join(" · ")}` : pickRoutes.size ? "" : "Pick one or more zones — from any area.";
   }
   $("groups").addEventListener("click", e => {
     const b = e.target.closest("[data-g]"); if (!b) return;
-    if (pickGroup !== b.dataset.g) pickRoutes = new Set();
     pickGroup = b.dataset.g; drawPicker();
   });
   $("routes").addEventListener("click", e => {
     const b = e.target.closest("[data-r]"); if (!b) return;
     const id = b.dataset.r;
-    if (id.endsWith("-all")) pickRoutes = pickRoutes.has(id) ? new Set() : new Set([id]);   // supervisor = whole area
-    else {
-      [...pickRoutes].filter(x => x.endsWith("-all")).forEach(x => pickRoutes.delete(x));
+    const g = groupOf(id);
+    if (id.endsWith("-all")) {   // supervisor = that whole area (replaces single zones picked in it)
+      if (pickRoutes.has(id)) pickRoutes.delete(id);
+      else {
+        [...pickRoutes].filter(x => groupOf(x) === g).forEach(x => pickRoutes.delete(x));
+        if (pickRoutes.size >= MAX_ZONES) { $("err").textContent = `Up to ${MAX_ZONES} picks at once.`; return; }
+        pickRoutes.add(id);
+      }
+    } else {
+      pickRoutes.delete(`${g.id}-all`);
       if (pickRoutes.has(id)) pickRoutes.delete(id);
       else if (pickRoutes.size >= MAX_ZONES) { $("err").textContent = `Up to ${MAX_ZONES} zones at once.`; return; }
       else pickRoutes.add(id);
@@ -79,9 +91,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     e.preventDefault();
     if (!pickRoutes.size) return $("err").textContent = "Pick at least one zone.";
     // Keep them in zone order.
-    const order = GROUPS.find(g => g.id === pickGroup).routes.map(r => r.id).concat(`${pickGroup}-all`);
+    const order = GROUPS.flatMap(g => [...g.routes.map(r => r.id), `${g.id}-all`]);
     const routes = order.filter(id => pickRoutes.has(id));
-    me = { group: pickGroup, routes, route: routes[0] };
+    me = { group: groupOf(routes[0]).id, routes, route: routes[0] };
     store.set("imapct.me", me);
     justSignedIn = true;
     unlockAudio();
@@ -122,21 +134,25 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // ---------- board ----------
   const myRoutes = () => me.routes || [me.route];
   function routeInfo() {
-    const g = GROUPS.find(x => x.id === me.group);
-    const sup = myRoutes().some(id => id.endsWith("-all"));
-    const rs = sup ? [] : myRoutes().map(id => ALL_ROUTES.find(x => x.id === id)).filter(Boolean);
+    const g = GROUPS.find(x => x.id === me.group) || groupOf(myRoutes()[0]);
+    const supGroups = myRoutes().filter(id => id.endsWith("-all")).map(groupOf).filter(Boolean);
+    const sup = supGroups.length > 0;
+    const rs = myRoutes().filter(id => !id.endsWith("-all")).map(id => ALL_ROUTES.find(x => x.id === id)).filter(Boolean);
     const r = rs[0] || null;
-    const label = sup ? `All ${g.name} zones`
-      : rs.length > 1 ? rs.map(x => zoneName(x) || x.label).join(" · ")
-      : r ? (zoneName(r) ? `${zoneName(r)} · ${r.label}` : r.label) : "Unknown route";
-    return { g, sup, r, rs, label };
+    const groups = [...new Set(myRoutes().map(groupOf).filter(Boolean))];   // every area this phone has picks in
+    const parts = [...supGroups.map(x => `All ${x.name} zones`), ...rs.map(x => zoneName(x) || x.label)];
+    const label = !sup && rs.length === 1 ? (zoneName(r) ? `${zoneName(r)} · ${r.label}` : r.label)
+      : parts.length ? parts.join(" · ") : "Unknown route";
+    // Zones this phone covers: the single zones picked plus every zone of any supervisor area.
+    const mine = new Set([...rs.map(x => x.id), ...supGroups.flatMap(x => x.routes.map(z => z.id))]);
+    return { g, sup, r, rs, label, groups, mine };
   }
 
   async function showBoard() {
-    const { g, label } = routeInfo();
+    const { g, label, groups } = routeInfo();
     $("signin").hidden = true; $("board").hidden = false;
     $("who").style.display = ""; $("who").textContent = "Change zone";
-    $("rgroup").textContent = g.name + (g.note ? ` · ${g.note}` : "");
+    $("rgroup").textContent = groups.length > 1 ? groups.map(x => x.name).join(" + ") : g.name + (g.note ? ` · ${g.note}` : "");
     $("rlabel").textContent = label;
     paintPush();
     autoPush();   // phone alerts come back on by themselves at sign-in (unless turned off on purpose)
@@ -160,9 +176,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   async function refresh() {
     const data = await getCrashes();
     $("demo").hidden = !data.demo;
-    const { g, sup } = routeInfo();
-    const groupRoutes = new Set(g.routes.map(r => r.id));
-    const mineSet = sup ? groupRoutes : new Set(myRoutes());
+    const { groups, mine: mineSet } = routeInfo();
+    const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));
     const crashes = (data.crashes || []).sort((a, b) => b.reported - a.reported);
@@ -173,7 +188,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const mine = [...fatalNear, ...crashes.filter(c => hits(c) && !near(c))];
     const maybe = crashes.filter(c => !hits(c) && !near(c) && maybes(c));
     const other = crashes.filter(c => !hits(c) && !maybes(c) && !near(c) &&
-      [...c.routes, ...c.possible].some(r => groupRoutes.has(r) || r.startsWith(g.id)));
+      [...c.routes, ...c.possible].some(r => groupRoutes.has(r) || groups.some(x => r.startsWith(x.id))));
 
     $("mine").innerHTML = mine.length ? mine.map(c => card(c, "")).join("") :
       `<div class="empty">No crashes reported on your route right now.</div>`;

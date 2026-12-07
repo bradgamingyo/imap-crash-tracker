@@ -762,6 +762,12 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   }))).filter(Boolean);
   if (!pics.length) return { events: shown(), status: `batch ${slot + 1}/${batches}: no pictures` };
   const prompt = `You will see ${pics.length} still images from NCDOT highway traffic cameras, numbered 1 to ${pics.length}. ` +
+    `IMPORTANT: these are single still snapshots, not live video. Each camera only sends a new picture every few minutes, ` +
+    `so you cannot see motion. A vehicle in a travel lane is almost always just moving traffic caught mid-drive: only call it stopped ` +
+    `if the picture itself shows it (vehicles bunched up behind it, a crash or damage, a vehicle sideways or off the pavement, people or ` +
+    `debris on the road, flares or cones, emergency or tow vehicles working the scene). Do not guess lights are flashing from one frame ` +
+    `unless red/blue or amber light bars are clearly lit on an emergency or tow vehicle. ` +
+
     `For each image decide whether it shows a likely traffic incident: a vehicle stopped on the shoulder or in a travel lane, ` +
     `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights. ` +
     `Normal moving traffic, slow or heavy traffic, cars in parking lots, and empty work zones do NOT count. ` +
@@ -830,10 +836,17 @@ async function camConfirm(env, cam, c) {
   // Congestion reports ask about a backup; everything else asks about an incident.
   const prompt = c.kind === "slow"
     ? `This is a still image from NCDOT traffic camera ${cam.name}, near a report of slow traffic on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
+      `It is a single snapshot (the camera only sends a new picture every few minutes), so judge the backup by how closely vehicles are bunched, not by motion. ` +
       `Is traffic backed up in either direction: a long line of vehicles bunched close together, stopped or crawling, on the highway or its ramps? ` +
       `A few cars spread out and moving freely does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "which side or lanes are backed up, e.g. \"traffic moving away from camera, all lanes\", or \"\""}. ` +
       `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`
     : `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
+    `IMPORTANT: these are single still snapshots, not live video. Each camera only sends a new picture every few minutes, ` +
+    `so you cannot see motion. A vehicle in a travel lane is almost always just moving traffic caught mid-drive: only call it stopped ` +
+    `if the picture itself shows it (vehicles bunched up behind it, a crash or damage, a vehicle sideways or off the pavement, people or ` +
+    `debris on the road, flares or cones, emergency or tow vehicles working the scene). Do not guess lights are flashing from one frame ` +
+    `unless red/blue or amber light bars are clearly lit on an emergency or tow vehicle. ` +
+
     `Is there visible sign of an incident: vehicles stopped on the shoulder or in a lane, damaged or crossways vehicles, a tow truck working, emergency vehicles, flashing lights, or a traffic backup? ` +
     `Normal moving traffic does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | backup only | \"\""}. ` +
     `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`;

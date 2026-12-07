@@ -504,7 +504,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         }
         bufs.push(voiceBufs.get(k));
       }
-      const gain = audio.createGain(); gain.gain.value = 1; gain.connect(audio.destination);
+      const gain = audio.createGain(); gain.gain.value = 3;
+      const lim = audio.createDynamicsCompressor();
+      lim.threshold.value = -18; lim.knee.value = 4; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+      gain.connect(lim).connect(audio.destination);
       let t = audio.currentTime + 0.05;
       const srcs = bufs.map(b => { const s = audio.createBufferSource(); s.buffer = b; s.connect(gain); s.start(t); t += b.duration + 0.07; return s; });
       clipStop = () => srcs.forEach(s => { try { s.stop(); } catch {} });
@@ -529,8 +532,14 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       if (audio.state !== "running") return false;
       const buf = await audio.decodeAudioData(data.slice(0));
       const src = audio.createBufferSource(); src.buffer = buf;
-      const g = audio.createGain(); g.gain.value = 1.6;   // a bit louder than normal speech
-      src.connect(g).connect(audio.destination); src.start();
+      // Make it as loud as the siren: bring the loudest part up to full scale, then push it
+      // through a limiter so it's loud all the way through without crackling.
+      let peak = 0.01;
+      for (let ch = 0; ch < buf.numberOfChannels; ch++) { const d = buf.getChannelData(ch); for (let i = 0; i < d.length; i += 4) peak = Math.max(peak, Math.abs(d[i])); }
+      const g = audio.createGain(); g.gain.value = Math.min(12, 1 / peak) * 3.5;
+      const lim = audio.createDynamicsCompressor();
+      lim.threshold.value = -18; lim.knee.value = 4; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.12;
+      src.connect(g).connect(lim).connect(audio.destination); src.start();
       clipStop = () => { try { src.stop(); } catch {} };
       await new Promise(res => { src.onended = res; setTimeout(res, buf.duration * 1000 + 500); });
       return true;

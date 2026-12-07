@@ -328,7 +328,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     debris:   { gain: 0.22, waves: ["sine"],                    notes: [660, 880],        step: 0.35, gap: 1.2,  ms: 6000 },   // soft chime
     disabled: { gain: 0.32, waves: ["triangle"],                notes: [740, 980],        step: 0.3,  gap: 0.8,  ms: 8000 },   // chime
     maybe:    { gain: 0.45, waves: ["triangle", "sine"],        notes: [880, 880, 1100],  step: 0.18, gap: 0.7,  ms: 15000 },  // beeps
-    crash:    { gain: 0.7,  waves: ["sawtooth"],                notes: [1050, 760],       step: 0.45, gap: 0,    ms: 60000 },  // hi-lo siren
+    crash:    { gain: 0.3,  waves: ["sawtooth"],                notes: [1050, 760],       step: 0.45, gap: 0,    ms: 60000 },  // hi-lo siren
     closure:  { gain: 0.85, waves: ["sawtooth", "square"],      notes: [1150, 720],       step: 0.3,  gap: 0,    ms: 60000 },  // faster, harsher hi-lo
     entrap:   { gain: 0.95, waves: ["sawtooth", "square"],      sweep: [650, 1500],       step: 0.9,  gap: 0,    ms: 30000 },  // wail
     fatal:    { gain: 1,    waves: ["sawtooth", "square", "square"], sweep: [700, 1700], step: 0.22, gap: 0,    ms: 60000 },  // rapid yelp, max volume

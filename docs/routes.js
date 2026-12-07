@@ -175,9 +175,113 @@ const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle
 const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
 
 // What kind of incident is this? "crash", "fire", "disabled", "debris", or null (not one we track).
+// IMAP / NC 10-codes (from the IMAP code card).
+export const TEN_CODES = {
+  1: "Signal weak",
+  2: "Signal good",
+  3: "Stop transmitting",
+  4: "Affirmative (OK)",
+  5: "Relay",
+  6: "Busy",
+  7: "Out of service",
+  8: "In service",
+  9: "Say again",
+  10: "Negative",
+  12: "Stand by",
+  13: "Existing conditions",
+  14: "Message / information",
+  15: "Message delivered",
+  16: "Reply to message",
+  17: "En route",
+  18: "Urgent",
+  19: "Contact",
+  20: "Location",
+  21: "Call by phone",
+  22: "Disregard",
+  23: "Arrived at scene",
+  24: "Assignment completed",
+  25: "Report to (meet)",
+  26: "Estimated arrival time",
+  27: "License / permit information",
+  28: "Ownership information",
+  29: "Records check",
+  30: "Danger",
+  31: "Pick up",
+  32: "Units needed",
+  33: "Help me quick",
+  34: "Time",
+  36: "Restraint violation",
+  40: "Fight in progress",
+  41: "Beginning tour of duty",
+  42: "Ending tour of duty",
+  43: "Chase",
+  44: "Riot",
+  45: "Bomb threat",
+  46: "Bank alarm",
+  47: "Complete assignment quickly",
+  48: "Detaining subject, expedite",
+  49: "Drag racing",
+  50: "Accident (PD, PI, F)",
+  51: "Wrecker needed",
+  52: "Ambulance needed",
+  53: "Road blocked",
+  54: "Hit and run (PD, PI, F)",
+  55: "Intoxicated driver",
+  56: "Intoxicated pedestrian",
+  57: "Request breathalyzer operator",
+  58: "Direct traffic",
+  59: "Convoy or escort",
+  60: "Investigate suspicious vehicle",
+  61: "Stopping suspicious vehicle",
+  62: "Burglary / breaking and entering",
+  63: "Investigate (debris)",
+  64: "Crime in progress",
+  65: "Report of armed robbery",
+  66: "Notify coroner / medical examiner",
+  67: "Investigate report of death",
+  68: "Livestock on highway",
+  69: "Advise present phone number",
+  70: "Improperly parked vehicle",
+  71: "Improper use of radio",
+  72: "Have prisoner in custody",
+  73: "Mental subject",
+  74: "Prison or jail break",
+  75: "Records indicate wanted / stolen",
+  76: "Report of prowler",
+  77: "Assist fire dept. with traffic",
+  78: "Report of abandoned vehicle",
+  79: "Report of vehicle fire",
+  80: "Report of reckless driving",
+  81: "Report of high speed",
+  82: "Report of disabled motorist",
+  83: "Report of improper registration",
+  84: "Report of license violation",
+  85: "Report of bike / go-cart violation",
+  86: "Beginning authorized travel",
+  87: "Ending authorized travel",
+};
+// Radio-procedure codes that don't say anything about the call (left off CAD summaries).
+export const TEN_CODES_ROUTINE = new Set([1, 2, 3, 4, 5, 6, 9, 10, 12, 14, 15, 16, 19, 20, 21, 26, 34, 69, 71]);
+// 10-codes heard in a transcript: "10-82", "10 82", "1082", "ten eighty-two" → [82]
+const TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80 };
+const ONES = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const TEENS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+export function tenCodesIn(text) {
+  const t = String(text || ""), out = [];
+  for (const m of t.matchAll(/\b10[\s-]?(\d{1,2})\b|\b10(\d{2})\b/g)) {
+    const n = Number(m[1] || m[2]);
+    if (TEN_CODES[n] && !out.includes(n)) out.push(n);
+  }
+  for (const m of t.matchAll(/\bten[\s-]+(twenty|thirty|forty|fifty|sixty|seventy|eighty|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)(?:[\s-]+(one|two|three|four|five|six|seven|eight|nine))?\b/gi)) {
+    const a = m[1].toLowerCase(), n = (TENS[a] || ONES[a] || TEENS[a] || 0) + (m[2] && TENS[a] ? ONES[m[2].toLowerCase()] : 0);
+    if (TEN_CODES[n] && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
 export const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Congestion" };
 // Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
-const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
+const FIRE_RE = /\b10[\s-]?79\b|\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
 export const isVehicleFire = t => FIRE_RE.test(String(t || ""));
 export function kindOf(ev) {
   // Road work, weather and planned closures can mention these words in side notes; skip them.
@@ -269,8 +373,8 @@ export function matchEvent(ev, loc) {
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
 // Includes how the transcriber mangles "10-50" ("KM-50", "TN-50", "10 50") when PI/PD follows, and "possible PI".
 const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|[a-z]{1,3}[\s-]50(?=[\s,.]+(?:possible\s+|poss\s+)?p\.?\s?[id]\b)|(?:possible|poss\.?)\s+p\.?\s?[id]\.?(?=\W|$)|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash)|single[\s-]vehicle|(?:in|into) (?:the |a )?(?:embankment|ditch|median|guardrail|guard rail|wall)|(?:struck|hit|strikes?) (?:the |a )?guard[\s-]?rail|guard[\s-]?rail strike|ran off (?:the )?road|off the road(?:way)?)\b/i;
-const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
-const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
+const SCAN_DISABLED = /\b10[\s-]?82\b|\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
+const SCAN_DEBRIS = /\b(10[\s-]?63|debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
 // Mile marker as spoken on the radio: "mile marker 192", "mm 192", "exit 110", "yard marker 5",
 // and trooper style: "near the 200", "at the 193", "around the 201 mile", "near mile 113", "the 113 mile marker".

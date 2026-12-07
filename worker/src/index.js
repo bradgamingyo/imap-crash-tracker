@@ -11,6 +11,7 @@
 
 import { CLIPS } from "../../docs/voice.js";
 import { isFatal as isFatalText, isEntrapment as isEntrapText, isVehicleFire as isVehicleFireText } from "../../docs/routes.js";
+import { TEN_CODES, TEN_CODES_ROUTINE, tenCodesIn } from "../../docs/routes.js";
 import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, scannerRoad, hasStreetAddress, streetAddress, streetName, notCrash, isCrashTalk, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
@@ -997,7 +998,7 @@ async function groqSummaries(env, items) {
   const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
     "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
     "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
-    "10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
+    "IMAP 10-codes: 10-17 en route, 10-23 on scene, 10-8 in service, 10-22 disregard, 10-28 ownership/plate info, 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, 10-58 direct traffic, 10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist. 10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
   const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
     ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
     messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });
@@ -1292,10 +1293,17 @@ function imapNote(c, text) {
 // A call that gives a location starts a CAD incident (or joins an open one at the same spot);
 // a call with just a zone and a status ("302 on scene", "302 clear") updates that zone's open incident.
 const CAD_STATUS = [
-  ["Clear", /\b(?:clear(?:ed|ing)?|10[\s-]?8|10[\s-]?98|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?)\b/i],
-  ["On scene", /\b(?:on scene|on location|10[\s-]?97|10[\s-]?23|arrived|out with)\b/i],
-  ["En route", /\b(?:en route|enroute|responding|10[\s-]?76|headed|on the way|copy (?:that|the call))\b/i],
+  ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],
+  ["Clear", /\b(?:clear(?:ed|ing)?|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?|assignment completed?)\b/i],
+  ["On scene", /\b(?:on scene|on location|arrived|out with)\b/i],
+  ["En route", /\b(?:en route|enroute|responding|headed|on the way|copy (?:that|the call))\b/i],
 ];
+// From the IMAP 10-code card: codes that set a call's status, and codes that say what the call is for.
+const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Clear", 7: "Clear", 23: "On scene", 17: "En route" };
+const CODE_TYPE = [[79, "Vehicle fire"], [67, "Report of death"], [50, "Crash"], [54, "Hit and run"], [53, "Road blocked"], [77, "Assist fire with traffic"],
+  [63, "Debris"], [68, "Livestock on highway"], [82, "Disabled motorist"], [78, "Abandoned vehicle"], [70, "Improperly parked vehicle"],
+  [58, "Traffic control"], [55, "Intoxicated driver"], [80, "Reckless driver"], [81, "High-speed driver"], [56, "Intoxicated pedestrian"],
+  [60, "Suspicious vehicle"], [59, "Escort"], [25, "Meet"], [31, "Pick up"], [51, "Wrecker needed"], [52, "Ambulance needed"]];
 const CAD_TYPES = [
   ["Vehicle fire", /\b(?:vehicle|car|truck) fire\b|\bon fire\b|\bsmoking\b/i],
   ["Crash", /\b(?:10[\s-]?50|1050|crash|wreck|collision|mva|accident|rollover)\b/i],
@@ -1304,8 +1312,18 @@ const CAD_TYPES = [
   ["Traffic control", /\b(?:traffic control|lane closure|close (?:the )?lane|block(?:ing)? (?:a |the )?lane|shift|queue)\b/i],
   ["Motorist assist", /\b(?:assist|motorist|stranded|pedestrian|walking)\b/i],
 ];
-const cadStatus = t => (CAD_STATUS.find(([, re]) => re.test(t)) || [null])[0];
-const cadType = t => (CAD_TYPES.find(([, re]) => re.test(t)) || [null])[0];
+const cadStatus = t => {
+  const codes = tenCodesIn(t);
+  for (const st of ["Cancelled", "Clear", "On scene", "En route"]) if (codes.some(n => CODE_STATUS[n] === st)) return st;
+  return (CAD_STATUS.find(([, re]) => re.test(t)) || [null])[0];
+};
+// What the call is for: the 10-code first, else plain speech.
+const cadType = t => {
+  const codes = tenCodesIn(t);
+  const hit = CODE_TYPE.find(([n]) => codes.includes(n));
+  return hit ? hit[1] : (CAD_TYPES.find(([, re]) => re.test(t)) || [null])[0];
+};
+const cadCodes = t => tenCodesIn(t).filter(n => !TEN_CODES_ROUTINE.has(n));
 async function cadAdd(env, notes) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   let cad = (await env.KV.get("imapcad", "json")) || {};
@@ -1314,24 +1332,28 @@ async function cadAdd(env, notes) {
   for (const n of notes) {
     if (!n.zones.length && !n.units.length) continue;
     const status = cadStatus(n.text), type = cadType(n.text);
-    const entry = { at: n.at, text: n.text, url: n.url, status };
+    const codes = cadCodes(n.text);
+    const entry = { at: n.at, text: n.text, url: n.url, status, codes };
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
-    const open = cad.items.filter(x => x.status !== "Clear" && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
+    const open = cad.items.filter(x => x.status !== "Clear" && x.status !== "Cancelled" && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
     let item = null;
     if (n.mp != null) item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600);
     else if (status || !type) item = open[0];   // "302 on scene" / "302, clear" → that zone's open call
     if (item) {
       item.log.push(entry); item.upd = n.at;
       if (status) item.status = status;
-      if (!item.type && type) item.type = type;
+      // A more specific reason replaces a generic one ("Call" → "Disabled motorist"; "Disabled motorist" → "Crash").
+      const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
+      if (type && rank(type) < rank(item.type)) item.type = type;
+      item.codes = [...new Set([...(item.codes || []), ...codes])];
       if (!item.veh && n.veh) item.veh = n.veh;
       if (item.mp == null && n.mp != null) Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp });
       for (const u of n.units) if (!(item.units || []).includes(u)) item.units = [...(item.units || []), u];
       for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
     } else {
-      if (!type && n.mp == null && !n.veh) continue;   // chatter with no call in it
+      if (!type && !codes.length && n.mp == null && !n.veh) continue;   // chatter with no call in it
       cad.seq++;
-      cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: type || "Call",
+      cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: type || "Call", codes,
         road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry] });
     }
   }

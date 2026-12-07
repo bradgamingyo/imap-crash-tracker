@@ -190,9 +190,21 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
+      ${audioHtml(c)}
       ${camsHtml(c)}
       ${navLinks(c)}
     </article>`;
+  }
+
+  // ---------- Dispatch audio (scanner reports) ----------
+  // Playing a dispatch clip silences the siren so it can be heard.
+  document.addEventListener("play", e => { if (e.target.closest?.(".dispatch")) stopSiren(); }, true);
+  function audioHtml(c) {
+    const list = (c.audio || []).filter(a => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(a.url || ""));
+    if (!list.length) return "";
+    return `<div class="dispatch">${list.map((a, i) => `
+      <div class="dline"><span>📻 ${esc(a.ch || "Dispatch")}${list.length > 1 ? ` · ${i + 1}/${list.length}` : ""} · ${esc(new Date(a.ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}</span>
+      <audio controls preload="none" src="${a.url}"></audio></div>`).join("")}</div>`;
   }
 
   // ---------- NCDOT traffic cameras near the crash ----------
@@ -339,7 +351,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
     const what = (KINDS[c.kind || "crash"] || "Crash").toUpperCase();
     $("alarmTitle").textContent = sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
-    $("alarmNav").innerHTML = navLinks(c);
+    $("alarmNav").innerHTML = audioHtml(c) + navLinks(c);
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.desc || "";
     const cam = (c.cams || []).find(k => safeUrl(k.img));

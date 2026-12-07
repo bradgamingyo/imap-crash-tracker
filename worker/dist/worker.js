@@ -235,6 +235,7 @@ function matchEvent(ev, loc) {
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
     source: ev.source || "DriveNC",
     kind: ev.kind || kindOf(ev) || "crash",
+    audio: Array.isArray(ev.audio) ? ev.audio.filter(a => /^https:\/\/calls\.broadcastify\.com\//.test(a.url || "")) : undefined,
     routes, possible,
   };
 }
@@ -615,7 +616,6 @@ async function bcfyProxy(url, env) {
 const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD)
   "12693-1202",   // Forsyth County EMS Dispatch
-  "8758-10224",   // Guilford / Greensboro Fire Dispatch
 ];
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
@@ -672,9 +672,12 @@ async function bcfyPoll(env) {
         Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : " — no mile marker heard"}`,
         County: "", Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
         LanesAffected: "", IsFullClosure: false, mp: hit.mp,
+        audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId }],
       };
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
-      if (!list.some(e => e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp && Math.abs(e.Reported - ev.Reported) < 600)) list.push(ev);
+      const same = list.find(e => e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp && Math.abs(e.Reported - ev.Reported) < 600);
+      if (!same) list.push(ev);
+      else if (!(same.audio || []).some(a => a.url === c.url)) same.audio = [...(same.audio || []), ...ev.audio].slice(0, 4);   // keep the repeat broadcasts too
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }

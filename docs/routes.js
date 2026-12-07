@@ -232,6 +232,7 @@ export function matchEvent(ev, loc) {
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
     source: ev.source || "DriveNC",
     kind: ev.kind || kindOf(ev) || "crash",
+    audio: Array.isArray(ev.audio) ? ev.audio.filter(a => /^https:\/\/calls\.broadcastify\.com\//.test(a.url || "")) : undefined,
     routes, possible,
   };
 }

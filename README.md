@@ -50,3 +50,12 @@ Changing zone later moves that phone's alerts to the new zone automatically.
 - `/api/crashes` shows each crash's mile marker and where it came from (`mpFrom`: `sign` or `text`) so you can spot-check matches.
 - After editing `docs/routes.js` or `worker/src/index.js`, rebuild the paste-in file (or ask Claude to).
 - Route sheet line "I-40 MM 163 to 270" was copied as written; fix it in `routes.js` if it's a typo. I-485 "MM 67–23" is treated as wrapping past MM 0.
+
+## Scanner feed (Broadcastify Calls)
+
+The worker reads fire/EMS dispatch calls from the Broadcastify Calls API (metered, prepaid), transcribes them with Cloudflare Workers AI (Whisper) and keeps only crashes / disabled vehicles / debris on our roads. Audio is not stored.
+
+- Channels: `BCFY_GROUPS` in `worker/src/index.js` (Forsyth Fire Alarm, Forsyth EMS Dispatch, Guilford/Greensboro Fire Dispatch). No police.
+- Hours: weekdays 5:30 AM–1:30 PM Eastern (`BCFY_HOURS`). Daily hard stop: `BCFY_DAILY_MAX` calls.
+- Secrets: `BCFY_KID`, `BCFY_ISS`, `BCFY_SECRET` (from the bcfy.io developer portal).
+- Reports show as "📻 Scanner – unconfirmed" and drop off after 45 minutes.

@@ -200,7 +200,7 @@ function matchEvent(ev, loc) {
   const named = roadsIn(ev.RoadwayName || "");
   // Descriptions mention cross streets too, so use the report's own road when it has one.
   let roads = named.length ? named : roadsIn(text);
-  let mp = milepostIn(`${ev.Description || ""} ${ev.Comment || ""} ${ev.RoadwayName || ""}`);
+  let mp = ev.mp != null ? ev.mp : milepostIn(`${ev.Description || ""} ${ev.Comment || ""} ${ev.RoadwayName || ""}`);
   if (loc && loc.mp != null) {
     const r = ALIASES[loc.road] || loc.road;
     // Trust the sign when it's on the road the report names (or the report names none).
@@ -237,6 +237,41 @@ function matchEvent(ev, loc) {
     kind: ev.kind || kindOf(ev) || "crash",
     routes, possible,
   };
+}
+
+// ---------- scanner (radio dispatch) transcripts ----------
+// Turns a dispatch transcript like "Engine 12, MVA with injuries, I-40 westbound at mile marker 212"
+// into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
+const SCAN_CRASH = /\b((?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|vehicle fire|car fire|truck fire|tractor[\s-]?trailer (?:accident|fire|crash))\b/i;
+const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
+const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
+const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
+const SCAN_MP = /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3})\b/i;
+
+function parseScanner(text) {
+  const t = String(text || "");
+  const kind = SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
+  if (!kind) return null;
+  const ours = new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)));
+  let road = null, dir = "";
+  for (const m of t.matchAll(SCAN_ROAD)) {
+    const prefix = (m[1] || "").toLowerCase().replace(/[.\s]/g, "");
+    const num = parseInt(m[2], 10);
+    // A bare number only counts when a direction follows it ("85 north"), so "Engine 40" isn't a road.
+    if (!prefix && !m[3]) continue;
+    const us = /^(us|highway|hwy)$/.test(prefix) || [421, 52, 74].includes(num) && !/^i|interstate$/.test(prefix);
+    let rd = `${us ? "US" : "I"}-${num}`;
+    if (num === 74 && /^(i|interstate)$/.test(prefix)) rd = "I-74";
+    rd = ALIASES[rd] || rd;
+    if (!ours.has(rd)) continue;
+    road = rd;
+    const d = (m[3] || "").toLowerCase();
+    dir = { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[d[0]] || "";
+    break;
+  }
+  if (!road) return null;
+  const mm = SCAN_MP.exec(t);
+  return { kind, road, dir, mp: mm ? parseInt(mm[1], 10) : null };
 }
 
 // IMAP Crash Tracker — alert worker (Cloudflare Workers, free plan).
@@ -311,6 +346,13 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
+    if (url.pathname === "/api/scanner-status") {
+      // What the scanner feed heard today (signed, like /api/bcfy, with path "status").
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "status")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed", { status: 200 });
+      return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
+        { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/bcfy") {
       // Read-only look-ups against the Broadcastify API (for setting up the scanner feed).
       // Locked: the request must be signed with BCFY_SECRET, so only someone holding the key can use it.
@@ -337,10 +379,10 @@ export default {
     // Health check: shows which settings are saved (never their values).
     const k = url.searchParams.get("key");
     return new Response(JSON.stringify({
-      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06e",
+      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06f",
       settings: {
         DRIVENC_KEY: !!env.DRIVENC_KEY, ADMIN_KEY: !!env.ADMIN_KEY, VAPID_PRIVATE_JWK: !!env.VAPID_PRIVATE_JWK,
-        BCFY: !!(env.BCFY_KID && env.BCFY_ISS && env.BCFY_SECRET),
+        BCFY: !!(env.BCFY_KID && env.BCFY_ISS && env.BCFY_SECRET), AI: !!env.AI,
         ...(k != null ? { keyMatches: !!env.ADMIN_KEY && k === env.ADMIN_KEY, keyLengthSent: k.length, keyLengthSaved: (env.ADMIN_KEY || "").length } : {}),
       },
     }), { headers: cors });
@@ -357,10 +399,13 @@ async function poll(env) {
 
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
-  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd];
+  const scannerStatus = await bcfyPoll(env).catch(e => `error ${e.message}`);
+  const scanner = await scannerEvents(env);
+  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner];
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
-    locs[String(ev.ID)] = await nearestMarker(ev);
+    // Scanner calls already carry the spoken mile marker, so no lookup is needed.
+    locs[String(ev.ID)] = ev.mp != null ? { road: ev.RoadwayName, mp: ev.mp } : await nearestMarker(ev);
   }));
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
   // Attach the nearest working NCDOT traffic cameras to each crash.
@@ -409,7 +454,8 @@ async function poll(env) {
   for (const k of Object.keys(alerted)) if (!live.has(k)) delete alerted[k];
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
-  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus };
+  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
+    Scanner: scannerStatus };
   const next = { crashes, alerted, locs, sources, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
@@ -431,7 +477,8 @@ function message(rid, c, maybe, closure) {
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
-  return { title, body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
+  const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
+  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
 }
 
 // Send each alert to every phone signed up for that zone.
@@ -561,6 +608,101 @@ async function bcfyProxy(url, env) {
   const r = await bcfyGet(env, path);
   let body; try { body = JSON.parse(r.text); } catch { body = r.text.slice(0, 4000); }
   return json({ status: r.status, path, body });
+}
+
+// ---------- Broadcastify Calls → scanner incidents ----------
+// Fire/EMS dispatch channels only (no police). Group IDs are "{system}-{talkgroup}".
+const BCFY_GROUPS = [
+  "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD)
+  "12693-1202",   // Forsyth County EMS Dispatch
+  "8758-10224",   // Guilford / Greensboro Fire Dispatch
+];
+const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
+const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
+const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
+const SCAN_PROMPT = "Fire and EMS dispatch, North Carolina. MVA, motor vehicle accident, rollover, entrapment, I-40, I-85, I-77, I-74, I-73, I-485, I-277, I-285, US 421, US 52, US 74, mile marker, exit, eastbound, westbound, northbound, southbound.";
+
+async function bcfyPoll(env) {
+  if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
+  if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–1:30 PM)";
+  const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+  const st = (await env.KV.get("bcfy", "json")) || {};
+  if (st.day !== day) { st.day = day; st.count = 0; st.pos = {}; st.log = []; }
+  if (st.count >= BCFY_DAILY_MAX) return `paused: daily limit ${BCFY_DAILY_MAX} reached`;
+  const now = Math.floor(Date.now() / 1000);
+  // Ask only for calls newer than the last one seen (never re-read = never re-billed).
+  const posOk = st.pos.t && now - st.pos.t < 600;
+  const path = `/calls/v1/live/?groups=${BCFY_GROUPS.slice(0, 5).join(",")}${posOk ? `&pos=${st.pos.last}` : ""}`;
+  let body;
+  try {
+    const r = await bcfyGet(env, path);
+    body = JSON.parse(r.text);
+    if (r.status !== 200 || body.errors) { st.log = [`${new Date().toISOString()} ${r.status} ${r.text.slice(0, 200)}`, ...(st.log || [])].slice(0, 10); await env.KV.put("bcfy", JSON.stringify(st)); return `error ${r.status}`; }
+  } catch (e) { return `error ${e.message}`; }
+  const calls = (body.calls || []).filter(c => !st.pos.last || c.ts > st.pos.last);
+  st.count += calls.length;
+  if (body.lastPos) st.pos = { last: body.lastPos, t: now };
+  const found = [];
+  // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
+  for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, BCFY_MAX_PER_RUN)) {
+    try {
+      const audio = await fetch(c.url);
+      if (!audio.ok) continue;
+      const bytes = new Uint8Array(await audio.arrayBuffer());
+      if (bytes.length > 4 * 1024 * 1024) continue;
+      let out;
+      try { out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en", initial_prompt: SCAN_PROMPT }); }
+      catch { out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" }); }
+      const text = String(out?.text || "").trim();
+      if (!text) continue;
+      st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
+      const hit = parseScanner(text);
+      if (hit) found.push({ c, hit, text });
+    } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); }
+  }
+  if (found.length) {
+    const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
+    for (const { c, hit, text } of found) {
+      let lat = null, lon = null;
+      if (hit.mp != null) { const pt = await markerPoint(hit.road, hit.mp); if (pt) { lat = pt.lat; lon = pt.lon; } }
+      const ev = {
+        ID: `scan-${c.groupId}-${c.ts}`, source: "Scanner – unconfirmed", kind: hit.kind,
+        EventType: "accidentsAndIncidents", EventSubType: hit.kind,
+        RoadwayName: hit.road, DirectionOfTravel: hit.dir,
+        Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : " — no mile marker heard"}`,
+        County: "", Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
+        LanesAffected: "", IsFullClosure: false, mp: hit.mp,
+      };
+      // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
+      if (!list.some(e => e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp && Math.abs(e.Reported - ev.Reported) < 600)) list.push(ev);
+    }
+    await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
+  }
+  await env.KV.put("bcfy", JSON.stringify(st));
+  return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
+}
+
+async function scannerEvents(env) {
+  const list = (await env.KV.get("scanner", "json")) || [];
+  return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
+}
+
+// Coordinates of a mile-marker sign (for scanner reports, which give a mile marker but no GPS).
+async function markerPoint(road, mp) {
+  const names = [road, ...Object.entries(ALIASES).filter(([, v]) => v === road).map(([k]) => k)];
+  const where = `RouteName IN (${names.map(n => `'${n.replace(/'/g, "")}'`).join(",")}) AND SignMP >= ${mp - 0.6} AND SignMP <= ${mp + 0.6}`;
+  const body = new URLSearchParams({ where, outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
+  try {
+    const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
+    const a = (j.features || []).map(f => f.attributes).sort((x, y) => Math.abs(x.SignMP - mp) - Math.abs(y.SignMP - mp))[0];
+    return a ? { lat: a.Latitude, lon: a.Longitude } : null;
+  } catch { return null; }
+}
+
+function toBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 // DriveNC camera list, cached in KV and refreshed every 6 hours (cameras rarely move).

@@ -14,3 +14,7 @@ crons = ["* * * * *"]
 # Storage. No id on purpose: Cloudflare creates it automatically on first deploy.
 [[kv_namespaces]]
 binding = "KV"
+
+# Workers AI (Whisper) turns scanner radio calls into text.
+[ai]
+binding = "AI"

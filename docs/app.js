@@ -5,6 +5,7 @@ import { GROUPS, ALL_ROUTES, zoneName } from "./routes.js";
 // Leave empty to run with sample crashes.
 const API_BASE = "https://imap-crash-tracker1.bradgamingyo.workers.dev";
 const POLL_MS = 30000;
+const LIVE_VIDEO = false;   // NCDOT live streams are only available inside DriveNC for now
 // Public push key (its private half is the VAPID_PRIVATE_JWK secret in Cloudflare).
 const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxjkvQU5aOsG707VwHaMklDFWCLbVWu4";
 
@@ -213,7 +214,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const b = e.target.closest("button.live");
     if (!b) return;
     liveUrl = safeUrl(b.dataset.video);
-    $("tryLive").hidden = !liveUrl;
+    // NCDOT's video servers don't accept connections from outside DriveNC (tested 12/6: playlist
+    // "Load failed", phone player error 4, hls.js manifestLoadError), so the button stays hidden.
+    // Set LIVE_VIDEO = true if NCDOT ever allows this app.
+    $("tryLive").hidden = !(LIVE_VIDEO && liveUrl);
     $("liveDiag").textContent = "";
     stopLive();
   });

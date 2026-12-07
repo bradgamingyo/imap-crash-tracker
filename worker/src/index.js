@@ -48,6 +48,13 @@ export default {
       // Spoken announcement as an audio file (Workers AI text-to-speech), so phones can play it
       // the same way they play the siren. Cached, so each phrase is only generated once.
       const text = String(url.searchParams.get("t") || "").slice(0, 200);
+      if (url.searchParams.get("check")) {   // setup check: report what happens, as readable text
+        try {
+          const out = await env.AI.run("@cf/myshell-ai/melotts", { prompt: text || "test", lang: "en" });
+          const kind = out instanceof ReadableStream ? "stream" : out instanceof ArrayBuffer ? "arraybuffer" : typeof out;
+          return new Response(JSON.stringify({ ok: true, kind, keys: out && typeof out === "object" ? Object.keys(out) : null, audioLen: typeof out?.audio === "string" ? out.audio.length : null, textOk: /^[\w .,'’:\-–]+$/.test(text) }), { headers: cors });
+        } catch (e) { return new Response(JSON.stringify({ ok: false, error: e.message }), { headers: cors }); }
+      }
       if (!text || !/^[\w .,'’:\-–]+$/.test(text)) return new Response("bad text", { status: 400, headers: cors });
       const cache = caches.default, key = new Request(`https://say.cache/${encodeURIComponent(text)}`);
       const hit = await cache.match(key);

@@ -656,6 +656,19 @@ export default {
       // Public list: just the crashes and when we last checked.
       return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, notes: state.notes || [] }), { headers: cors });
     }
+    if (url.pathname === "/api/cad-clear" && req.method === "POST") {
+      // A driver marks a CAD call clear from the app.
+      const b = await req.json().catch(() => ({}));
+      const no = String(b.no || "").slice(0, 20), by = String(b.by || "").replace(/[<>]/g, "").slice(0, 40);
+      const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+      const item = (cad.items || []).find(x => x.no === no);
+      if (!item) return new Response(JSON.stringify({ error: "Call not found." }), { status: 404, headers: cors });
+      const now = Math.floor(Date.now() / 1000);
+      item.status = "Clear"; item.upd = now;
+      item.log.push({ at: now, text: `Cleared in the app${by ? ` by ${by}` : ""}.`, url: "", status: "Clear", codes: [] });
+      await env.KV.put("imapcad", JSON.stringify(cad));
+      return new Response(JSON.stringify({ ok: true }), { headers: cors });
+    }
     if (url.pathname === "/api/cad") {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));

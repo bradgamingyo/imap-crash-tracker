@@ -527,6 +527,22 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("cadList").innerHTML = items.length ? items.map(cadHtml).join("") : `<div class="cadempty">No IMAP calls for your zone yet today.</div>`;
     } catch { $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
+  // "Clear call": tap once to arm, again to mark the call clear for everyone.
+  document.addEventListener("click", async e => {
+    const b = e.target.closest?.("[data-cadclear]"); if (!b) return;
+    if (!b.classList.contains("confirm")) {
+      b.classList.add("confirm"); b.textContent = "Tap again to clear this call";
+      setTimeout(() => { if (b.isConnected && b.classList.contains("confirm")) { b.classList.remove("confirm"); b.textContent = "✓ Clear call"; } }, 4000);
+      return;
+    }
+    b.disabled = true; b.textContent = "Clearing…";
+    try {
+      const by = [me?.unit ? `Unit ${me.unit}` : "", routeInfo().rs.map(r => zoneName(r)).join(", ")].filter(Boolean).join(" · ");
+      const r = await fetch(`${API_BASE}/api/cad-clear`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ no: b.dataset.cadclear, by }) });
+      if (!r.ok) throw new Error();
+    } catch { b.disabled = false; b.classList.remove("confirm"); b.textContent = "Couldn't clear — try again"; return; }
+    loadCad();
+  });
   document.addEventListener("toggle", e => { const d = e.target; if (d.classList?.contains("cad")) { if (d.open) cadOpen.add(d.dataset.no); else cadOpen.delete(d.dataset.no); } }, true);
   function cadHtml(x) {
     const t = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -545,7 +561,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${x.veh ? `<div class="r4">🚗 ${esc(x.veh)}</div>` : ""}
       ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
       <div class="r4">“${esc(last.text || "")}”${x.log.length > 1 ? ` <span class="lt">(${x.log.length} transmissions)</span>` : ""}</div>
-    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
+    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|cancelled)$/i.test(st) && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
   }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

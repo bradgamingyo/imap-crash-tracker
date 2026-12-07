@@ -169,12 +169,22 @@ function milepostIn(text) {
   return m ? parseInt(m[1], 10) : null;
 }
 
-function isCrash(ev) {
-  // Road work, weather and closures can mention "accidents" in side notes; skip them.
-  if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return false;
+const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle (?:in|on) (?:the )?(?:road|lane|shoulder)/i;
+const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
+
+// What kind of incident is this? "crash", "disabled", "debris", or null (not one we track).
+const KINDS = { crash: "Crash", disabled: "Disabled vehicle", debris: "Debris" };
+function kindOf(ev) {
+  // Road work, weather and planned closures can mention these words in side notes; skip them.
+  if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return null;
   // Only the event's own type and description count, not the free-text comment.
-  return CRASH_RE.test(`${ev.EventSubType || ""} ${ev.Description || ""}`);
+  const t = `${ev.EventSubType || ""} ${ev.Description || ""}`;
+  if (CRASH_RE.test(t)) return "crash";
+  if (DISABLED_RE.test(t)) return "disabled";
+  if (DEBRIS_RE.test(t)) return "debris";
+  return null;
 }
+const isCrash = ev => kindOf(ev) === "crash";
 
 function inBox(b, lat, lon) {
   return lat >= b.minLat && lat <= b.maxLat && lon >= b.minLon && lon <= b.maxLon;
@@ -224,6 +234,7 @@ function matchEvent(ev, loc) {
     updated: (ev.LastUpdated || 0) * 1000,
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
     source: ev.source || "DriveNC",
+    kind: ev.kind || kindOf(ev) || "crash",
     routes, possible,
   };
 }
@@ -280,7 +291,9 @@ export default {
       if (!ok || !/^https:\/\//.test(sub.endpoint || "") || !sub.keys?.p256dh || !sub.keys?.auth) {
         return new Response(JSON.stringify({ error: "bad request" }), { status: 400, headers: cors });
       }
-      const meta = { r: b.route, e: sub.endpoint, p: sub.keys.p256dh, a: sub.keys.auth };
+      // Which incident types this phone wants alerts for (crashes always).
+      const kinds = ["crash", ...(Array.isArray(b.kinds) ? b.kinds : []).filter(k => k === "disabled" || k === "debris")];
+      const meta = { r: b.route, e: sub.endpoint, p: sub.keys.p256dh, a: sub.keys.auth, k: [...new Set(kinds)].join(",") };
       await env.KV.put(await subKey(sub.endpoint), "1", { metadata: meta });
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
@@ -339,7 +352,7 @@ async function poll(env) {
 
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
-  const raw = [...events.filter(isCrash), ...cmpd];
+  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd];
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     locs[String(ev.ID)] = await nearestMarker(ev);
@@ -356,7 +369,7 @@ async function poll(env) {
     const key = c.id;
     const before = alerted[key] || { routes: [], closed: false };
     // Same crash already alerted from another source (within 2 km and 90 minutes)? Don't alert twice.
-    const dupOf = rid => Object.entries(alerted).some(([id, a]) => id !== key && a.routes.includes(rid) &&
+    const dupOf = rid => Object.entries(alerted).some(([id, a]) => id !== key && a.routes.includes(rid) && (a.kind || "crash") === c.kind &&
       a.lat != null && Number.isFinite(c.lat) && km(a.lat, a.lon, c.lat, c.lon) < 2 && Math.abs((a.t || 0) - (c.reported || 0)) < 90 * 60000);
     const fresh = [...c.routes, ...c.possible].filter(r => !before.routes.includes(r) && !dupOf(r));
     const nowClosed = c.closed && !before.closed;
@@ -381,6 +394,7 @@ async function poll(env) {
       lat: Number.isFinite(c.lat) ? Math.round(c.lat * 1e4) / 1e4 : null,
       lon: Number.isFinite(c.lon) ? Math.round(c.lon * 1e4) / 1e4 : null,
       t: c.reported || 0,
+      kind: c.kind,
     };
   }
   const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
@@ -405,12 +419,14 @@ async function poll(env) {
 function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
   const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
+  const what = KINDS[c.kind] || "Crash";
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
-    : !route ? `Crash in your area – ${where}`
-    : maybe ? `Possible crash on your road – ${where}` : `🚨 Crash on your route – ${where}`;
+    : !route ? `${what} in your area – ${where}`
+    : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
+    : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
-  return { title, body, url: APP_URL, tag: `crash-${c.id}` };
+  return { title, body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
 }
 
 // Send each alert to every phone signed up for that zone.
@@ -427,7 +443,7 @@ async function deliver(env, sends) {
   } while (cursor);
   let sent = 0, removed = 0;
   for (const { rid, msg } of sends) {
-    for (const ph of phones.filter(p => p.r === rid)) {
+    for (const ph of phones.filter(p => p.r === rid && (p.k || "crash").split(",").includes(msg.kind || "crash"))) {
       const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a }, msg).catch(() => 0);
       if (status === 404 || status === 410) { removed++; await env.KV.delete(ph.key); }
       else if (status >= 200 && status < 300) sent++;
@@ -558,13 +574,15 @@ async function cmpdEvents() {
     const out = [];
     for (const e of Array.isArray(list) ? list : []) {
       const type = `${e.typeDescription || ""} ${e.typeSubDescription || ""}`;
-      if (!/ACCIDENT|HIT & RUN|CRASH|COLLISION/i.test(type)) continue;
+      const kind = /ACCIDENT|HIT & RUN|CRASH|COLLISION/i.test(type) ? "crash" : /OBSTRUCTION|DEBRIS/i.test(type) ? "debris" : /DISABLED|STALLED/i.test(type) ? "disabled" : null;
+      if (!kind) continue;
       const roads = roadsIn(e.address || "").filter(rd => ourRoads.has(ALIASES[rd] || rd));
       if (!roads.length) continue;
       const t = etToMs(e.eventDateTime);
       out.push({
         ID: `cmpd-${e.eventNo}`,
         source: "CMPD 911",
+        kind,
         EventType: "accidentsAndIncidents",
         EventSubType: "crash",
         RoadwayName: roads[0],

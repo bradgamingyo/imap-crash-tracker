@@ -1,5 +1,5 @@
 // IMAP Crash Tracker — driver app
-import { GROUPS, ALL_ROUTES, zoneName } from "./routes.js";
+import { GROUPS, ALL_ROUTES, zoneName, KINDS } from "./routes.js";
 
 // Address of your alert worker, e.g. "https://imap-crash-tracker.yourname.workers.dev".
 // Leave empty to run with sample crashes.
@@ -19,6 +19,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   };
 
   let me = store.get("imapct.me");
+  // Incident types this phone alerts for. Crashes always; disabled vehicles and debris are optional.
+  let kinds = store.get("imapct.kinds") || ["crash"];
+  const wants = c => kinds.includes(c.kind || "crash");
   let pickGroup = me?.group || GROUPS[0].id;
   let pickRoute = me?.route || null;
   let seen = null;            // crash ids already alerted on (null = first load, don't beep)
@@ -136,10 +139,14 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("elseSum").textContent = `Other crashes in your area (${other.length})`;
     $("else").innerHTML = other.map(c => card(c, "other")).join("");
 
-    const n = mine.length;
-    $("sign").classList.toggle("alert", n > 0);
-    $("sign").classList.toggle("warn", !n && maybe.length > 0);
-    $("stext").textContent = n ? `${n} crash${n > 1 ? "es" : ""} on your route` : maybe.length ? "Possible crash nearby – check below" : "All clear";
+    const nCrash = mine.filter(c => (c.kind || "crash") === "crash").length;
+    const nOther = mine.length - nCrash;
+    const parts = [];
+    if (nCrash) parts.push(`${nCrash} crash${nCrash > 1 ? "es" : ""}`);
+    if (nOther) parts.push(`${nOther} other incident${nOther > 1 ? "s" : ""}`);
+    $("sign").classList.toggle("alert", nCrash > 0);
+    $("sign").classList.toggle("warn", !nCrash && (nOther > 0 || maybe.length > 0));
+    $("stext").textContent = parts.length ? `${parts.join(" + ")} on your route` : maybe.length ? "Possible incident nearby – check below" : "All clear";
     // The worker checks DriveNC every minute; show when this phone last got the list.
     const t = new Date();
     $("checked").textContent = `Updated ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · refreshes every 30 seconds`;
@@ -147,7 +154,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Alert on crashes we haven't seen (skip the very first load).
     const alertIds = [...mine, ...maybe].map(c => c.id);
     if (seen) {
-      const fresh = [...mine, ...maybe].filter(c => !seen.has(c.id));
+      const fresh = [...mine, ...maybe].filter(c => !seen.has(c.id) && wants(c));
       if (fresh.length) alarm(fresh[0], mine.includes(fresh[0]));
     }
     seen = new Set([...(seen || []), ...alertIds]);
@@ -159,15 +166,28 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} hr ${m % 60} min ago`;
   }
 
+  // Turn-by-turn directions from where the driver is now.
+  const isApple = () => /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent);
+  function navLinks(c) {
+    if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon)) return "";
+    const ll = `${c.lat},${c.lon}`;
+    const google = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
+    const apple = `https://maps.apple.com/?daddr=${ll}&dirflg=d`;
+    const main = isApple() ? apple : google;
+    return `<div class="nav"><a class="navbtn" href="${main}" target="_blank" rel="noopener">➤ Navigate</a>
+      ${isApple() ? `<a class="navalt" href="${google}" target="_blank" rel="noopener">Google Maps</a>` : ""}</div>`;
+  }
+
   function card(c, kind) {
     const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
-    const map = Number.isFinite(c.lat) ? `https://www.google.com/maps/search/?api=1&query=${c.lat},${c.lon}` : null;
-    return `<article class="card ${kind}">
-      <h4>${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${esc(where)}</h4>
+    const k = c.kind || "crash";
+    const typePill = k === "crash" ? "" : `<span class="pill ${k}">${esc(KINDS[k] || k)}</span>`;
+    return `<article class="card ${kind} k-${k}">
+      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${camsHtml(c)}
-      ${map ? `<a href="${map}" target="_blank" rel="noopener">Open in Maps →</a>` : ""}
+      ${navLinks(c)}
     </article>`;
   }
 
@@ -313,7 +333,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
   function showAlarm(c, sure) {
     const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
-    $("alarmTitle").textContent = sure ? "CRASH ON YOUR ROUTE" : "POSSIBLE CRASH ON YOUR ROAD";
+    const what = (KINDS[c.kind || "crash"] || "Crash").toUpperCase();
+    $("alarmTitle").textContent = sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
+    $("alarmNav").innerHTML = navLinks(c);
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.desc || "";
     const cam = (c.cams || []).find(k => safeUrl(k.img));
@@ -362,7 +384,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(VAPID_PUBLIC) });
     const r = await fetch(`${API_BASE}/api/subscribe`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ route: me.route, sub: sub.toJSON() }),
+      body: JSON.stringify({ route: me.route, sub: sub.toJSON(), kinds }),
     });
     if (!r.ok) throw new Error("server said " + r.status);
   }
@@ -389,6 +411,16 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("pushBtn").disabled = false;
     paintPush();
   });
+  // "Also alert me for" checkboxes.
+  for (const box of document.querySelectorAll("input[data-kind]")) {
+    box.checked = kinds.includes(box.dataset.kind);
+    box.addEventListener("change", () => {
+      kinds = ["crash", ...[...document.querySelectorAll("input[data-kind]:checked")].map(b => b.dataset.kind)];
+      store.set("imapct.kinds", kinds);
+      if (pushState === "on") savePush().then(() => { $("pushNote").textContent = "Alert types saved."; }).catch(() => {});
+    });
+  }
+
   $("testPush").addEventListener("click", async () => {
     const b = $("testPush");
     b.disabled = true; $("pushNote").textContent = "Sending a test alert to this phone…";
@@ -428,6 +460,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         { id: "s2", road, dir: "Westbound", mp: null, county: "Sample", lat: 36.1, lon: -79.9,
           desc: "Crash reported, location being confirmed.", lanes: "", closed: false,
           reported: now - 2 * 60000, routes: [], possible: [route.id] },
+        { id: "s4", kind: "disabled", road, dir: "Westbound", mp: Math.min(b, mid + 2), county: "Sample", lat: 36.07, lon: -79.78,
+          desc: "Disabled vehicle in the right lane.", lanes: "1 of 3 lanes blocked", closed: false,
+          reported: now - 3 * 60000, routes: [route.id], possible: [] },
         { id: "s3", road: other.seg[0][0], dir: "Northbound", mp: other.seg[0][1], county: "Sample", lat: 36.0, lon: -80.0,
           desc: "Multi-vehicle crash. All lanes closed, detour in place.", lanes: "All lanes",
           closed: true, reported: now - 25 * 60000, routes: [other.id], possible: [] },

@@ -166,12 +166,22 @@ export function milepostIn(text) {
   return m ? parseInt(m[1], 10) : null;
 }
 
-export function isCrash(ev) {
-  // Road work, weather and closures can mention "accidents" in side notes; skip them.
-  if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return false;
+const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle (?:in|on) (?:the )?(?:road|lane|shoulder)/i;
+const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
+
+// What kind of incident is this? "crash", "disabled", "debris", or null (not one we track).
+export const KINDS = { crash: "Crash", disabled: "Disabled vehicle", debris: "Debris" };
+export function kindOf(ev) {
+  // Road work, weather and planned closures can mention these words in side notes; skip them.
+  if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return null;
   // Only the event's own type and description count, not the free-text comment.
-  return CRASH_RE.test(`${ev.EventSubType || ""} ${ev.Description || ""}`);
+  const t = `${ev.EventSubType || ""} ${ev.Description || ""}`;
+  if (CRASH_RE.test(t)) return "crash";
+  if (DISABLED_RE.test(t)) return "disabled";
+  if (DEBRIS_RE.test(t)) return "debris";
+  return null;
 }
+export const isCrash = ev => kindOf(ev) === "crash";
 
 function inBox(b, lat, lon) {
   return lat >= b.minLat && lat <= b.maxLat && lon >= b.minLon && lon <= b.maxLon;
@@ -221,6 +231,7 @@ export function matchEvent(ev, loc) {
     updated: (ev.LastUpdated || 0) * 1000,
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
     source: ev.source || "DriveNC",
+    kind: ev.kind || kindOf(ev) || "crash",
     routes, possible,
   };
 }

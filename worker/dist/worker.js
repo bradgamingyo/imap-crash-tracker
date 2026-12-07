@@ -473,7 +473,11 @@ export default {
     // ---------- Recorded alarm voice ----------
     if (url.pathname === "/api/voicepack") {
       // All recorded clips in one download (phones cache it for an hour).
-      const pack = (await env.KV.get("voicepack")) || "{}";
+      // Gemini-made phrases (one KV entry per group) with your own recordings on top.
+      const made = {};
+      for (let g = 0; g < Math.ceil(CLIPS.length / VOICE_GROUP); g++) Object.assign(made, (await env.KV.get(`voicegrp:${g}`, "json")) || {});
+      const mine = JSON.parse((await env.KV.get("voicepack")) || "{}");
+      const pack = JSON.stringify({ ...made, ...mine });
       return new Response(pack, { headers: { ...cors, "Cache-Control": "public, max-age=3600" } });
     }
     if (url.pathname === "/api/say") {
@@ -938,16 +942,17 @@ function clipWav(pcm, rate) {
 }
 async function voiceGen(env, g, force) {
   if (!env.GEMINI_KEY) return { error: "GEMINI_KEY not set" };
-  const pack = JSON.parse((await env.KV.get("voicepack")) || "{}");
   const group = CLIPS.slice(g * VOICE_GROUP, (g + 1) * VOICE_GROUP);
   const groups = Math.ceil(CLIPS.length / VOICE_GROUP);
-  if (!force && group.every(([k]) => pack[k])) return { ok: true, note: `group ${g} already done`, have: Object.keys(pack).filter(k => k !== "_v").length, total: CLIPS.length, groups };
+  if (!group.length) return { error: `no group ${g}`, groups };
+  const done = (await env.KV.get(`voicegrp:${g}`, "json")) || {};
+  if (!force && group.every(([k]) => done[k])) return { ok: true, note: `group ${g} already done`, groups };
   const lines = group.map(([, say]) => spokenClip(say));
   const prompt = `Read the following ${lines.length} lines aloud, one at a time, exactly as written. ` +
     `Voice: a calm, clear, confident highway dispatcher with a slight Southern accent, steady pace. ` +
     `Leave a long pause of about two full seconds after every line. Do not add any other words.\n\n` + lines.join("\n");
-  let rec = force ? null : await env.KV.get(`voiceraw:${g}`, "json");
-  if (!rec || rec.lines?.join("|") !== lines.join("|")) {
+  let rec = await env.KV.get(`voiceraw:${g}`, "json");
+  if (!rec || force || rec.lines?.join("|") !== lines.join("|")) {
     const r = await geminiSpeak(env, prompt);
     rec = { model: r.model, rate: r.rate, lines, pcm: toBase64(new Uint8Array(r.pcm.buffer, r.pcm.byteOffset, r.pcm.byteLength)) };
     await env.KV.put(`voiceraw:${g}`, JSON.stringify(rec), { expirationTtl: 86400 * 3 });
@@ -956,14 +961,11 @@ async function voiceGen(env, g, force) {
   for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
   const { model, rate } = rec, pcm = new Int16Array(raw.buffer, 0, raw.length >> 1);
   const parts = splitPhrases(pcm, rate, lines.length);
-  if (!parts) return { error: `Couldn't split the recording into ${lines.length} phrases; try this group again.`, model, seconds: Math.round(pcm.length / rate) };
-  // Re-read right before saving so groups made at the same time don't overwrite each other.
-  const fresh = JSON.parse((await env.KV.get("voicepack")) || "{}");
-  group.forEach(([k], i) => { if (force || !fresh[k]) fresh[k] = clipWav(parts[i], rate); });
-  fresh._v = Date.now();
-  await env.KV.put("voicepack", JSON.stringify(fresh));
-  Object.assign(pack, fresh);
-  return { ok: true, model, made: group.map(([k]) => k), have: Object.keys(pack).filter(k => k !== "_v").length, total: CLIPS.length, groups };
+  if (!parts) return { error: `Couldn't split the recording into ${lines.length} phrases.`, model, seconds: Math.round(pcm.length / rate) };
+  const out = {};
+  group.forEach(([k], i) => { out[k] = clipWav(parts[i], rate); });
+  await env.KV.put(`voicegrp:${g}`, JSON.stringify(out));
+  return { ok: true, model, group: g, made: Object.keys(out), seconds: parts.map(p => Math.round(p.length / rate * 10) / 10), groups };
 }
 
 function message(rid, c, maybe, closure) {

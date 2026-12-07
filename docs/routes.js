@@ -265,11 +265,23 @@ export function matchEvent(ev, loc) {
 // ---------- scanner (radio dispatch) transcripts ----------
 // Turns a dispatch transcript like "Engine 12, MVA with injuries, I-40 westbound at mile marker 212"
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
-const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash))\b/i;
+const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash)|single[\s-]vehicle|(?:in|into) (?:the |a )?(?:embankment|ditch|median|guardrail|guard rail|wall)|ran off (?:the )?road|off the road(?:way)?)\b/i;
 const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
 const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
-const SCAN_MP = /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3})\b/i;
+// Mile marker as spoken on the radio: "mile marker 192", "mm 192", "exit 110", "yard marker 5",
+// and trooper style: "near the 200", "at the 193", "around the 201 mile", "near mile 113", "the 113 mile marker".
+const SCAN_MP_PATTERNS = [
+  /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3})\b/i,
+  /\b(\d{1,3})\s*(?:mile[\s-]*(?:marker|post)|mm)\b/i,
+  /\bmile\s+(\d{1,3})\b/i,
+  /\b(?:near|at|around|by|past|before|after|approaching|just\s+(?:past|before|after))\s+(?:the\s+)?(\d{1,3})(?:\s*(?:mile|exit|mm)\w*)?\b(?!\s*(?:block|[a-z]+\s+(?:road|rd|street|st|drive|dr|lane|ln|avenue|ave|court|ct)\b))/i,
+];
+const SCAN_MP = { exec: t => { for (const re of SCAN_MP_PATTERNS) { const m = re.exec(t); if (m) return m; } return null; } };
+// A mile marker only counts if it's on that road's stretch somewhere in our zones (±15 miles).
+function mpFits(road, mp) {
+  return ALL_ROUTES.some(r => r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 15 && mp <= Math.max(a, b) + 15));
+}
 
 // Fatality words: "10-50 F", "10-50 Frank", "ten-fifty frank", "fatality", "fatal" (not "non-fatal").
 const FATAL_RE = /\b(?:10[\s-]?50|1050|ten[\s-]?fifty)[\s-]*(?:f|frank|fatal(?:ity)?)\b|(?<!non[\s-]?)\bfatal(?:ity|ities)?\b/i;
@@ -293,8 +305,13 @@ export function scannerRoad(text) {
     rd = ALIASES[rd] || rd;
     if (!ours.has(rd)) continue;
     const d = (m[3] || "").toLowerCase();
-    const mm = SCAN_MP.exec(t);
-    return { road: rd, dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[d[0]] || "", mp: mm ? parseInt(mm[1], 10) : null };
+    // Look for the mile marker after the road is named (so "Engine 7 ... I-40 near the 200" works).
+    const after = t.slice(m.index);
+    let mm = SCAN_MP.exec(after) || SCAN_MP.exec(t);
+    if (mm && !mpFits(rd, parseInt(mm[1], 10))) mm = null;
+    // Direction said before the road ("westbound I-40") also counts.
+    const pre = d || (/\b(east|west|north|south)bound\b/i.exec(t)?.[1] || "").toLowerCase();
+    return { road: rd, dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[pre[0]] || "", mp: mm ? parseInt(mm[1], 10) : null };
   }
   return null;
 }

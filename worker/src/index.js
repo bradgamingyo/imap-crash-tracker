@@ -524,6 +524,23 @@ async function bcfyPoll(env) {
       else if (isCrashTalk(text)) followups.push({ c, text });   // e.g. "MVA ... 5500 Reidsville Road" (no highway)
     } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); dirty = true; }
   }
+  // Held reports (road heard, mile marker not understood yet): read their transcript again with the
+  // latest rules, so improvements apply to calls already heard.
+  {
+    const held = ((await env.KV.get("scanner", "json")) || []);
+    let fixed = 0;
+    for (const e of held) {
+      if (e.mp != null || e.offRoute || Date.now() - e.Reported * 1000 > SCAN_TTL_MIN * 60000) continue;
+      const at = scannerRoad(e.Description || "");
+      if (at && at.mp != null && (!e.RoadwayName || e.RoadwayName === at.road)) {
+        e.RoadwayName = at.road; e.mp = at.mp; e.DirectionOfTravel = e.DirectionOfTravel || at.dir;
+        const pt = await markerPoint(at.road, at.mp); if (pt) { e.Latitude = pt.lat; e.Longitude = pt.lon; }
+        e.Description = e.Description.replace(/ — no (road|mile marker) heard$/, "");
+        fixed++;
+      }
+    }
+    if (fixed) await env.KV.put("scanner", JSON.stringify(held));
+  }
   if (found.length || followups.length) {
     const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
     // A page with no location ("MVA, rollover, entrapment") is usually followed within a few minutes by

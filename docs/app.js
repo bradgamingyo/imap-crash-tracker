@@ -497,7 +497,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     return new Promise(res => {
       try {
         const u = new SpeechSynthesisUtterance(text);
-        u.rate = 0.92; u.pitch = 0.85; u.volume = 1; u.lang = "en-US";
+        u.rate = 0.95; u.pitch = 1; u.volume = 1; u.lang = "en-US";
         let started = false;
         u.onstart = () => { started = true; voiceBlocked = false; };
         u.onend = u.onerror = res;
@@ -600,13 +600,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { return false; }
   }
   async function speak(c, level, words) {
-    if (await playClips(alertKeys(c, level))) return;   // your recorded voice
-    if (await playTTS(words)) return;                    // generated voice
-    await say(words);                                     // phone's own voice (last resort)
+    if (await playClips(alertKeys(c, level))) return;   // your recorded voice (only once every clip is recorded)
+    await say(words);                                     // the phone's own built-in voice (iPhone / Android)
   }
   function fatalAlarm(level, c) {
     const L = LEVELS[level] || LEVELS.crash, words = announcement(c, level);
-    fetchTTS(words);   // start downloading the spoken announcement while the siren plays
     stopSiren(); fatalOn = true;
     const until = Date.now() + L.total;
     const cycle = async () => {

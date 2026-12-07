@@ -18,3 +18,13 @@ binding = "KV"
 # Workers AI (Whisper) turns scanner radio calls into text.
 [ai]
 binding = "AI"
+
+# Storage that changes every minute (scanner, CAD, camera patrol, traffic): a Durable Object.
+# KV's free plan allows only 1,000 writes a day; a SQLite Durable Object allows 100,000.
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "Store"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Store"]

@@ -1,6 +1,7 @@
 // IMAP Crash Tracker — single-file worker for pasting into the Cloudflare dashboard.
 // Generated from docs/routes.js + docs/voice.js + worker/src/index.js; edit those, not this.
 
+import { DurableObject } from "cloudflare:workers";
 // IMAP Crash Tracker — route list (shared by the web app and the alert worker).
 // Edit this file to change routes. Each segment is a road plus a mile-marker range.
 // NC exit numbers match mile markers, so "Exit 124" and "MM 124" are treated the same.
@@ -570,13 +571,43 @@ const APP_URL = "https://bradgamingyo.github.io/imap-crash-tracker/";
 // NCDOT's public layer of the green mile-marker signs (point per sign, with SignMP).
 const MILE_MARKERS = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query";
 
+// ---------- Storage ----------
+// KV's free plan allows only 1,000 saves a day, and the scanner, CAD, camera patrol and traffic each save
+// every minute. So everything that changes often lives in a Durable Object (free: 100,000 writes a day);
+// KV keeps only phone subscriptions and the big, rarely-changing lists. Code keeps using env.KV either way.
+export class Store extends DurableObject {
+  async get(k) { return (await this.ctx.storage.get(k)) ?? null; }
+  async put(k, v) { await this.ctx.storage.put(k, v); }
+  async del(k) { await this.ctx.storage.delete(k); }
+}
+const KV_KEYS = /^(?:sub:|cams$|flowpts$|voicepack$)/;
+function withStore(env) {
+  if (!env.STORE || env.__store) return env;
+  const kv = env.KV, stub = env.STORE.get(env.STORE.idFromName("main"));
+  const parse = (v, type) => { if (v == null) return null; if (type !== "json") return v; try { return JSON.parse(v); } catch { return null; } };
+  const KV = {
+    async get(k, type) {
+      if (KV_KEYS.test(k)) return kv.get(k, type);
+      let v = await stub.get(k);
+      if (v == null) { v = await kv.get(k); if (v != null) await stub.put(k, v).catch(() => {}); }   // first read after the move
+      return parse(v, type);
+    },
+    put: (k, v, opts) => KV_KEYS.test(k) ? kv.put(k, v, opts) : stub.put(k, String(v)),
+    delete: k => KV_KEYS.test(k) ? kv.delete(k) : stub.del(k),
+    list: o => kv.list(o),
+  };
+  return { ...env, KV, __store: true };
+}
+
 export default {
   async scheduled(evt, env, ctx) {
+    env = withStore(env);
     if (evt?.cron === "*/5 * * * *") { ctx.waitUntil(flowRun(env).catch(() => {})); return; }   // TomTom traffic speeds, own run
     ctx.waitUntil(poll(env));
   },
 
   async fetch(req, env) {
+    env = withStore(env);
     const url = new URL(req.url);
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOW_ORIGIN || "*",

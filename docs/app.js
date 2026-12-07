@@ -170,7 +170,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const isApple = () => /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent);
   function navLinks(c) {
     // Only send drivers somewhere when the location is confirmed by a mile marker.
-    if (c.mp == null || !Number.isFinite(c.lat) || !Number.isFinite(c.lon) || !c.lat || !c.lon) {
+    if (c.mp == null || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) {
       return `<div class="nav"><button class="navbtn" type="button" disabled aria-disabled="true">➤ Navigate</button>
         <span class="navoff">No mile marker yet – location not confirmed</span></div>`;
     }
@@ -187,7 +187,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const k = c.kind || "crash";
     const typePill = k === "crash" ? "" : `<span class="pill ${k}">${esc(KINDS[k] || k)}</span>`;
     return `<article class="card ${kind} k-${k}">
-      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
+      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${camsHtml(c)}

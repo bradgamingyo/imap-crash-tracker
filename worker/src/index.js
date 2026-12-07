@@ -9,7 +9,7 @@
 //   VAPID_PRIVATE_JWK  (Secret)  private push key (matches VAPID_PUBLIC below)
 //   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
-import { GROUPS, ALL_ROUTES, ALIASES, isCrash, kindOf, KINDS, matchEvent, parseScanner, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, isCrash, kindOf, KINDS, matchEvent, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
@@ -71,10 +71,6 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
-    if (url.pathname === "/api/call-upload" && req.method === "POST") {
-      // Radio calls sent by volunteer SDRTrunk / Trunk Recorder nodes (Rdio Scanner upload format).
-      return scannerUpload(req, env);
-    }
     if (url.pathname === "/api/unsubscribe" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
       if (b.endpoint) await env.KV.delete(await subKey(b.endpoint));
@@ -96,10 +92,9 @@ export default {
     // Health check: shows which settings are saved (never their values).
     const k = url.searchParams.get("key");
     return new Response(JSON.stringify({
-      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06d",
+      ok: true, app: "IMAP Crash Tracker", version: "2026-12-06c",
       settings: {
         DRIVENC_KEY: !!env.DRIVENC_KEY, ADMIN_KEY: !!env.ADMIN_KEY, VAPID_PRIVATE_JWK: !!env.VAPID_PRIVATE_JWK,
-        SCANNER_KEYS: !!env.SCANNER_KEYS, AI: !!env.AI,
         ...(k != null ? { keyMatches: !!env.ADMIN_KEY && k === env.ADMIN_KEY, keyLengthSent: k.length, keyLengthSaved: (env.ADMIN_KEY || "").length } : {}),
       },
     }), { headers: cors });
@@ -116,12 +111,10 @@ async function poll(env) {
 
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
-  const scanner = await scannerEvents(env);
-  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner];
+  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd];
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
-    // Scanner calls already carry the spoken mile marker, so no lookup is needed.
-    locs[String(ev.ID)] = ev.mp != null ? { road: ev.RoadwayName, mp: ev.mp } : await nearestMarker(ev);
+    locs[String(ev.ID)] = await nearestMarker(ev);
   }));
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
   // Attach the nearest working NCDOT traffic cameras to each crash.
@@ -170,8 +163,7 @@ async function poll(env) {
   for (const k of Object.keys(alerted)) if (!live.has(k)) delete alerted[k];
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
-  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
-    Scanner: env.SCANNER_KEYS ? `ok: ${scanner.length} recent scanner incidents` : "off (no SCANNER_KEYS)" };
+  const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus };
   const next = { crashes, alerted, locs, sources, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
@@ -193,8 +185,7 @@ function message(rid, c, maybe, closure) {
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
-  const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
-  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
+  return { title, body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
 }
 
 // Send each alert to every phone signed up for that zone.
@@ -283,91 +274,6 @@ async function sendPush(env, sub, msg) {
     body,
   });
   return r.status;
-}
-
-// ---------- scanner intake ----------
-// Each volunteer node gets its own key: SCANNER_KEYS = "nodeName:key,otherNode:key2" (Secret).
-const SCAN_TTL_MIN = 45;   // scanner incidents drop off after 45 minutes unless confirmed elsewhere
-const SCAN_PROMPT = "Fire and EMS dispatch, North Carolina. MVA, motor vehicle accident, rollover, entrapment, I-40, I-85, I-77, I-74, I-73, I-485, I-277, I-285, US 421, US 52, US 74, mile marker, exit, eastbound, westbound, northbound, southbound.";
-
-async function scannerUpload(req, env) {
-  const text = (body, status = 200) => new Response(body, { status, headers: { "Content-Type": "text/plain", "Access-Control-Allow-Origin": "*" } });
-  let form;
-  try { form = await req.formData(); } catch { return text("bad request", 400); }
-  const keys = String(env.SCANNER_KEYS || "").split(",").map(x => x.trim()).filter(Boolean);
-  const sent = String(form.get("key") || "");
-  const node = keys.map(k => k.includes(":") ? k.split(":") : ["node", k]).find(([, k]) => k && k === sent);
-  if (!node) return text("Invalid API key", 401);
-  if (form.get("test")) return text("Call imported successfully.");     // connection test from SDRTrunk
-  const audio = form.get("audio");
-  if (!audio || typeof audio === "string") return text("Call imported successfully.");
-  if (audio.size > 4 * 1024 * 1024 || audio.size < 800) return text("Call imported successfully.");   // skip empty/huge clips
-  if (!env.AI) return text("Call imported successfully.");
-
-  const label = [form.get("systemLabel"), form.get("talkgroupLabel") || form.get("talkgroupTag") || form.get("talkgroup")].filter(Boolean).join(" · ");
-  const b64 = toBase64(new Uint8Array(await audio.arrayBuffer()));
-  let transcript = "";
-  try {
-    const r = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "en", initial_prompt: SCAN_PROMPT });
-    transcript = String(r?.text || "").trim();
-  } catch {
-    try { transcript = String((await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: b64, language: "en" }))?.text || "").trim(); } catch {}
-  }
-  const hit = transcript ? parseScanner(transcript) : null;
-  if (!hit) return text("Call imported successfully.");
-
-  // Place it: the mile-marker sign gives coordinates for the map, cameras and Navigate.
-  let lat = null, lon = null;
-  if (hit.mp != null) {
-    const pt = await markerPoint(hit.road, hit.mp);
-    if (pt) { lat = pt.lat; lon = pt.lon; }
-  }
-  // SDRTrunk sends Unix seconds; Trunk Recorder / others may send ISO text.
-  const dt = String(form.get("dateTime") || "");
-  const t = /^\d{9,11}$/.test(dt) ? +dt * 1000 : /^\d{12,14}$/.test(dt) ? +dt : (Date.parse(dt) || Date.now());
-  const ev = {
-    ID: `scan-${node[0]}-${t}-${String(form.get("talkgroup") || "")}`,
-    source: "Scanner – unconfirmed",
-    kind: hit.kind,
-    EventType: "accidentsAndIncidents", EventSubType: hit.kind,
-    RoadwayName: hit.road, DirectionOfTravel: hit.dir,
-    Description: `Radio dispatch${label ? ` (${label})` : ""}: "${transcript.slice(0, 280)}"${hit.mp != null ? "" : " — no mile marker heard"}`,
-    County: "", Latitude: lat, Longitude: lon,
-    Reported: Math.floor(t / 1000), LastUpdated: Math.floor(t / 1000),
-    LanesAffected: "", IsFullClosure: false,
-    mp: hit.mp,
-  };
-  const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
-  // Same road + mile marker + kind within 10 minutes = same incident (dispatch often repeats it).
-  if (!list.some(e => e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp && Math.abs(e.Reported - ev.Reported) < 600)) {
-    list.push(ev);
-    await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
-  }
-  return text("Call imported successfully.");
-}
-
-async function scannerEvents(env) {
-  if (!env.SCANNER_KEYS) return [];
-  const list = (await env.KV.get("scanner", "json")) || [];
-  return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
-}
-
-// Coordinates of a mile-marker sign (for scanner reports, which give a mile marker but no GPS).
-async function markerPoint(road, mp) {
-  const names = [road, ...Object.entries(ALIASES).filter(([, v]) => v === road).map(([k]) => k)];
-  const where = `RouteName IN (${names.map(n => `'${n.replace(/'/g, "")}'`).join(",")}) AND SignMP >= ${mp - 0.6} AND SignMP <= ${mp + 0.6}`;
-  const body = new URLSearchParams({ where, outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
-  try {
-    const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
-    const a = (j.features || []).map(f => f.attributes).sort((x, y) => Math.abs(x.SignMP - mp) - Math.abs(y.SignMP - mp))[0];
-    return a ? { lat: a.Latitude, lon: a.Longitude } : null;
-  } catch { return null; }
-}
-
-function toBase64(bytes) {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-  return btoa(s);
 }
 
 // DriveNC camera list, cached in KV and refreshed every 6 hours (cameras rarely move).

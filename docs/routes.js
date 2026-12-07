@@ -197,7 +197,7 @@ export function matchEvent(ev, loc) {
   const named = roadsIn(ev.RoadwayName || "");
   // Descriptions mention cross streets too, so use the report's own road when it has one.
   let roads = named.length ? named : roadsIn(text);
-  let mp = ev.mp != null ? ev.mp : milepostIn(`${ev.Description || ""} ${ev.Comment || ""} ${ev.RoadwayName || ""}`);
+  let mp = milepostIn(`${ev.Description || ""} ${ev.Comment || ""} ${ev.RoadwayName || ""}`);
   if (loc && loc.mp != null) {
     const r = ALIASES[loc.road] || loc.road;
     // Trust the sign when it's on the road the report names (or the report names none).
@@ -234,39 +234,4 @@ export function matchEvent(ev, loc) {
     kind: ev.kind || kindOf(ev) || "crash",
     routes, possible,
   };
-}
-
-// ---------- scanner (radio dispatch) transcripts ----------
-// Turns a dispatch transcript like "Engine 12, MVA with injuries, I-40 westbound at mile marker 212"
-// into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
-const SCAN_CRASH = /\b((?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|vehicle fire|car fire|truck fire|tractor[\s-]?trailer (?:accident|fire|crash))\b/i;
-const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
-const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
-const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
-const SCAN_MP = /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3})\b/i;
-
-export function parseScanner(text) {
-  const t = String(text || "");
-  const kind = SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
-  if (!kind) return null;
-  const ours = new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)));
-  let road = null, dir = "";
-  for (const m of t.matchAll(SCAN_ROAD)) {
-    const prefix = (m[1] || "").toLowerCase().replace(/[.\s]/g, "");
-    const num = parseInt(m[2], 10);
-    // A bare number only counts when a direction follows it ("85 north"), so "Engine 40" isn't a road.
-    if (!prefix && !m[3]) continue;
-    const us = /^(us|highway|hwy)$/.test(prefix) || [421, 52, 74].includes(num) && !/^i|interstate$/.test(prefix);
-    let rd = `${us ? "US" : "I"}-${num}`;
-    if (num === 74 && /^(i|interstate)$/.test(prefix)) rd = "I-74";
-    rd = ALIASES[rd] || rd;
-    if (!ours.has(rd)) continue;
-    road = rd;
-    const d = (m[3] || "").toLowerCase();
-    dir = { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[d[0]] || "";
-    break;
-  }
-  if (!road) return null;
-  const mm = SCAN_MP.exec(t);
-  return { kind, road, dir, mp: mm ? parseInt(mm[1], 10) : null };
 }

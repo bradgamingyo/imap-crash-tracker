@@ -435,14 +435,31 @@ export default {
       return new Response(pack, { headers: { ...cors, "Cache-Control": "public, max-age=3600" } });
     }
     if (url.pathname === "/api/say") {
+      // Text-to-speech models to try, best first (Cloudflare retires models from time to time).
+      const runTTS = async text => {
+        const tries = [
+          ["@cf/deepgram/aura-2-en", { text, speaker: "arcas", encoding: "mp3" }],
+          ["@cf/deepgram/aura-1", { text, speaker: "orion", encoding: "mp3" }],
+        ];
+        let last;
+        for (const [model, input] of tries) {
+          try {
+            const out = await env.AI.run(model, input);
+            if (out instanceof ReadableStream) return { model, bytes: new Uint8Array(await new Response(out).arrayBuffer()) };
+            if (out instanceof ArrayBuffer) return { model, bytes: new Uint8Array(out) };
+            if (typeof out?.audio === "string") return { model, bytes: Uint8Array.from(atob(out.audio), c => c.charCodeAt(0)) };
+            last = new Error(`${model}: no audio`);
+          } catch (e) { last = e; }
+        }
+        throw last || new Error("no TTS model");
+      };
       // Spoken announcement as an audio file (Workers AI text-to-speech), so phones can play it
       // the same way they play the siren. Cached, so each phrase is only generated once.
       const text = String(url.searchParams.get("t") || "").slice(0, 200);
       if (url.searchParams.get("check")) {   // setup check: report what happens, as readable text
         try {
-          const out = await env.AI.run("@cf/myshell-ai/melotts", { prompt: text || "test", lang: "en" });
-          const kind = out instanceof ReadableStream ? "stream" : out instanceof ArrayBuffer ? "arraybuffer" : typeof out;
-          return new Response(JSON.stringify({ ok: true, kind, keys: out && typeof out === "object" ? Object.keys(out) : null, audioLen: typeof out?.audio === "string" ? out.audio.length : null, textOk: /^[\w .,'’:\-–]+$/.test(text) }), { headers: cors });
+          const { model, bytes } = await runTTS(text || "test");
+          return new Response(JSON.stringify({ ok: true, model, bytes: bytes.length, head: [...bytes.slice(0, 4)], textOk: /^[\w .,'’:\-–]+$/.test(text) }), { headers: cors });
         } catch (e) { return new Response(JSON.stringify({ ok: false, error: e.message }), { headers: cors }); }
       }
       if (!text || !/^[\w .,'’:\-–]+$/.test(text)) return new Response("bad text", { status: 400, headers: cors });
@@ -451,12 +468,7 @@ export default {
       if (hit) { const h = new Headers(hit.headers); Object.entries(cors).forEach(([k, v]) => h.set(k, v)); return new Response(hit.body, { headers: h }); }
       if (!env.AI) return new Response("no AI", { status: 503, headers: cors });
       try {
-        const out = await env.AI.run("@cf/myshell-ai/melotts", { prompt: text, lang: "en" });
-        let bytes;
-        if (out instanceof ReadableStream) bytes = new Uint8Array(await new Response(out).arrayBuffer());
-        else if (out instanceof ArrayBuffer) bytes = new Uint8Array(out);
-        else if (typeof out?.audio === "string") bytes = Uint8Array.from(atob(out.audio), c => c.charCodeAt(0));
-        else throw new Error("no audio");
+        const { bytes } = await runTTS(text);
         const res = new Response(bytes, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "public, max-age=604800" } });
         await cache.put(key, res.clone());
         const h = new Headers(res.headers); Object.entries(cors).forEach(([k, v]) => h.set(k, v));

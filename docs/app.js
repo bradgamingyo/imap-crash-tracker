@@ -129,7 +129,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function showSignin() {
     seenNotes = null;   // next board starts fresh: no ding for notes already up
     cadUnseen = 0; showTab("inc");
-    $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none";
+    $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none"; $("cadBtn").style.display = "none";
     drawPicker();
   }
 
@@ -200,7 +200,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) { ding(); if (cadTab !== "cad") cadUnseen += noteKeys.filter(k => !seenNotes.has(k)).length; }
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
     $("cadCount").hidden = !cadUnseen; $("cadCount").textContent = cadUnseen;
-    $("tabCad").hidden = !myZones.size;
+    $("cadBtn").style.display = myZones.size ? "" : "none";
     if (cadTab === "cad") loadCad();
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
@@ -492,16 +492,21 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }, { capture: true, passive: true });
 
   // ---------- IMAP CAD tab ----------
+  // Its own page: opened from the 📟 IMAP CAD button next to "Change zone"; Back (or the phone's back) closes it.
   let cadTab = "inc", cadUnseen = 0, cadOpen = new Set();
   function showTab(t) {
+    const wasOpen = cadTab === "cad";
     cadTab = t;
-    $("tabInc").classList.toggle("on", t === "inc"); $("tabCad").classList.toggle("on", t === "cad");
-    $("tabInc").setAttribute("aria-selected", t === "inc"); $("tabCad").setAttribute("aria-selected", t === "cad");
-    $("incView").hidden = t !== "inc"; $("cadView").hidden = t !== "cad";
-    if (t === "cad") { cadUnseen = 0; $("cadCount").hidden = true; loadCad(); }
+    $("cadPage").hidden = t !== "cad";
+    document.body.style.overflow = t === "cad" ? "hidden" : "";
+    if (t === "cad") {
+      cadUnseen = 0; $("cadCount").hidden = true; loadCad();
+      if (!wasOpen) try { history.pushState({ cad: 1 }, "", location.pathname + location.search + "#cad"); } catch {}
+    } else if (wasOpen && location.hash === "#cad") try { history.back(); } catch {}
   }
-  $("tabInc").addEventListener("click", () => showTab("inc"));
-  $("tabCad").addEventListener("click", () => showTab("cad"));
+  $("cadBtn").addEventListener("click", () => showTab("cad"));
+  $("cadBack").addEventListener("click", () => showTab("inc"));
+  window.addEventListener("popstate", () => { if (cadTab === "cad" && location.hash !== "#cad") { cadTab = "inc"; $("cadPage").hidden = true; document.body.style.overflow = ""; } });
   async function loadCad() {
     if (!me) return;
     const { rs } = routeInfo();
@@ -511,6 +516,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try {
       const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}`, { cache: "no-store" })).json();
       $("cadDay").textContent = j.day || "";
+      $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       // Don't redraw (and cut off) a radio call that's playing.
       if ([...$("cadList").querySelectorAll("audio")].some(x => !x.paused && !x.ended)) return;
       const items = (j.items || []).sort((a, b) => b.upd - a.upd);

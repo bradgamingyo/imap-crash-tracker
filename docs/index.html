@@ -46,7 +46,10 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
 </style>
 <header class="top"><div class="wrap">
   <div class="brand"><img class="logo" src="logo.png" alt="Incident Clear logo" width="72" height="46"><div><h1>Crash Tracker</h1><p>Live crash alerts for your IMAP route</p></div></div>
-  <button id="who" class="me" type="button" style="display:none"></button>
+  <div class="hbtns">
+    <button id="cadBtn" class="me cadbtn" type="button" style="display:none">📟 IMAP CAD<span id="cadCount" class="tcount" hidden></span></button>
+    <button id="who" class="me" type="button" style="display:none"></button>
+  </div>
 </div></header>
 <div class="chev"></div>
 
@@ -129,7 +132,11 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .kinds legend{font-weight:800;padding:0 6px;color:#fff}
 .kinds label{display:flex;align-items:center;gap:8px;min-height:40px;color:#fff}
 .kinds input{width:22px;height:22px;accent-color:var(--or)}
-.pill.disabled{background:#6b4bb3}.pill.fire{background:#d1340b}.pill.scan{background:#2f6f8f}.pill.camera{background:#0f766e}.pill.slow{background:#b45309}.tabs{display:flex;gap:6px;margin:6px 0 12px}.tab{flex:1;padding:11px 8px;border-radius:10px;border:2px solid #1f3b57;background:#fff;color:#1f3b57;font-weight:800;font-size:15px}.tab.on{background:#1f3b57;color:#fff}.tcount{display:inline-block;min-width:20px;padding:1px 6px;border-radius:10px;background:#e11d48;color:#fff;font-size:12px;margin-left:4px}
+.pill.disabled{background:#6b4bb3}.pill.fire{background:#d1340b}.pill.scan{background:#2f6f8f}.pill.camera{background:#0f766e}.pill.slow{background:#b45309}.hbtns{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.cadbtn{background:#0b1320!important;border-color:#f59e0b!important;color:#fcd34d!important;font-weight:800}
+#cadPage{position:fixed;inset:0;z-index:40;background:#0b1320;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:30px}#cadPage[hidden]{display:none}
+.cadbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;background:#0b1320;border-bottom:2px solid #f59e0b;padding:max(10px,env(safe-area-inset-top)) 12px 10px;color:#fcd34d;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.cadbar b{flex:1;font-size:17px}.cadbar #cadDay{font-size:12px;color:#7fa3c7}
+#cadBack{background:#1f2d44;color:#fff;border:1px solid #33507a;border-radius:8px;padding:8px 12px;font-weight:800;font-size:15px}
+.cadfoot{font-size:12px;color:#7fa3c7;margin:12px 4px 0}#cadView{max-width:760px;margin:0 auto}.tcount{display:inline-block;min-width:20px;padding:1px 6px;border-radius:10px;background:#e11d48;color:#fff;font-size:12px;margin-left:4px}
 #cadView,.cadwrap{background:#0b1320;border-radius:12px;padding:10px;color:#d7e3f4;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}#cadView[hidden]{display:none}
 .cadhead{display:flex;justify-content:space-between;font-size:12px;color:#7fa3c7;border-bottom:1px solid #22324a;padding:2px 4px 8px;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em}
 .cad{border:1px solid #22324a;border-left:5px solid #f59e0b;border-radius:8px;margin:8px 0;background:#111c2e}.cad.st-clear{border-left-color:#475569;opacity:.75}.cad.st-onscene{border-left-color:#22c55e}.cad.st-enroute{border-left-color:#38bdf8}
@@ -188,15 +195,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   </div>
   <p class="small" id="checked">Checking…</p>
 
-  <div class="tabs" role="tablist">
-    <button type="button" id="tabInc" class="tab on" role="tab" aria-selected="true">🚨 Incidents</button>
-    <button type="button" id="tabCad" class="tab" role="tab" aria-selected="false">📟 IMAP CAD <span id="cadCount" class="tcount" hidden></span></button>
-  </div>
-  <div id="cadView" hidden>
-    <div class="cadhead"><span id="cadZones">IMAP CAD</span><span id="cadDay"></span></div>
-    <div id="cadList"></div>
-    <p class="small" id="cadNote">Calls IMAP dispatch sends to your zone today, newest first. Tap a call for its radio log.</p>
-  </div>
   <div id="incView">
   <h3 class="sec">On your route</h3>
   <div id="mine"></div>
@@ -246,6 +244,14 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
 #alarmNav .navbtn{background:#fff;color:#b3001b!important;font-size:18px;min-height:52px}
 #alarmAck{min-height:64px;min-width:220px;font-size:22px;font-weight:800;border-radius:14px;border:0;background:#fff;color:#b3001b;margin-top:10px}
 </style>
+<section id="cadPage" aria-label="IMAP CAD" hidden>
+  <div class="cadbar"><button id="cadBack" type="button">‹ Back</button><b>📟 IMAP CAD</b><span id="cadDay"></span></div>
+  <div id="cadView">
+    <div class="cadhead"><span id="cadZones">IMAP CAD</span><span id="cadUpd"></span></div>
+    <div id="cadList"></div>
+    <p class="cadfoot">Calls IMAP dispatch sends to your zone today, newest first. ▶ plays the latest radio call; tap a call to open its full radio log.</p>
+  </div>
+</section>
 <div id="alarm" role="alertdialog" aria-labelledby="alarmTitle" hidden>
   <div id="alarmTest" hidden style="background:#fff;color:#000;font-weight:800;padding:4px 12px;border-radius:999px;letter-spacing:.06em">🧪 TEST – NOT A REAL INCIDENT</div>
   <h2 id="alarmTitle">CRASH ON YOUR ROUTE</h2>

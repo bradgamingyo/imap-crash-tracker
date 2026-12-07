@@ -810,13 +810,24 @@ async function camLooks(env, cam, c) {
   return /^YES/.test(a) ? "yes" : /^NO/.test(a) ? "no" : "unclear";
 }
 async function vision(env, bytes, prompt) {
-  const input = { messages: [{ role: "user", content: prompt }], image: [...bytes], max_tokens: 6, temperature: 0 };
-  try { return await env.AI.run(VISION, input); }
-  catch (e) {
-    // Meta's model asks for a one-time license agreement on the account.
-    if (/agree|licen[cs]e|5016/i.test(String(e?.message || e))) { await env.AI.run(VISION, { prompt: "agree" }).catch(() => {}); return await env.AI.run(VISION, input); }
-    throw e;
+  const type = bytes[0] === 0x89 ? "image/png" : "image/jpeg";
+  const tries = [
+    { messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image_url", image_url: { url: `data:${type};base64,${toBase64(bytes)}` } }] }], max_tokens: 6, temperature: 0 },
+    { prompt, image: [...bytes], max_tokens: 6, temperature: 0 },
+  ];
+  let last;
+  for (const input of tries) {
+    try { return await env.AI.run(VISION, input); }
+    catch (e) {
+      last = e;
+      // Meta's model asks for a one-time license agreement on the account.
+      if (/agree|licen[cs]e|5016/i.test(String(e?.message || e))) {
+        await env.AI.run(VISION, { prompt: "agree" }).catch(() => {});
+        try { return await env.AI.run(VISION, input); } catch (e2) { last = e2; }
+      }
+    }
   }
+  throw last;
 }
 
 function message(rid, c, maybe, closure) {

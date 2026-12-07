@@ -1092,8 +1092,8 @@ async function bcfyPoll(env) {
   const found = [], followups = [], notes = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
   const clips = [];
-  // IMAP dispatch first, and its short transmissions too ("P368, 10-82" is often under 3 seconds).
-  const wanted = calls.filter(c => c.url && (c.duration || 0) >= (IMAP_DISPATCH.has(c.groupId) ? 1 : 3))
+  // IMAP dispatch first, and its short transmissions too ("P368, 10-82" is often under 3 seconds; under 2 is mostly key-ups and other chatter).
+  const wanted = calls.filter(c => c.url && (c.duration || 0) >= (IMAP_DISPATCH.has(c.groupId) ? 2 : 3))
     .sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts);
   for (const c of wanted.slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN).sort((a, b) => a.ts - b.ts)) {
     try {

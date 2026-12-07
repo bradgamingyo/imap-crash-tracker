@@ -508,9 +508,9 @@ function clipWav(pcm, rate) {
 async function voiceGen(env, g, force) {
   if (!env.GEMINI_KEY) return { error: "GEMINI_KEY not set" };
   const pack = JSON.parse((await env.KV.get("voicepack")) || "{}");
-  const group = CLIPS.slice(g * VOICE_GROUP, (g + 1) * VOICE_GROUP).filter(([k]) => force || !pack[k]);
+  const group = CLIPS.slice(g * VOICE_GROUP, (g + 1) * VOICE_GROUP);
   const groups = Math.ceil(CLIPS.length / VOICE_GROUP);
-  if (!group.length) return { ok: true, note: `group ${g} already done`, have: Object.keys(pack).filter(k => k !== "_v").length, total: CLIPS.length, groups };
+  if (!force && group.every(([k]) => pack[k])) return { ok: true, note: `group ${g} already done`, have: Object.keys(pack).filter(k => k !== "_v").length, total: CLIPS.length, groups };
   const lines = group.map(([, say]) => spokenClip(say));
   const prompt = `Read the following ${lines.length} lines aloud, one at a time, exactly as written. ` +
     `Voice: a calm, clear, confident highway dispatcher with a slight Southern accent, steady pace. ` +
@@ -526,9 +526,12 @@ async function voiceGen(env, g, force) {
   const { model, rate } = rec, pcm = new Int16Array(raw.buffer, 0, raw.length >> 1);
   const parts = splitPhrases(pcm, rate, lines.length);
   if (!parts) return { error: `Couldn't split the recording into ${lines.length} phrases; try this group again.`, model, seconds: Math.round(pcm.length / rate) };
-  group.forEach(([k], i) => { pack[k] = clipWav(parts[i], rate); });
-  pack._v = Date.now();
-  await env.KV.put("voicepack", JSON.stringify(pack));
+  // Re-read right before saving so groups made at the same time don't overwrite each other.
+  const fresh = JSON.parse((await env.KV.get("voicepack")) || "{}");
+  group.forEach(([k], i) => { if (force || !fresh[k]) fresh[k] = clipWav(parts[i], rate); });
+  fresh._v = Date.now();
+  await env.KV.put("voicepack", JSON.stringify(fresh));
+  Object.assign(pack, fresh);
   return { ok: true, model, made: group.map(([k]) => k), have: Object.keys(pack).filter(k => k !== "_v").length, total: CLIPS.length, groups };
 }
 

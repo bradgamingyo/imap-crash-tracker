@@ -539,8 +539,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try {
       const by = [me?.unit ? `Unit ${me.unit}` : "", routeInfo().rs.map(r => zoneName(r)).join(", ")].filter(Boolean).join(" · ");
       const r = await fetch(`${API_BASE}/api/cad-clear`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ no: b.dataset.cadclear, by }) });
-      if (!r.ok) throw new Error();
-    } catch { b.disabled = false; b.classList.remove("confirm"); b.textContent = "Couldn't clear — try again"; return; }
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `error ${r.status}`);
+    } catch (err) { b.disabled = false; b.classList.remove("confirm"); b.textContent = `Couldn't clear (${String(err?.message || "no connection").slice(0, 40)}) — try again`; return; }
     loadCad();
   });
   document.addEventListener("toggle", e => { const d = e.target; if (d.classList?.contains("cad")) { if (d.open) cadOpen.add(d.dataset.no); else cadOpen.delete(d.dataset.no); } }, true);

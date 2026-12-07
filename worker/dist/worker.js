@@ -657,23 +657,24 @@ export default {
       return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, notes: state.notes || [] }), { headers: cors });
     }
     if (url.pathname === "/api/cad-clear" && req.method === "POST") {
-      // A driver marks a CAD call clear from the app.
+      // A driver marks a CAD call clear from the app. Kept in its own small list (so the scanner, which
+      // rewrites the CAD every minute, can't undo it) and applied wherever the CAD is read.
       const b = await req.json().catch(() => ({}));
-      const no = String(b.no || "").slice(0, 20), by = String(b.by || "").replace(/[<>]/g, "").slice(0, 40);
-      const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
-      const item = (cad.items || []).find(x => x.no === no);
-      if (!item) return new Response(JSON.stringify({ error: "Call not found." }), { status: 404, headers: cors });
-      const now = Math.floor(Date.now() / 1000);
-      item.status = "Clear"; item.upd = now;
-      item.log.push({ at: now, text: `Cleared in the app${by ? ` by ${by}` : ""}.`, url: "", status: "Clear", codes: [] });
-      await env.KV.put("imapcad", JSON.stringify(cad));
+      const no = String(b.no || "").trim().slice(0, 20), by = String(b.by || "").replace(/[<>]/g, "").slice(0, 40);
+      if (!/^\d{4}-\d{3}$/.test(no)) return new Response(JSON.stringify({ error: "Bad call number." }), { status: 400, headers: cors });
+      const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+      let cl = (await env.KV.get("cadclears", "json")) || {};
+      if (cl.day !== day) cl = { day, calls: {} };
+      cl.calls[no] = { at: Math.floor(Date.now() / 1000), by };
+      try { await env.KV.put("cadclears", JSON.stringify(cl)); }
+      catch (e) { return new Response(JSON.stringify({ error: String(e?.message || e).slice(0, 120) }), { status: 500, headers: cors }); }
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
     if (url.pathname === "/api/cad") {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
       const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
-      const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+      const cad = cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json"));
       return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit))) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
@@ -966,7 +967,7 @@ async function poll(env) {
     Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status,
     CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""} · ${Object.entries(camv).map(([k, v]) => `${k}:${v.seen}/${v.n}`).join(" ") || "none"}` };
   // IMAP CAD calls touched in the last 2 hours ride along with the board (the full day is at /api/cad).
-  const notes = (((await env.KV.get("imapcad", "json")) || {}).items || []).filter(n => Date.now() - n.upd * 1000 < NOTE_TTL_MIN * 60000);
+  const notes = (cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json")).items || []).filter(n => Date.now() - n.upd * 1000 < NOTE_TTL_MIN * 60000);
   const next = { crashes, alerted, locs, sources, notes, camv, camn, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
@@ -1904,10 +1905,24 @@ const cadType = t => {
   return hit ? hit[1] : (CAD_TYPES.find(([, re]) => re.test(t)) || [null])[0];
 };
 const cadCodes = t => tenCodesIn(t).filter(n => !TEN_CODES_ROUTINE.has(n));
+// Calls cleared in the app: marked Clear, with a log line saying who cleared them.
+function cadWithClears(cad, cl) {
+  if (!cl || cl.day !== cad.day) return cad;
+  for (const x of cad.items || []) {
+    const c = cl.calls?.[x.no];
+    if (!c || x.log.some(l => l.app && l.at === c.at)) continue;
+    if (c.at >= x.upd || x.status !== "Clear") {
+      x.status = "Clear"; x.upd = Math.max(x.upd, c.at);
+      x.log.push({ at: c.at, app: true, text: `Cleared in the app${c.by ? ` by ${c.by}` : ""}.`, url: "", status: "Clear", codes: [] });
+    }
+  }
+  return cad;
+}
 async function cadAdd(env, notes) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   let cad = (await env.KV.get("imapcad", "json")) || {};
   if (cad.day !== day) cad = { day, seq: 0, items: [] };
+  cad = cadWithClears(cad, await env.KV.get("cadclears", "json"));   // a call cleared in the app stays clear
   const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
   for (const n of notes) {
     const status = cadStatus(n.text), type = cadType(n.text);

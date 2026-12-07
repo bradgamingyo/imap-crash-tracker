@@ -614,6 +614,17 @@ export default {
       const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0)).catch(e => ({ status: "error " + (e?.message || e) }));
       return new Response(JSON.stringify({ status: r.status, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/transcribe-file") {
+      // Setup: word timings for a voice file in this app's own site (signed with path "txf:<url>").
+      const u = String(url.searchParams.get("u") || "");
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "txf:" + u)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want || !u.startsWith("https://bradgamingyo.github.io/imap-crash-tracker/")) return new Response("not signed");
+      const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
+      const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" });
+      const segs = (out?.segments || []).map(x => ({ s: Math.round(x.start * 100) / 100, e: Math.round(x.end * 100) / 100, t: x.text,
+        w: (x.words || []).map(w => `${w.word}@${Math.round(w.start * 100) / 100}-${Math.round(w.end * 100) / 100}`).join(" ") }));
+      return new Response(JSON.stringify({ text: out?.text, segs }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/transcribe") {
       // Setup/debug: transcribe one Broadcastify call clip (signed with path "tx:<url>").
       const u = String(url.searchParams.get("u") || "");

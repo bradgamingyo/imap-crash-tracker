@@ -465,24 +465,28 @@ async function geminiSpeak(env, text) {
   }
   throw new Error(errs.join(" | "));
 }
-// Split one recording into phrases at the long pauses.
+// Split one recording into phrases: the phrases are separated by the longest pauses in it.
 function splitPhrases(pcm, rate, want) {
   const fr = Math.round(rate / 100), n = Math.floor(pcm.length / fr), en = new Float32Array(n);
   for (let f = 0; f < n; f++) { let a = 0; for (let i = f * fr; i < (f + 1) * fr; i++) a += Math.abs(pcm[i]); en[f] = a / fr; }
-  const peak = Math.max(...en);
-  for (const thr of [0.03, 0.05, 0.02, 0.08]) for (const gap of [35, 50, 25, 70, 20]) {
-    const segs = []; let start = -1, quiet = 0;
-    for (let f = 0; f < n; f++) {
-      const loud = en[f] > peak * thr;
-      if (loud) { if (start < 0) start = f; quiet = 0; }
-      else if (start >= 0 && ++quiet >= gap) { segs.push([start, f - quiet + 1]); start = -1; quiet = 0; }
-    }
-    if (start >= 0) segs.push([start, n]);
-    const good = segs.filter(([a, b]) => b - a >= 12);
-    if (good.length === want) return good.map(([a, b]) => pcm.subarray(Math.max(0, (a - 6) * fr), Math.min(pcm.length, (b + 8) * fr)));
+  let peak = 0; for (const v of en) peak = Math.max(peak, v);
+  // Sound runs (10 ms frames above 3% of the loudest), ignoring blips under 80 ms.
+  let runs = [], start = -1;
+  for (let f = 0; f <= n; f++) {
+    const loud = f < n && en[f] > peak * 0.03;
+    if (loud && start < 0) start = f;
+    if (!loud && start >= 0) { runs.push([start, f]); start = -1; }
   }
-  return null;
+  runs = runs.filter(([a, b]) => b - a >= 8);
+  if (runs.length < want) return null;
+  // Keep the (want - 1) widest gaps as phrase boundaries; merge everything else.
+  const gaps = runs.slice(1).map((r, i) => ({ i, w: r[0] - runs[i][1] })).sort((x, y) => y.w - x.w).slice(0, want - 1).map(x => x.i).sort((x, y) => x - y);
+  const segs = []; let from = 0;
+  for (const gi of [...gaps, runs.length - 1]) { segs.push([runs[from][0], runs[gi][1]]); from = gi + 1; }
+  if (segs.length !== want) return null;
+  return segs.map(([a, b]) => pcm.subarray(Math.max(0, (a - 6) * fr), Math.min(pcm.length, (b + 10) * fr)));
 }
+// Keep the last recording of each group so splitting can be retried without using another request.
 // 24 kHz → 16 kHz mono WAV, peak-normalized, as base64.
 function clipWav(pcm, rate) {
   const outRate = 16000, len = Math.floor(pcm.length * outRate / rate), out = new Int16Array(len);
@@ -511,7 +515,15 @@ async function voiceGen(env, g, force) {
   const prompt = `Read the following ${lines.length} lines aloud, one at a time, exactly as written. ` +
     `Voice: a calm, clear, confident highway dispatcher with a slight Southern accent, steady pace. ` +
     `Leave a long pause of about two full seconds after every line. Do not add any other words.\n\n` + lines.join("\n");
-  const { model, rate, pcm } = await geminiSpeak(env, prompt);
+  let rec = force ? null : await env.KV.get(`voiceraw:${g}`, "json");
+  if (!rec || rec.lines?.join("|") !== lines.join("|")) {
+    const r = await geminiSpeak(env, prompt);
+    rec = { model: r.model, rate: r.rate, lines, pcm: toBase64(new Uint8Array(r.pcm.buffer, r.pcm.byteOffset, r.pcm.byteLength)) };
+    await env.KV.put(`voiceraw:${g}`, JSON.stringify(rec), { expirationTtl: 86400 * 3 });
+  }
+  const bin = atob(rec.pcm), raw = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
+  const { model, rate } = rec, pcm = new Int16Array(raw.buffer, 0, raw.length >> 1);
   const parts = splitPhrases(pcm, rate, lines.length);
   if (!parts) return { error: `Couldn't split the recording into ${lines.length} phrases; try this group again.`, model, seconds: Math.round(pcm.length / rate) };
   group.forEach(([k], i) => { pack[k] = clipWav(parts[i], rate); });

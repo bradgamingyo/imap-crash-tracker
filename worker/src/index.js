@@ -539,14 +539,32 @@ async function bcfyPoll(env) {
         fixed++;
       }
     }
+    // A clip that names a different spot (another road, or a mile marker more than 2 away) is its own wreck: split it out.
+    const heardText = ts => (st.heard || []).find(h => h.at === ts)?.text;
+    for (const e of [...held]) {
+      if (e.mp == null || !e.RoadwayName || !Array.isArray(e.audio) || e.audio.length < 2) continue;
+      for (const a of [...e.audio]) {
+        if (a.ts === e.Reported) continue;
+        const text = a.text || heardText(a.ts);
+        const at = text ? scannerRoad(text) : null;
+        if (!at || at.mp == null || (at.road === e.RoadwayName && Math.abs(at.mp - e.mp) <= 2)) continue;
+        e.audio = e.audio.filter(x => x !== a);
+        const n = { ...e, ID: `scan-${a.ch}-${a.ts}`.replace(/\s+/g, ""), RoadwayName: at.road, DirectionOfTravel: at.dir, mp: at.mp,
+          Latitude: null, Longitude: null, Reported: a.ts, LastUpdated: a.ts, audio: [{ ...a, text }], fatal: false, entrap: false,
+          Description: `Radio dispatch (${a.ch}): "${String(text).slice(0, 280)}"` };
+        const pt = await markerPoint(at.road, at.mp); if (pt) { n.Latitude = pt.lat; n.Longitude = pt.lon; }
+        held.push(n); fixed++;
+      }
+    }
     if (fixed) await env.KV.put("scanner", JSON.stringify(held));
   }
   if (found.length || followups.length) {
     const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
     // A page with no location ("MVA, rollover, entrapment") is usually followed within a few minutes by
     // the dispatcher giving the location. Link them: fill in the road, or drop it if it's a street address.
-    const linkTo = (c, at) => list.find(e => !e.offRoute && (!e.RoadwayName || (e.mp == null && (!at || at.road === e.RoadwayName))) &&
-      c.ts - e.Reported >= 0 && c.ts - e.Reported < 240);
+    const sameDirOrUnknown = (a, b) => !a || !b || a === b;
+    const linkTo = (c, at) => list.find(e => !e.offRoute && c.ts - e.Reported >= 0 && c.ts - e.Reported < 240 &&
+      (!e.RoadwayName || (e.mp == null && at && at.road === e.RoadwayName && sameDirOrUnknown(at.dir, e.DirectionOfTravel))));
     for (const f of [...found.map(x => ({ c: x.c, text: x.text, hit: x.hit })), ...followups]) {
       const at = f.hit?.road ? { road: f.hit.road, dir: f.hit.dir, mp: f.hit.mp } : scannerRoad(f.text);
       const e = linkTo(f.c, at);
@@ -564,7 +582,7 @@ async function bcfyPoll(env) {
         else e.offRoute = true;
         f.linked = true;
       }
-      if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId }].slice(0, 4); e.LastUpdated = f.c.ts; }
+      if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId, text: f.text.slice(0, 240) }].slice(0, 4); e.LastUpdated = f.c.ts; }
     }
     // A crash call that only gives a street address (and wasn't a follow-up): alert if within a mile of a route.
     for (const f of followups.filter(x => !x.linked && hasStreetAddress(x.text))) {
@@ -577,7 +595,7 @@ async function bcfyPoll(env) {
         Description: `Radio dispatch (${f.c.display || f.c.grouping || f.c.groupId}): "${t.slice(0, 280)}"`,
         County: "Forsyth", Reported: f.c.ts, LastUpdated: f.c.ts, LanesAffected: "", IsFullClosure: false,
         fatal: isFatalText(t), entrap: isEntrapText(t), area: "g1",
-        audio: [{ url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId }],
+        audio: [{ url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId, text: t.slice(0, 240) }],
       };
       fillNear(ev, near);
       if (!list.some(e => e.near === ev.near && Math.abs(e.Reported - ev.Reported) < 600)) list.push(ev);
@@ -592,12 +610,13 @@ async function bcfyPoll(env) {
         Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : hit.road ? " — no mile marker heard" : " — no road heard"}`,
         County: "", Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
         LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, entrap: !!hit.entrap, area: "g1",   // Forsyth channel → Triad zones
-        audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId }],
+        audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId, text: text.slice(0, 240) }],
       };
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
       // (Pages with no road only merge with another no-road page within 2 minutes, and never with one found to be off our highways.)
-      const same = list.find(e => !e.offRoute && e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp &&
-        Math.abs(e.Reported - ev.Reported) < (ev.RoadwayName ? 600 : 120));
+      const same = list.find(e => !e.offRoute && e.RoadwayName === ev.RoadwayName && e.kind === ev.kind &&
+        (ev.mp != null ? e.mp != null && Math.abs(e.mp - ev.mp) <= 1 && sameDirOrUnknown(e.DirectionOfTravel, ev.DirectionOfTravel) && Math.abs(e.Reported - ev.Reported) < 600
+                       : e.mp == null && !ev.RoadwayName && Math.abs(e.Reported - ev.Reported) < 120));
       if (!same) list.push(ev);
       else {
         if (!(same.audio || []).some(a => a.url === c.url)) same.audio = [...(same.audio || []), ...ev.audio].slice(0, 4);   // keep the repeat broadcasts too

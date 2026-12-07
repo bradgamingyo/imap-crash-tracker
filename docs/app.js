@@ -185,7 +185,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       const where = [n.road, n.dir, n.mp != null ? `MM ${n.mp}` : null].filter(Boolean).join(" · ");
       const url = /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(n.url || "") ? n.url : "";
-      return `<div class="note"><div class="nh">${esc(when)}${where ? ` · ${esc(where)}` : ""}</div><div class="nt">“${esc(n.text)}”</div>${url ? `<audio controls preload="none" src="${url}"></audio>` : ""}</div>`;
+      return `<div class="note"><div class="nh">${esc(when)}${where ? ` · ${esc(where)}` : ""}</div>${n.veh ? `<div class="nv">🚗 ${esc(n.veh)}</div>` : ""}<div class="nt">“${esc(n.text)}”</div>${url ? `<audio controls preload="none" src="${url}"></audio>` : ""}</div>`;
     }).join("");
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));

@@ -787,6 +787,33 @@ async function bcfyPoll(env) {
   return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
 }
 
+// Vehicle heard in a call: "white Chevy Silverado", "a blue Kia", "black Ford F-150 pickup", "tractor trailer".
+const VEH_COLORS = "white|black|silver|gray|grey|red|blue|green|gold|tan|beige|brown|maroon|burgundy|orange|yellow|purple|dark blue|light blue|dark gray|dark grey|dark green|navy";
+const VEH_MAKES = { chevy: "Chevrolet", chevrolet: "Chevrolet", ford: "Ford", dodge: "Dodge", ram: "Ram", toyota: "Toyota", honda: "Honda",
+  nissan: "Nissan", hyundai: "Hyundai", kia: "Kia", gmc: "GMC", jeep: "Jeep", bmw: "BMW", mercedes: "Mercedes", "mercedes-benz": "Mercedes", audi: "Audi",
+  volkswagen: "Volkswagen", vw: "Volkswagen", subaru: "Subaru", mazda: "Mazda", lexus: "Lexus", acura: "Acura", infiniti: "Infiniti", cadillac: "Cadillac",
+  buick: "Buick", lincoln: "Lincoln", chrysler: "Chrysler", tesla: "Tesla", volvo: "Volvo", mitsubishi: "Mitsubishi", pontiac: "Pontiac", saturn: "Saturn",
+  mini: "Mini", "land rover": "Land Rover", porsche: "Porsche", genesis: "Genesis", freightliner: "Freightliner", kenworth: "Kenworth", peterbilt: "Peterbilt",
+  international: "International", mack: "Mack", isuzu: "Isuzu", hino: "Hino", mercury: "Mercury", scion: "Scion", fiat: "Fiat", amazon: "Amazon" };
+const VEH_TYPES = "tractor[\\s-]?trailer|semi|box truck|pickup(?: truck)?|truck|van|minivan|suv|sedan|car|motorcycle|bus|rv|camper|dump truck|tow truck|wrecker";
+const NOT_MODEL = /^(?:on|in|at|the|a|an|with|is|was|that|and|or|to|for|from|near|by|of|it|its|has|had|left|right|shoulder|lane|eastbound|westbound|northbound|southbound|mile|marker|exit|i|interstate|us|highway|stopped|disabled|broke|broken|blocking|vehicle|occupied|unoccupied)$/i;
+function vehicleIn(text) {
+  const t = String(text || "");
+  const makes = Object.keys(VEH_MAKES).sort((a, b) => b.length - a.length).map(m => m.replace(/[-]/g, "[-\\s]?")).join("|");
+  const re = new RegExp(`\\b(?:(${VEH_COLORS})\\s+)?(${makes})\\b((?:[\\s-]+[A-Za-z0-9][\\w-]*){0,2})`, "i");
+  const m = re.exec(t);
+  if (m) {
+    const make = VEH_MAKES[m[2].toLowerCase().replace(/\s+/g, " ")] || m[2];
+    const model = [];
+    for (const w of (m[3] || "").trim().split(/[\s]+/).filter(Boolean)) { if (NOT_MODEL.test(w)) break; model.push(/^[a-z]/.test(w) ? w[0].toUpperCase() + w.slice(1) : w.toUpperCase() === w ? w : w); if (model.length >= 2) break; }
+    const color = m[1] ? m[1][0].toUpperCase() + m[1].slice(1).toLowerCase() : "";
+    return [color, make, ...model].filter(Boolean).join(" ");
+  }
+  const k = new RegExp(`\\b(?:(${VEH_COLORS})\\s+)?(${VEH_TYPES})\\b`, "i").exec(t);
+  if (k && (k[1] || /tractor|semi|box truck|motorcycle|bus|rv|camper|dump/i.test(k[2]))) return [k[1], k[2]].filter(Boolean).join(" ").replace(/^\w/, ch => ch.toUpperCase());
+  return "";
+}
+
 // One IMAP dispatch call → a note for the zone(s) it's about: the zone number said on the air
 // ("three-oh-two" → 302), or else the zone(s) the road + mile marker falls in.
 function imapNote(c, text) {
@@ -795,7 +822,7 @@ function imapNote(c, text) {
   for (const m of text.matchAll(/(?<!mile marker |mile |mm |exit |the |marker )\b(\d{3})\b/gi)) if (byName.has(m[1])) zones.add(byName.get(m[1]));
   const at = scannerRoad(text);
   if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
-  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones],
+  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], veh: vehicleIn(text),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
 }
 

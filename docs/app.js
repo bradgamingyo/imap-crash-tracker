@@ -176,7 +176,17 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   async function refresh() {
     const data = await getCrashes();
     $("demo").hidden = !data.demo;
-    const { groups, mine: mineSet } = routeInfo();
+    const { groups, mine: mineSet, rs } = routeInfo();
+    // IMAP dispatch call notes: only for zones picked one by one (not supervisor areas).
+    const myZones = new Set(rs.map(r => r.id));
+    const notes = (data.notes || []).filter(n => (n.zones || []).some(z => myZones.has(z))).sort((a, b) => b.at - a.at).slice(0, 6);
+    $("notesWrap").hidden = !notes.length;
+    $("notes").innerHTML = notes.map(n => {
+      const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      const where = [n.road, n.dir, n.mp != null ? `MM ${n.mp}` : null].filter(Boolean).join(" · ");
+      const url = /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(n.url || "") ? n.url : "";
+      return `<div class="note"><div class="nh">${esc(when)}${where ? ` · ${esc(where)}` : ""}</div><div class="nt">“${esc(n.text)}”</div>${url ? `<audio controls preload="none" src="${url}"></audio>` : ""}</div>`;
+    }).join("");
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));

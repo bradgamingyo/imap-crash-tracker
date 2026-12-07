@@ -537,7 +537,7 @@ export default {
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
       // Public list: just the crashes and when we last checked.
-      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources }), { headers: cors });
+      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, notes: state.notes || [] }), { headers: cors });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
@@ -768,12 +768,14 @@ async function poll(env) {
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
     Scanner: scannerStatus, Cameras: patrol.status };
-  const next = { crashes, alerted, locs, sources, checked: Date.now() };
+  const notes = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
+  const next = { crashes, alerted, locs, sources, notes, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
   const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
                   JSON.stringify(prev.alerted) !== JSON.stringify(alerted) ||
                   JSON.stringify(prev.locs || {}) !== JSON.stringify(locs) ||
+                  JSON.stringify(prev.notes || []) !== JSON.stringify(notes) ||
                   Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
   if (changed) await env.KV.put("state", JSON.stringify(next));
   return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
@@ -1041,8 +1043,12 @@ const BCFY_GROUPS = [
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
   "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
   "7118-52170",   // NC Highway Patrol Troop D District 2 (Guilford Co) dispatch, on VIPER
-  "7118-51830",   // NCDOT IMAP Dispatch Forsyth (IMDspFDR), on VIPER
+  "7118-51830",   // NCDOT IMAP Dispatch Forsyth (IMDspFDR), on VIPER — call notes only (see IMAP_DISPATCH)
 ];
+// IMAP dispatch: not used for crash alerts. When dispatch sends a unit somewhere, the call note is
+// shown on that zone's board (single zones only, not supervisors).
+const IMAP_DISPATCH = new Set(["7118-51830"]);
+const NOTE_TTL_MIN = 120;
 // Which county / zone group each channel covers (for cross-street look-ups and the fatality fallback area).
 const BCFY_COUNTY = { "7118-52170": "Guilford" };
 const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90" };
@@ -1074,7 +1080,7 @@ async function bcfyPoll(env) {
   const calls = (body.calls || []).filter(c => !st.pos.last || c.ts > st.pos.last);
   st.count += calls.length;
   if (body.lastPos && body.lastPos !== st.pos.last) { st.pos = { last: body.lastPos }; dirty = true; }
-  const found = [], followups = [];
+  const found = [], followups = [], notes = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
   for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, BCFY_MAX_PER_RUN)) {
     try {
@@ -1088,6 +1094,7 @@ async function bcfyPoll(env) {
       const text = String(out?.text || "").trim();
       if (!text) continue;
       st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
+      if (IMAP_DISPATCH.has(c.groupId)) { notes.push(imapNote(c, text)); continue; }
       const hit = parseScanner(text);
       if (hit) found.push({ c, hit, text });
       else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
@@ -1203,8 +1210,24 @@ async function bcfyPoll(env) {
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
+  if (notes.length) {
+    const kept = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
+    await env.KV.put("imapnotes", JSON.stringify([...kept, ...notes].slice(-40)));
+  }
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
+}
+
+// One IMAP dispatch call → a note for the zone(s) it's about: the zone number said on the air
+// ("three-oh-two" → 302), or else the zone(s) the road + mile marker falls in.
+function imapNote(c, text) {
+  const zones = new Set();
+  const byName = new Map(ALL_ROUTES.filter(r => /^\d{3}/.test(String(r.zone || ""))).map(r => [String(r.zone).slice(0, 3), r.id]));
+  for (const m of text.matchAll(/(?<!mile marker |mile |mm |exit |the |marker )\b(\d{3})\b/gi)) if (byName.has(m[1])) zones.add(byName.get(m[1]));
+  const at = scannerRoad(text);
+  if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
+  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones],
+    road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
 }
 
 async function scannerEvents(env) {

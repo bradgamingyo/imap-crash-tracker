@@ -998,7 +998,7 @@ async function groqSummaries(env, items) {
   const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
     "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
     "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
-    "IMAP 10-codes: 10-17 en route, 10-23 on scene, 10-8 in service, 10-22 disregard, 10-28 ownership/plate info, 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, 10-58 direct traffic, 10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist. 10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
+    "Highway Patrol and IMAP radio (channel names starting Trp or IMDsp) use these 10-codes; fire/EMS radio may use different ones, so don't apply them there: 10-17 en route, 10-23 on scene, 10-8 in service, 10-22 disregard, 10-28 ownership/plate info, 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, 10-58 direct traffic, 10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist. 10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
   const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
     ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
     messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });
@@ -1125,7 +1125,7 @@ async function bcfyPoll(env) {
     if (!text) continue;
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
     if (IMAP_DISPATCH.has(c.groupId)) { if (!IMAP_SKIP_RE.test(text)) notes.push(imapNote(c, text)); continue; }
-    const hit = parseScanner(text);
+    const hit = parseScanner(text, { codes: /^7118-/.test(c.groupId) });   // VIPER = Highway Patrol / IMAP: use the 10-code card
     if (hit) found.push({ c, hit, text });
     else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
   }

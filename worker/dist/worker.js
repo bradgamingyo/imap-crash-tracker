@@ -284,7 +284,7 @@ function tenCodesIn(text) {
 
 const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Congestion" };
 // Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
-const FIRE_RE = /\b10[\s-]?79\b|\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
+const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
 const isVehicleFire = t => FIRE_RE.test(String(t || ""));
 function kindOf(ev) {
   // Road work, weather and planned closures can mention these words in side notes; skip them.
@@ -376,8 +376,8 @@ function matchEvent(ev, loc) {
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
 // Includes how the transcriber mangles "10-50" ("KM-50", "TN-50", "10 50") when PI/PD follows, and "possible PI".
 const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|[a-z]{1,3}[\s-]50(?=[\s,.]+(?:possible\s+|poss\s+)?p\.?\s?[id]\b)|(?:possible|poss\.?)\s+p\.?\s?[id]\.?(?=\W|$)|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash)|single[\s-]vehicle|(?:in|into) (?:the |a )?(?:embankment|ditch|median|guardrail|guard rail|wall)|(?:struck|hit|strikes?) (?:the |a )?guard[\s-]?rail|guard[\s-]?rail strike|ran off (?:the )?road|off the road(?:way)?)\b/i;
-const SCAN_DISABLED = /\b10[\s-]?82\b|\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
-const SCAN_DEBRIS = /\b(10[\s-]?63|debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
+const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
+const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
 // Mile marker as spoken on the radio: "mile marker 192", "mm 192", "exit 110", "yard marker 5",
 // and trooper style: "near the 200", "at the 193", "around the 201 mile", "near mile 113", "the 113 mile marker".
@@ -445,12 +445,16 @@ const streetAddress = t => (String(t || "").match(ADDRESS_RE) || [null])[0]?.rep
 // Is this call about a crash at all (to link a follow-up call to the first alert)?
 const isCrashTalk = t => isFatal(t) || isEntrapment(t) || isVehicleFire(t) || SCAN_CRASH.test(String(t || ""));
 
-function parseScanner(text) {
+// opt.codes: the call is on Highway Patrol / IMAP radio, which use the IMAP 10-code card
+// (10-79 vehicle fire, 10-82 disabled motorist, 10-63 debris). Fire/EMS radio may use other codes, so not there.
+function parseScanner(text, opt = {}) {
   const t = String(text || "");
   const fatal = isFatal(t);
   const entrap = !fatal && isEntrapment(t);
+  const codes = opt.codes ? tenCodesIn(t) : [];
   // A vehicle fire only counts when it's on one of our roads (checked below).
-  const kind = fatal || entrap ? "crash" : isVehicleFire(t) ? "fire" : SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
+  const kind = fatal || entrap ? "crash" : isVehicleFire(t) || codes.includes(79) ? "fire" : SCAN_CRASH.test(t) ? "crash"
+    : SCAN_DISABLED.test(t) || codes.includes(82) ? "disabled" : SCAN_DEBRIS.test(t) || codes.includes(63) ? "debris" : null;
   if (!kind) return null;
   const at = scannerRoad(t);
   // Fatality / entrapment with no road yet: kept, the location usually comes in the next call.
@@ -1540,7 +1544,7 @@ async function groqSummaries(env, items) {
   const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
     "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
     "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
-    "IMAP 10-codes: 10-17 en route, 10-23 on scene, 10-8 in service, 10-22 disregard, 10-28 ownership/plate info, 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, 10-58 direct traffic, 10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist. 10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
+    "Highway Patrol and IMAP radio (channel names starting Trp or IMDsp) use these 10-codes; fire/EMS radio may use different ones, so don't apply them there: 10-17 en route, 10-23 on scene, 10-8 in service, 10-22 disregard, 10-28 ownership/plate info, 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, 10-58 direct traffic, 10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist. 10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
   const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
     ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
     messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });
@@ -1667,7 +1671,7 @@ async function bcfyPoll(env) {
     if (!text) continue;
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
     if (IMAP_DISPATCH.has(c.groupId)) { if (!IMAP_SKIP_RE.test(text)) notes.push(imapNote(c, text)); continue; }
-    const hit = parseScanner(text);
+    const hit = parseScanner(text, { codes: /^7118-/.test(c.groupId) });   // VIPER = Highway Patrol / IMAP: use the 10-code card
     if (hit) found.push({ c, hit, text });
     else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
   }

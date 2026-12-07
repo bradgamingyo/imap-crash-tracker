@@ -281,7 +281,7 @@ export function tenCodesIn(text) {
 
 export const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Congestion" };
 // Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
-const FIRE_RE = /\b10[\s-]?79\b|\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
+const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
 export const isVehicleFire = t => FIRE_RE.test(String(t || ""));
 export function kindOf(ev) {
   // Road work, weather and planned closures can mention these words in side notes; skip them.
@@ -373,8 +373,8 @@ export function matchEvent(ev, loc) {
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
 // Includes how the transcriber mangles "10-50" ("KM-50", "TN-50", "10 50") when PI/PD follows, and "possible PI".
 const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|[a-z]{1,3}[\s-]50(?=[\s,.]+(?:possible\s+|poss\s+)?p\.?\s?[id]\b)|(?:possible|poss\.?)\s+p\.?\s?[id]\.?(?=\W|$)|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash)|single[\s-]vehicle|(?:in|into) (?:the |a )?(?:embankment|ditch|median|guardrail|guard rail|wall)|(?:struck|hit|strikes?) (?:the |a )?guard[\s-]?rail|guard[\s-]?rail strike|ran off (?:the )?road|off the road(?:way)?)\b/i;
-const SCAN_DISABLED = /\b10[\s-]?82\b|\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
-const SCAN_DEBRIS = /\b(10[\s-]?63|debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
+const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
+const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
 // Mile marker as spoken on the radio: "mile marker 192", "mm 192", "exit 110", "yard marker 5",
 // and trooper style: "near the 200", "at the 193", "around the 201 mile", "near mile 113", "the 113 mile marker".
@@ -442,12 +442,16 @@ export const streetAddress = t => (String(t || "").match(ADDRESS_RE) || [null])[
 // Is this call about a crash at all (to link a follow-up call to the first alert)?
 export const isCrashTalk = t => isFatal(t) || isEntrapment(t) || isVehicleFire(t) || SCAN_CRASH.test(String(t || ""));
 
-export function parseScanner(text) {
+// opt.codes: the call is on Highway Patrol / IMAP radio, which use the IMAP 10-code card
+// (10-79 vehicle fire, 10-82 disabled motorist, 10-63 debris). Fire/EMS radio may use other codes, so not there.
+export function parseScanner(text, opt = {}) {
   const t = String(text || "");
   const fatal = isFatal(t);
   const entrap = !fatal && isEntrapment(t);
+  const codes = opt.codes ? tenCodesIn(t) : [];
   // A vehicle fire only counts when it's on one of our roads (checked below).
-  const kind = fatal || entrap ? "crash" : isVehicleFire(t) ? "fire" : SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
+  const kind = fatal || entrap ? "crash" : isVehicleFire(t) || codes.includes(79) ? "fire" : SCAN_CRASH.test(t) ? "crash"
+    : SCAN_DISABLED.test(t) || codes.includes(82) ? "disabled" : SCAN_DEBRIS.test(t) || codes.includes(63) ? "debris" : null;
   if (!kind) return null;
   const at = scannerRoad(t);
   // Fatality / entrapment with no road yet: kept, the location usually comes in the next call.

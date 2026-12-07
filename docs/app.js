@@ -373,26 +373,46 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try { speechSynthesis.cancel(); } catch {}
     try { navigator.vibrate?.(0); } catch {}
   }
-  // FATALITY: siren bursts alternating with a spoken "Fatality detected", for up to a minute.
+  // Every alarm: sound burst, then a voice saying what it is and where, repeated until "Got it".
   let fatalOn = false, fatalTimer = null;
   function say(text) {
     return new Promise(res => {
       try {
         const u = new SpeechSynthesisUtterance(text);
-        u.rate = 0.9; u.pitch = 0.8; u.volume = 1; u.lang = "en-US";
+        u.rate = 0.92; u.pitch = 0.85; u.volume = 1; u.lang = "en-US";
         u.onend = u.onerror = res;
         speechSynthesis.cancel(); speechSynthesis.speak(u);
-        setTimeout(res, 4000);           // don't hang if the phone has no voice
+        setTimeout(res, 9000);           // don't hang if the phone has no voice
       } catch { res(); }
     });
   }
-  // Entrapment is one step lower: shorter siren bursts, voice "Entrapment reported", 30 seconds.
+  // How long each sound burst is, how long the whole alarm lasts, and the pause after each announcement.
   const LEVELS = {
-    fatal:  { words: "Fatality reported.",   burst: 2700, total: 60000 },
-    entrap: { words: "Entrapment reported.", burst: 1800, total: 30000 },
+    debris:   { burst: 1500, total: 15000, pause: 2500 },
+    disabled: { burst: 1800, total: 18000, pause: 2500 },
+    maybe:    { burst: 1600, total: 25000, pause: 2000 },
+    crash:    { burst: 2700, total: 60000, pause: 1200 },
+    closure:  { burst: 2400, total: 60000, pause: 1000 },
+    entrap:   { burst: 1800, total: 30000, pause: 1200 },
+    fatal:    { burst: 2700, total: 60000, pause: 300 },
   };
-  function fatalAlarm(level = "fatal") {
-    const L = LEVELS[level];
+  const WHAT = {
+    debris: "Debris in the road", disabled: "Disabled vehicle", maybe: "Possible crash on your road",
+    crash: "Crash on your route", closure: "All lanes closed", entrap: "Entrapment reported", fatal: "Fatality reported",
+  };
+  // "I-40 · Westbound · MM 192" → "Interstate 40 westbound, mile marker 192"
+  function spokenPlace(c) {
+    const road = !c.road || c.road === "Unknown road" ? null
+      : c.road.replace(/^I-/, "Interstate ").replace(/^US-/, "U.S. ").replace(/^NC-/, "N.C. ");
+    if (!road) return "Location not heard yet.";
+    return `${road}${c.dir ? " " + c.dir.toLowerCase() : ""}, ${c.mp != null ? `mile marker ${c.mp}` : "no mile marker yet"}.`;
+  }
+  function announcement(c, snd) {
+    const heard = /^Scanner/.test(c.source || "") ? " Heard on scanner, unconfirmed." : "";
+    return `${c.test ? "Test. " : ""}${WHAT[snd]}. ${spokenPlace(c)}${heard}`;
+  }
+  function fatalAlarm(level, c) {
+    const L = LEVELS[level] || LEVELS.crash, words = announcement(c, level);
     stopSiren(); fatalOn = true;
     const until = Date.now() + L.total;
     const cycle = async () => {
@@ -400,8 +420,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       siren(L.burst, level);
       fatalTimer = setTimeout(async () => {
         if (!fatalOn) return;
-        await say(L.words);
-        if (fatalOn) fatalTimer = setTimeout(cycle, level === "fatal" ? 300 : 1500);
+        await say(words);
+        if (fatalOn) fatalTimer = setTimeout(cycle, L.pause);
       }, L.burst + 100);
     };
     cycle();
@@ -411,11 +431,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const fatal = level === "fatal";
     unlockAudio();
     const snd = level || (c.closed ? "closure" : !sure ? "maybe" : ["disabled", "debris"].includes(c.kind) ? c.kind : "crash");
-    if (level) fatalAlarm(level);
-    else {
-      const ms = SOUNDS[snd].ms;
-      siren(ms, snd); sirenTimer = setTimeout(stopSiren, ms);   // plays until "Got it" is tapped, or times out
-    }
+    fatalAlarm(snd, c);   // plays until "Got it" is tapped, or times out
     // Vibration gets stronger with severity too.
     const VIB = { debris: [3, 200, 800], disabled: [4, 300, 600], maybe: [8, 400, 400], crash: [30, 700, 300], closure: [30, 900, 200], entrap: [15, 700, 250], fatal: [30, 1000, 200] }[snd];
     try { navigator.vibrate?.(Array(VIB[0]).fill([VIB[1], VIB[2]]).flat()); } catch {}

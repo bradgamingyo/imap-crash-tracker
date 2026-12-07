@@ -109,6 +109,12 @@ export default {
       // Public list: just the crashes and when we last checked.
       return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, notes: state.notes || [] }), { headers: cors });
     }
+    if (url.pathname === "/api/cad") {
+      // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
+      const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
+      const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+      return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z))) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
       const b = await req.json().catch(() => ({}));
@@ -398,7 +404,8 @@ async function poll(env) {
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
     Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status,
     CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""} · ${Object.entries(camv).map(([k, v]) => `${k}:${v.seen}/${v.n}`).join(" ") || "none"}` };
-  const notes = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
+  // IMAP CAD calls touched in the last 2 hours ride along with the board (the full day is at /api/cad).
+  const notes = (((await env.KV.get("imapcad", "json")) || {}).items || []).filter(n => Date.now() - n.upd * 1000 < NOTE_TTL_MIN * 60000);
   const next = { crashes, alerted, locs, sources, notes, camv, camn, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
@@ -1230,10 +1237,7 @@ async function bcfyPoll(env) {
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
-  if (notes.length) {
-    const kept = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
-    await env.KV.put("imapnotes", JSON.stringify([...kept, ...notes].slice(-40)));
-  }
+  if (notes.length) await cadAdd(env, notes);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
 }
@@ -1275,6 +1279,54 @@ function imapNote(c, text) {
   if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
   return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], veh: vehicleIn(text),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
+}
+
+// ---------- IMAP CAD: every dispatched call for the day, by zone ----------
+// A call that gives a location starts a CAD incident (or joins an open one at the same spot);
+// a call with just a zone and a status ("302 on scene", "302 clear") updates that zone's open incident.
+const CAD_STATUS = [
+  ["Clear", /\b(?:clear(?:ed|ing)?|10[\s-]?8|10[\s-]?98|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?)\b/i],
+  ["On scene", /\b(?:on scene|on location|10[\s-]?97|10[\s-]?23|arrived|out with)\b/i],
+  ["En route", /\b(?:en route|enroute|responding|10[\s-]?76|headed|on the way|copy (?:that|the call))\b/i],
+];
+const CAD_TYPES = [
+  ["Vehicle fire", /\b(?:vehicle|car|truck) fire\b|\bon fire\b|\bsmoking\b/i],
+  ["Crash", /\b(?:10[\s-]?50|1050|crash|wreck|collision|mva|accident|rollover)\b/i],
+  ["Debris", /\b(?:debris|object|ladder|mattress|tire in (?:the )?(?:road|lane)|load (?:spill|shift)|spill)\b/i],
+  ["Disabled vehicle", /\b(?:disabled|stalled|broke(?:n)? down|flat(?: tire)?|out of gas|no gas|jump|won'?t start|overheat\w*|abandoned|unoccupied)\b/i],
+  ["Traffic control", /\b(?:traffic control|lane closure|close (?:the )?lane|block(?:ing)? (?:a |the )?lane|shift|queue)\b/i],
+  ["Motorist assist", /\b(?:assist|motorist|stranded|pedestrian|walking)\b/i],
+];
+const cadStatus = t => (CAD_STATUS.find(([, re]) => re.test(t)) || [null])[0];
+const cadType = t => (CAD_TYPES.find(([, re]) => re.test(t)) || [null])[0];
+async function cadAdd(env, notes) {
+  const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+  let cad = (await env.KV.get("imapcad", "json")) || {};
+  if (cad.day !== day) cad = { day, seq: 0, items: [] };
+  const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
+  for (const n of notes) {
+    if (!n.zones.length) continue;
+    const status = cadStatus(n.text), type = cadType(n.text);
+    const entry = { at: n.at, text: n.text, url: n.url, status };
+    const open = cad.items.filter(x => x.status !== "Clear" && x.zones.some(z => n.zones.includes(z)) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
+    let item = null;
+    if (n.mp != null) item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600);
+    else if (status || !type) item = open[0];   // "302 on scene" / "302, clear" → that zone's open call
+    if (item) {
+      item.log.push(entry); item.upd = n.at;
+      if (status) item.status = status;
+      if (!item.type && type) item.type = type;
+      if (!item.veh && n.veh) item.veh = n.veh;
+      if (item.mp == null && n.mp != null) Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp });
+    } else {
+      if (!type && n.mp == null && !n.veh) continue;   // chatter with no call in it
+      cad.seq++;
+      cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, type: type || "Call",
+        road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry] });
+    }
+  }
+  cad.items = cad.items.slice(-200);
+  await env.KV.put("imapcad", JSON.stringify(cad));
 }
 
 async function scannerEvents(env) {

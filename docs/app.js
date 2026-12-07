@@ -128,6 +128,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   function showSignin() {
     seenNotes = null;   // next board starts fresh: no ding for notes already up
+    cadUnseen = 0; showTab("inc");
     $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none";
     drawPicker();
   }
@@ -192,15 +193,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const data = await getCrashes();
     $("demo").hidden = !data.demo;
     const { groups, mine: mineSet, rs } = routeInfo();
-    // IMAP dispatch call notes: only for zones picked one by one (not supervisor areas).
+    // IMAP CAD: calls for zones picked one by one (not supervisor areas). A soft ding for each new call.
     const myZones = new Set(rs.map(r => r.id));
-    const notes = (data.notes || []).filter(n => (n.zones || []).some(z => myZones.has(z))).sort((a, b) => b.at - a.at).slice(0, 6);
-    // A single soft ding when a new call note shows up (not for the ones already there when the board opens).
-    const noteKeys = notes.map(n => `${n.at}|${n.url}`);
-    if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) ding();
+    const recent = (data.notes || []).filter(n => n.no && (n.zones || []).some(z => myZones.has(z)));
+    const noteKeys = recent.map(n => n.no);
+    if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) { ding(); if (cadTab !== "cad") cadUnseen += noteKeys.filter(k => !seenNotes.has(k)).length; }
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
-    $("notesWrap").hidden = !notes.length;
-    $("notes").innerHTML = notes.map(noteHtml).join("");
+    $("cadCount").hidden = !cadUnseen; $("cadCount").textContent = cadUnseen;
+    $("tabCad").hidden = !myZones.size;
+    if (cadTab === "cad") loadCad();
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));
@@ -490,6 +491,47 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (voiceBlocked && fatalOn) { primeVoice(); voiceBlocked = false; }   // voice resumes on the next announcement
   }, { capture: true, passive: true });
 
+  // ---------- IMAP CAD tab ----------
+  let cadTab = "inc", cadUnseen = 0, cadOpen = new Set();
+  function showTab(t) {
+    cadTab = t;
+    $("tabInc").classList.toggle("on", t === "inc"); $("tabCad").classList.toggle("on", t === "cad");
+    $("tabInc").setAttribute("aria-selected", t === "inc"); $("tabCad").setAttribute("aria-selected", t === "cad");
+    $("incView").hidden = t !== "inc"; $("cadView").hidden = t !== "cad";
+    if (t === "cad") { cadUnseen = 0; $("cadCount").hidden = true; loadCad(); }
+  }
+  $("tabInc").addEventListener("click", () => showTab("inc"));
+  $("tabCad").addEventListener("click", () => showTab("cad"));
+  async function loadCad() {
+    if (!me) return;
+    const { rs } = routeInfo();
+    const zs = rs.map(r => r.id);
+    $("cadZones").textContent = "IMAP CAD · " + (rs.map(r => zoneName(r) || r.label).join(" · ") || "no single zones picked");
+    if (!zs.length) { $("cadList").innerHTML = `<div class="cadempty">CAD shows calls for zones picked one by one (not supervisor areas).</div>`; return; }
+    try {
+      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}`, { cache: "no-store" })).json();
+      $("cadDay").textContent = j.day || "";
+      const items = (j.items || []).sort((a, b) => b.upd - a.upd);
+      $("cadList").innerHTML = items.length ? items.map(cadHtml).join("") : `<div class="cadempty">No IMAP calls for your zone yet today.</div>`;
+    } catch { $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
+  }
+  document.addEventListener("toggle", e => { const d = e.target; if (d.classList?.contains("cad")) { if (d.open) cadOpen.add(d.dataset.no); else cadOpen.delete(d.dataset.no); } }, true);
+  function cadHtml(x) {
+    const t = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const zn = (x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z).join(", ");
+    const where = [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : null].filter(Boolean).join(" · ") || "Location not given";
+    const st = String(x.status || "Dispatched");
+    const cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
+    const last = (x.log || [])[x.log.length - 1] || {};
+    const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
+    return `<details class="cad ${cls}" data-no="${esc(x.no)}"${cadOpen.has(x.no) ? " open" : ""}><summary>
+      <div class="r1"><span>#${esc(x.no)} · ${esc(t(x.at))} · ${esc(zn)}</span><span class="cst">${esc(st.toUpperCase())}</span></div>
+      <div class="r2">${esc(String(x.type || "Call").toUpperCase())}</div>
+      <div class="r3">📍 ${esc(where)}</div>
+      ${x.veh ? `<div class="r4">🚗 ${esc(x.veh)}</div>` : ""}
+      <div class="r4">“${esc(last.text || "")}”${x.log.length > 1 ? ` <span class="lt">(${x.log.length} transmissions)</span>` : ""}</div>
+    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>`;
+  }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     const where = [n.road, n.dir, n.mp != null ? `MM ${n.mp}` : null].filter(Boolean).join(" · ");
@@ -983,7 +1025,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const [road, a, b] = route.seg[0], mp = Math.round((a + Math.min(b, a + 30)) / 2), dir = NS_ROADS.has(road) ? "Southbound" : "Westbound";
       const n = { test: true, at: Math.floor(Date.now() / 1000), road, dir, mp, veh: "White Chevrolet Silverado",
         text: `${zoneName(route) ? zoneName(route).replace(/^Zone\s*/i, "") + ", " : ""}respond to ${road.replace(/^US-/, "US ")} ${dir.toLowerCase()} mile marker ${mp}, white Chevy Silverado disabled on the right shoulder.` };
-      $("testPreview").innerHTML = `<p class="small" style="margin:8px 2px 0">How it shows in your zone tab (above “On your route”):</p>` + noteHtml(n);
+      const item = { no: "TEST-001", at: n.at, upd: n.at, zones: [route.id], type: "Disabled vehicle", road, dir, mp, veh: n.veh, status: "Dispatched", log: [{ at: n.at, text: n.text, url: "" }] };
+      $("testPreview").innerHTML = `<p class="small" style="margin:8px 2px 0">How it shows in the 📟 IMAP CAD tab:</p><div class="cadwrap">${cadHtml(item)}</div>`;
       return;
     }
     if (s) {

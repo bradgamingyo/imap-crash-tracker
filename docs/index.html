@@ -193,6 +193,9 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
 <div id="vid" hidden style="position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:16px">
   <div style="color:#fff;font-weight:800" id="vidName"></div>
   <img id="vidImg" alt="NCDOT camera view" style="width:min(100%,900px);aspect-ratio:16/9;object-fit:contain;background:#000;border-radius:10px">
+  <video id="vidEl" playsinline muted controls autoplay hidden style="width:min(100%,900px);aspect-ratio:16/9;background:#000;border-radius:10px"></video>
+  <button id="tryLive" type="button" hidden style="background:#ec2027;border-color:#ec2027;color:#fff;font-weight:800">▶ Try live video</button>
+  <div id="liveDiag" style="color:#ffd7d9;font-size:13px;text-align:center;max-width:60ch;overflow-wrap:anywhere"></div>
   <div style="color:#dbe7f4;font-size:14px;text-align:center;max-width:46ch">Updates every few seconds as NCDOT refreshes the camera.<br>
     For live video, open <a href="https://www.drivenc.gov/cctv" target="_blank" rel="noopener" style="color:#fff;font-weight:800">DriveNC's camera list</a>
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>

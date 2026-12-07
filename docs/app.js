@@ -182,7 +182,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
              onerror="this.closest('figure').classList.add('off')">
         <figcaption>
           <span>${esc([k.road, k.dir].filter(Boolean).join(" · "))}${k.mi != null ? ` · ${esc(k.mi)} mi away` : ""}</span>
-          <button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">⛶ Full screen</button>
+          <button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}" data-video="${esc(safeUrl(k.video))}">⛶ Full screen</button>
         </figcaption>
       </figure>`).join("")}</div>`;
   }
@@ -208,7 +208,64 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     vidTimer = setInterval(() => { img.src = bust(url); }, 5000);
     $("vid").hidden = false;
   });
-  $("vidClose").addEventListener("click", () => { clearInterval(vidTimer); $("vid").hidden = true; $("vidImg").removeAttribute("src"); });
+  let liveUrl = "", hls = null;
+  document.addEventListener("click", e => {
+    const b = e.target.closest("button.live");
+    if (!b) return;
+    liveUrl = safeUrl(b.dataset.video);
+    $("tryLive").hidden = !liveUrl;
+    $("liveDiag").textContent = "";
+    stopLive();
+  });
+  function stopLive() {
+    const v = $("vidEl");
+    try { v.pause(); } catch {}
+    v.removeAttribute("src"); try { v.load(); } catch {}
+    if (hls) { try { hls.destroy(); } catch {} hls = null; }
+    v.hidden = true; $("vidImg").hidden = false;
+  }
+  // Tries NCDOT's live stream (the VideoUrl DriveNC's developer API gives us) and reports exactly what happens.
+  $("tryLive").addEventListener("click", async () => {
+    if (!liveUrl) return;
+    const diag = [];
+    const say = t => { diag.push(t); $("liveDiag").textContent = diag.join(" · "); };
+    const v = $("vidEl");
+    stopLive();
+    v.hidden = false; $("vidImg").hidden = true;
+    say("Connecting…");
+    // 1) Can this page read the playlist at all?
+    try {
+      const r = await fetch(liveUrl, { cache: "no-store" });
+      const txt = await r.text();
+      say(`Playlist: HTTP ${r.status}${/#EXTM3U/.test(txt) ? " OK" : " (not a playlist)"}`);
+    } catch (err) {
+      say("Playlist: blocked (" + (err?.message || "network") + ")");
+    }
+    // 2) The phone's own video player (iPhone/Safari).
+    const nativeOk = v.canPlayType("application/vnd.apple.mpegurl");
+    const played = await new Promise(done => {
+      let finished = false;
+      const end = ok => { if (!finished) { finished = true; done(ok); } };
+      v.onplaying = () => end(true);
+      v.onerror = () => { say(`Phone player error ${v.error?.code || "?"}${v.error?.message ? " (" + v.error.message + ")" : ""}`); end(false); };
+      setTimeout(() => { say("Phone player: no picture after 12 s"); end(false); }, 12000);
+      if (nativeOk) { v.src = liveUrl; v.play().catch(() => {}); }
+      else end(false);
+    });
+    if (played) { say("Live ✔"); return; }
+    // 3) hls.js (Android, desktop, newer iPhones).
+    try {
+      if (!window.Hls) await new Promise((ok, bad) => { const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"; sc.onload = ok; sc.onerror = bad; document.head.appendChild(sc); });
+      if (!window.Hls.isSupported()) { say("hls.js: not supported on this phone"); return; }
+      v.removeAttribute("src");
+      hls = new window.Hls();
+      hls.on(window.Hls.Events.ERROR, (_e, d) => { if (d.fatal) say(`hls.js: ${d.details}${d.response?.code ? " (HTTP " + d.response.code + ")" : ""}`); });
+      v.onplaying = () => say("Live ✔ (hls.js)");
+      hls.loadSource(liveUrl); hls.attachMedia(v);
+      v.play().catch(() => {});
+    } catch { say("hls.js: couldn't load"); }
+  });
+  $("vidClose").addEventListener("click", () => { clearInterval(vidTimer); stopLive(); $("vid").hidden = true; $("vidImg").removeAttribute("src"); });
 
   // ---------- alerting ----------
   function unlockAudio() {

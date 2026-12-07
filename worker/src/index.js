@@ -780,7 +780,7 @@ async function camConfirm(env, cam, c) {
     `Normal moving traffic does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | backup only | \"\""}. ` +
     `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`;
   const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: bytes[0] === 0x89 ? "image/png" : "image/jpeg", data: toBase64(bytes) } }] }],
-    generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 200 } });
+    generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 400, thinkingConfig: { thinkingBudget: 0 } } });
   let err = "";
   for (const m of confirmModel ? [confirmModel, ...CONFIRM_MODELS.filter(x => x !== confirmModel)] : CONFIRM_MODELS) {
     const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
@@ -788,7 +788,9 @@ async function camConfirm(env, cam, c) {
     if (!g.ok) { err = `${m} ${g.status}`; if ([404, 429, 500, 502, 503, 504, 524].includes(g.status)) continue; break; }
     confirmModel = m;
     const j = await g.json();
-    const a = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "{}");
+    const raw = (j.candidates?.[0]?.content?.parts || []).filter(x => !x.thought).map(x => x.text || "").join("");
+    let a = {};
+    try { a = JSON.parse(raw); } catch { const m = /"seen"\s*:\s*"(yes|no|unclear)"/i.exec(raw), w = /"where"\s*:\s*"([^"]*)"/i.exec(raw); a = { seen: m?.[1], where: w?.[1] }; }
     const seen = String(a.seen || "").toLowerCase();
     return { seen: ["yes", "no"].includes(seen) ? seen : "unclear", where: seen === "yes" ? String(a.where || "").slice(0, 30) : "" };
   }
@@ -1556,10 +1558,13 @@ async function loadCameras(env) {
 function nearestCameras(list, c) {
   if (!Number.isFinite(c.lat) || !list.length) return [];
   const road = String(c.road || "").toUpperCase().replace(/\s+/g, "-");
+  // A camera named for the incident's own road ("CCTV07-I40-208W_…" for I-40) beats one on a crossing road.
+  const tag = road.replace(/-/g, ""), alt = road === "US-52" ? "I285" : "";
+  const onRoad = cam => { const n = String(cam.name || "").toUpperCase().replace(/-/g, ""); return n.includes(tag) || (alt && n.includes(alt)) ? 1 : 0; };
   return list
     .map(cam => ({ cam, d: km(c.lat, c.lon, cam.lat, cam.lon) }))
     .filter(x => x.d <= 3)
-    .sort((a, b) => ((b.cam.road.toUpperCase() === road) - (a.cam.road.toUpperCase() === road)) ||
+    .sort((a, b) => (onRoad(b.cam) - onRoad(a.cam)) || ((b.cam.road.toUpperCase() === road) - (a.cam.road.toUpperCase() === road)) ||
                     (sameDir(b.cam.dir, c.dir) - sameDir(a.cam.dir, c.dir)) || a.d - b.d)
     .slice(0, 2)
     .map(({ cam, d }) => ({ id: cam.id, name: cam.name, road: cam.road, dir: cam.dir, img: cam.img, video: cam.video, mi: Math.round(d * 0.621 * 10) / 10 }));

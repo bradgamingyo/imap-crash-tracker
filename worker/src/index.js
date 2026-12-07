@@ -548,8 +548,7 @@ async function bcfyPoll(env) {
 async function scannerEvents(env) {
   const list = (await env.KV.get("scanner", "json")) || [];
   return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000 &&
-    !e.offRoute &&                                                     // location turned out to be a street address
-    (e.RoadwayName || Date.now() - e.Reported * 1000 > 150000));      // no road yet: wait 2½ min for the location call
+    !e.offRoute);                                                      // location turned out to be a street address
 }
 
 // Coordinates of a mile-marker sign (for scanner reports, which give a mile marker but no GPS).

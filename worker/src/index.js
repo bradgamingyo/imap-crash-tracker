@@ -134,7 +134,10 @@ async function poll(env) {
   }));
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
   // Fatalities warn every zone in the area, not just the zone it's on.
-  crashes.forEach((c, i) => { if (c.fatal) c.nearby = nearbyRoutes(c, raw[i].area); });
+  crashes.forEach((c, i) => {
+    if (c.fatal) c.entrap = false;   // fatality is the higher level
+    if (c.fatal || c.entrap) c.nearby = nearbyRoutes(c, raw[i].area);
+  });
   // Attach the nearest working NCDOT traffic cameras to each crash.
   const cams = await loadCameras(env);
   for (const c of crashes) c.cams = nearestCameras(cams, c);
@@ -155,13 +158,16 @@ async function poll(env) {
     const held = new Set();   // weekend routes not alerted yet (may qualify later)
     // FATALITY: one urgent alert to every nearby zone and its supervisors (once per incident,
     // and not again if another source already reported the same fatality).
+    // ENTRAPMENT: same idea, one level lower (skipped if a fatality was already sent for it).
     const fatalTo = new Set();
-    const fatalDup = Object.entries(alerted).some(([id, a]) => id !== key && a.fatal &&
+    const level = c.fatal ? "fatal" : c.entrap ? "entrap" : null;
+    const urgentDup = lvl => Object.entries(alerted).some(([id, a]) => id !== key && (a[lvl] || (lvl === "entrap" && a.fatal)) &&
       ((a.lat != null && Number.isFinite(c.lat) && c.lat && km(a.lat, a.lon, c.lat, c.lon) < 3) || (a.road && a.road === c.road && !c.lat)) &&
       Math.abs((a.t || 0) - (c.reported || 0)) < 90 * 60000);
-    if (c.fatal && !before.fatal && !fatalDup) {
-      for (const rid of c.nearby) { fatalTo.add(rid); sends.push({ rid, msg: fatalMessage(rid, c) }); }
-      for (const g of new Set(c.nearby.map(r => r.split("-")[0]))) sends.push({ rid: `${g}-all`, msg: fatalMessage(`${g}-all`, c) });
+    const sentBefore = level === "fatal" ? before.fatal : (before.entrap || before.fatal);
+    if (level && !sentBefore && !urgentDup(level)) {
+      for (const rid of c.nearby) { fatalTo.add(rid); sends.push({ rid, msg: urgentMessage(rid, c, level) }); }
+      for (const g of new Set(c.nearby.map(r => r.split("-")[0]))) sends.push({ rid: `${g}-all`, msg: urgentMessage(`${g}-all`, c, level) });
     }
     for (const rid of new Set(targets)) {
       if (fatalTo.has(rid)) continue;   // already got the fatality alert
@@ -184,6 +190,7 @@ async function poll(env) {
       t: c.reported || 0,
       kind: c.kind,
       fatal: !!(before.fatal || c.fatal),
+      entrap: !!(before.entrap || c.entrap),
       road: c.road,
     };
   }
@@ -221,14 +228,15 @@ function message(rid, c, maybe, closure) {
   return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
 }
 
-function fatalMessage(rid, c) {
+function urgentMessage(rid, c, level) {
   const where = [c.road !== "Unknown road" ? c.road : null, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ") || "location not heard yet";
   const route = ALL_ROUTES.find(r => r.id === rid);
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed). " : "";
+  const title = level === "fatal" ? `☠️ FATALITY DETECTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
   return {
-    title: `☠️ FATALITY DETECTED – ${where}`,
+    title,
     body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${c.desc ? `\n${c.desc}` : ""}`,
-    url: APP_URL, tag: `fatal-${c.id}`, kind: "crash", fatal: true,
+    url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal",
   };
 }
 
@@ -421,7 +429,7 @@ async function bcfyPoll(env) {
         RoadwayName: hit.road, DirectionOfTravel: hit.dir,
         Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : hit.road ? " — no mile marker heard" : " — no road heard"}`,
         County: "", Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
-        LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, area: "g1",   // Forsyth channel → Triad zones
+        LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, entrap: !!hit.entrap, area: "g1",   // Forsyth channel → Triad zones
         audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId }],
       };
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
@@ -430,6 +438,7 @@ async function bcfyPoll(env) {
       else {
         if (!(same.audio || []).some(a => a.url === c.url)) same.audio = [...(same.audio || []), ...ev.audio].slice(0, 4);   // keep the repeat broadcasts too
         if (ev.fatal && !same.fatal) { same.fatal = true; same.Description = ev.Description; }   // later update: "10-50 F"
+        else if (ev.entrap && !same.entrap && !same.fatal) { same.entrap = true; same.Description = ev.Description; }
       }
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));

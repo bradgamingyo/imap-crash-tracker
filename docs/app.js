@@ -546,7 +546,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // Falls back to the phone's own voice if a clip is missing.
   let voicePack = null;
   const voiceBufs = new Map();
-  fetch(`${API_BASE}/api/voicepack`).then(r => r.json()).then(p => { voicePack = p; }).catch(() => {});
+  // Your voice files (docs/voice/pack.json) first; clips recorded on record.html replace single phrases.
+  Promise.allSettled([
+    fetch("voice/pack.json", { cache: "no-cache" }).then(r => r.json()),
+    fetch(`${API_BASE}/api/voicepack`).then(r => r.json()),
+  ]).then(([files, rec]) => {
+    const p = { ...(files.value || {}) };
+    for (const [k, v] of Object.entries(rec.value || {})) if (k !== "_v" && v) p[k] = v;
+    if (Object.keys(p).length) voicePack = p;
+  });
   async function playClips(keys) {
     if (!audio || !voicePack || !keys || !keys.every(k => voicePack[k])) return false;
     try {

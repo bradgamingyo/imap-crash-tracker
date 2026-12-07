@@ -26,15 +26,6 @@ const MILE_MARKERS = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/s
 export default {
   async scheduled(_evt, env, ctx) {
     ctx.waitUntil(poll(env));
-    // Alarm voice: make any missing phrase group with Gemini, once an hour (free tier ≈ 10 a day).
-    if (new Date().getUTCMinutes() === 7 && env.GEMINI_KEY) ctx.waitUntil((async () => {
-      for (let g = 0; g < Math.ceil(CLIPS.length / VOICE_GROUP); g++) {
-        const done = (await env.KV.get(`voicegrp:${g}`, "json")) || {};
-        if (CLIPS.slice(g * VOICE_GROUP, (g + 1) * VOICE_GROUP).every(([k]) => done[k])) continue;
-        await voiceGen(env, g, false).catch(() => {});
-        break;
-      }
-    })());
   },
 
   async fetch(req, env) {
@@ -51,11 +42,8 @@ export default {
     // ---------- Recorded alarm voice ----------
     if (url.pathname === "/api/voicepack") {
       // All recorded clips in one download (phones cache it for an hour).
-      // Gemini-made phrases (one KV entry per group) with your own recordings on top.
-      const made = {};
-      for (let g = 0; g < Math.ceil(CLIPS.length / VOICE_GROUP); g++) Object.assign(made, (await env.KV.get(`voicegrp:${g}`, "json")) || {});
-      const mine = JSON.parse((await env.KV.get("voicepack")) || "{}");
-      const pack = JSON.stringify({ ...made, ...mine });
+      // Phrases recorded on record.html (the app plays these over the voice files in docs/voice/pack.json).
+      const pack = (await env.KV.get("voicepack")) || "{}";
       return new Response(pack, { headers: { ...cors, "Cache-Control": "public, max-age=3600" } });
     }
     if (url.pathname === "/api/say") {

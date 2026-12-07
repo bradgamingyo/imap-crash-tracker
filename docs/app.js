@@ -586,6 +586,17 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const s = e.target.closest("[data-ts]"), p = e.target.closest("[data-tp]");
     if (s) {
       const t = s.dataset.ts, c = testIncident(t);
+      // Put the test on the map like a real alert: look up the NCDOT mile-marker sign for that spot.
+      if (c.mp != null) {
+        try {
+          const q = new URLSearchParams({ where: `RouteName='${c.road}' AND SignMP>=${c.mp - 0.6} AND SignMP<=${c.mp + 0.6}`,
+            outFields: "SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
+          const ctl = new AbortController(); setTimeout(() => ctl.abort(), 2500);
+          const j = await (await fetch(`https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query?${q}`, { signal: ctl.signal })).json();
+          const a = (j.features || []).map(f => f.attributes).sort((x, y) => Math.abs(x.SignMP - c.mp) - Math.abs(y.SignMP - c.mp))[0];
+          if (a) { c.lat = a.Latitude; c.lon = a.Longitude; }
+        } catch {}
+      }
       $("testPreview").innerHTML = `<p class="small" style="margin:8px 2px 0">How it shows in your list:</p>` + card(c, t === "maybe" ? "maybe" : "");
       alarm(c, t !== "maybe", ["fatal", "entrap"].includes(t) ? t : undefined);
     }

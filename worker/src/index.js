@@ -443,7 +443,7 @@ async function camPatrol(env, known, forceSlot = null) {
     `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.`;
   const parts = [{ text: prompt }];
   pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
-  const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 600 } });
+  const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 1000 } });
   let out = null, err = "";
   for (const model of geminiModel ? [geminiModel] : GEMINI_MODELS) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {

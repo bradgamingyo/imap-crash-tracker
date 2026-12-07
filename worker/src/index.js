@@ -488,11 +488,17 @@ const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD; dispatch with address)
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
   "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
+  "7118-52170",   // NC Highway Patrol Troop D District 2 (Guilford Co) dispatch, on VIPER
 ];
+// Which county / zone group each channel covers (for cross-street look-ups and the fatality fallback area).
+const BCFY_COUNTY = { "7118-52170": "Guilford" };
+const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90" };
+const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2" };
+const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
-const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
+const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
@@ -590,7 +596,7 @@ async function bcfyPoll(env) {
         e.offRoute = true; f.linked = true;
       } else if (!e.RoadwayName && streetName(f.text)) {
         // A cross street with no highway named: only if it touches one of our highways (an interchange).
-        const near = await streetNearRoute(streetName(f.text), 0.3);
+        const near = await streetNearRoute(streetName(f.text), 0.3, countyOf(f.c));
         if (near) { fillNear(e, near); e.Description += ` / "${f.text.slice(0, 200)}"`; }
         else e.offRoute = true;
         f.linked = true;
@@ -599,15 +605,15 @@ async function bcfyPoll(env) {
     }
     // A crash call that only gives a cross street (no house number, wasn't a follow-up): alert only at one of our interchanges.
     for (const f of followups.filter(x => !x.linked && isCrashTalk(x.text) && !hasStreetAddress(x.text) && streetName(x.text))) {
-      const near = await streetNearRoute(streetName(f.text), 0.3);
+      const near = await streetNearRoute(streetName(f.text), 0.3, countyOf(f.c));
       if (!near) continue;
       const t = f.text;
       const ev = {
         ID: `scan-${f.c.groupId}-${f.c.ts}`, source: "Scanner – unconfirmed", kind: isVehicleFireText(t) ? "fire" : "crash",
         EventType: "accidentsAndIncidents", EventSubType: "crash", DirectionOfTravel: "",
         Description: `Radio dispatch (${f.c.display || f.c.grouping || f.c.groupId}): "${t.slice(0, 280)}"`,
-        County: "Forsyth", Reported: f.c.ts, LastUpdated: f.c.ts, LanesAffected: "", IsFullClosure: false,
-        fatal: isFatalText(t), entrap: isEntrapText(t), area: "g1",
+        County: countyOf(f.c), Reported: f.c.ts, LastUpdated: f.c.ts, LanesAffected: "", IsFullClosure: false,
+        fatal: isFatalText(t), entrap: isEntrapText(t), area: COUNTY_AREA[countyOf(f.c)],
         audio: [{ url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId, text: t.slice(0, 240) }],
       };
       fillNear(ev, near);
@@ -621,13 +627,13 @@ async function bcfyPoll(env) {
         EventType: "accidentsAndIncidents", EventSubType: hit.kind,
         RoadwayName: hit.road, DirectionOfTravel: hit.dir,
         Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : hit.road ? " — no mile marker heard" : " — no road heard"}`,
-        County: "", Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
-        LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, entrap: !!hit.entrap, area: "g1",   // Forsyth channel → Triad zones
+        County: countyOf(c), Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
+        LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, entrap: !!hit.entrap, area: COUNTY_AREA[countyOf(c)],   // Forsyth → Triad zones, Guilford → Greensboro zones
         audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId, text: text.slice(0, 240) }],
       };
       // Highway heard but no mile marker, plus a cross street ("I-40 at Union Cross Road"): use the cross street.
       if (ev.mp == null && streetName(text)) {
-        const near = await streetNearRoute(streetName(text));
+        const near = await streetNearRoute(streetName(text), 1.0, countyOf(c));
         if (near && (!ev.RoadwayName || near.road === ev.RoadwayName)) fillNear(ev, near);
       }
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
@@ -684,11 +690,11 @@ async function addressNearRoute(addr) {
 }
 // A street (no house number): find that street in Forsyth County on OpenStreetMap and the closest
 // NCDOT mile-marker sign on one of our routes to any part of it.
-async function streetNearRoute(name, maxMi = 1.0) {
+async function streetNearRoute(name, maxMi = 1.0, county = "Forsyth") {
   if (!name) return null;
   try {
-    const q = new URLSearchParams({ q: `${name}, Forsyth County, North Carolina`, format: "json", limit: "3", countrycodes: "us",
-      viewbox: "-80.56,36.27,-80.02,35.95", bounded: "1", polygon_geojson: "1" });
+    const q = new URLSearchParams({ q: `${name}, ${county} County, North Carolina`, format: "json", limit: "3", countrycodes: "us",
+      viewbox: COUNTY_BOX[county] || COUNTY_BOX.Forsyth, bounded: "1", polygon_geojson: "1" });
     const g = await (await fetch(`https://nominatim.openstreetmap.org/search?${q}`, {
       headers: { "User-Agent": "IMAP-Crash-Tracker/1.0 (https://bradgamingyo.github.io/imap-crash-tracker/)", "Accept-Language": "en" } })).json();
     const pts = [];

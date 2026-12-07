@@ -322,24 +322,48 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Phones only allow speech after a tap; a silent word on the first tap unlocks the voice for later.
     if (!voiceReady) try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); voiceReady = true; } catch {}
   }
-  // Loud two-tone warning siren (like an emergency vehicle "hi-lo"), played until acknowledged.
+  // ---------- Alert sounds: the more severe the alert, the louder and harsher the sound ----------
+  // Level (quietest → loudest): debris, disabled, maybe, crash, closure, entrap, fatal.
+  const SOUNDS = {
+    debris:   { gain: 0.22, waves: ["sine"],                    notes: [660, 880],        step: 0.35, gap: 1.2,  ms: 6000 },   // soft chime
+    disabled: { gain: 0.32, waves: ["triangle"],                notes: [740, 980],        step: 0.3,  gap: 0.8,  ms: 8000 },   // chime
+    maybe:    { gain: 0.45, waves: ["triangle", "sine"],        notes: [880, 880, 1100],  step: 0.18, gap: 0.7,  ms: 15000 },  // beeps
+    crash:    { gain: 0.7,  waves: ["sawtooth"],                notes: [1050, 760],       step: 0.45, gap: 0,    ms: 60000 },  // hi-lo siren
+    closure:  { gain: 0.85, waves: ["sawtooth", "square"],      notes: [1150, 720],       step: 0.3,  gap: 0,    ms: 60000 },  // faster, harsher hi-lo
+    entrap:   { gain: 0.95, waves: ["sawtooth", "square"],      sweep: [650, 1500],       step: 0.9,  gap: 0,    ms: 30000 },  // wail
+    fatal:    { gain: 1,    waves: ["sawtooth", "square", "square"], sweep: [700, 1700], step: 0.22, gap: 0,    ms: 60000 },  // rapid yelp, max volume
+  };
   let sirenTimer = null, sirenStop = null;
-  function siren(ms) {
+  function siren(ms, level = "crash") {
     if (!audio) return;
     stopTone();
+    const S = SOUNDS[level] || SOUNDS.crash;
     const out = audio.createDynamicsCompressor();          // keeps it as loud as possible without distorting
     out.threshold.value = -6; out.ratio.value = 12;
-    const master = audio.createGain(); master.gain.value = 1;
+    const master = audio.createGain(); master.gain.value = 0;
     master.connect(out).connect(audio.destination);
-    const oscs = [];
-    const mk = (type, detune) => { const o = audio.createOscillator(); o.type = type; o.detune.value = detune; o.connect(master); oscs.push(o); return o; };
-    const a = mk("sawtooth", 0), b2 = mk("square", 7);    // two harsh layers for a piercing tone
+    const oscs = S.waves.map((type, n) => { const o = audio.createOscillator(); o.type = type; o.detune.value = n * 7; o.connect(master); return o; });
     const t0 = audio.currentTime, end = t0 + ms / 1000;
-    for (let t = t0, hi = true; t < end; t += 0.45, hi = !hi) {
-      const f = hi ? 1050 : 760;                           // hi-lo warning tones
-      a.frequency.setValueAtTime(f, t); b2.frequency.setValueAtTime(f, t);
+    if (S.sweep) {
+      // Wail / yelp: the pitch sweeps up and back down.
+      for (let t = t0; t < end; t += S.step) {
+        oscs.forEach(o => { o.frequency.setValueAtTime(S.sweep[0], t); o.frequency.linearRampToValueAtTime(S.sweep[1], t + S.step * 0.6); o.frequency.linearRampToValueAtTime(S.sweep[0], t + S.step); });
+      }
+      master.gain.setValueAtTime(S.gain, t0);
+    } else {
+      // Note patterns: siren tones back to back, or chimes/beeps with a pause between rounds.
+      for (let t = t0; t < end;) {
+        for (const f of S.notes) {
+          if (t >= end) break;
+          oscs.forEach(o => o.frequency.setValueAtTime(f, t));
+          master.gain.setValueAtTime(S.gain, t);
+          if (S.gap) master.gain.setTargetAtTime(0, t + S.step * 0.55, 0.05);   // chime decay
+          t += S.step;
+        }
+        if (S.gap) { master.gain.setValueAtTime(0, t); t += S.gap; }
+      }
     }
-    master.gain.setValueAtTime(1, end - 0.05); master.gain.linearRampToValueAtTime(0, end);
+    master.gain.setValueAtTime(master.gain.value, end - 0.05); master.gain.linearRampToValueAtTime(0, end);
     oscs.forEach(o => { o.start(t0); o.stop(end); });
     sirenStop = () => { oscs.forEach(o => { try { o.stop(); } catch {} }); try { master.disconnect(); } catch {} };
   }
@@ -373,7 +397,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const until = Date.now() + L.total;
     const cycle = async () => {
       if (!fatalOn || Date.now() > until) return stopSiren();
-      siren(L.burst);
+      siren(L.burst, level);
       fatalTimer = setTimeout(async () => {
         if (!fatalOn) return;
         await say(L.words);
@@ -386,9 +410,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function alarm(c, sure, level) {   // level: "fatal", "entrap" or nothing
     const fatal = level === "fatal";
     unlockAudio();
+    const snd = level || (c.closed ? "closure" : !sure ? "maybe" : ["disabled", "debris"].includes(c.kind) ? c.kind : "crash");
     if (level) fatalAlarm(level);
-    else { siren(60000); sirenTimer = setTimeout(stopSiren, 60000); }   // up to a minute, or until "Got it" is tapped
-    try { navigator.vibrate?.(Array(level === "entrap" ? 15 : 30).fill(fatal ? [1000, 200] : [700, 300]).flat()); } catch {}
+    else {
+      const ms = SOUNDS[snd].ms;
+      siren(ms, snd); sirenTimer = setTimeout(stopSiren, ms);   // plays until "Got it" is tapped, or times out
+    }
+    // Vibration gets stronger with severity too.
+    const VIB = { debris: [3, 200, 800], disabled: [4, 300, 600], maybe: [8, 400, 400], crash: [30, 700, 300], closure: [30, 900, 200], entrap: [15, 700, 250], fatal: [30, 1000, 200] }[snd];
+    try { navigator.vibrate?.(Array(VIB[0]).fill([VIB[1], VIB[2]]).flat()); } catch {}
     showAlarm(c, sure, level);
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {

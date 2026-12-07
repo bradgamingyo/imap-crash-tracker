@@ -244,6 +244,7 @@ export function matchEvent(ev, loc) {
     dir: ev.DirectionOfTravel || "",
     mp,
     desc: ev.Description || "",
+    summary: ev.summary || undefined,
     county: ev.County || "",
     lat, lon,
     lanes: ev.LanesAffected || "",

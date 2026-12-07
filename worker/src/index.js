@@ -277,6 +277,7 @@ async function poll(env) {
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
   const scannerStatus = await bcfyPoll(env).catch(e => `error ${e.message}`);
+  if (env.GROQ_KEY) await summarizeScanner(env).catch(() => {});
   const scanner = await scannerEvents(env);
   const patrol = await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
   // Reports a driver cleared ("No incident found") stay off the board.
@@ -470,7 +471,7 @@ async function camPatrol(env, known, forceSlot = null) {
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).
 function pushCrash(c) {
   if (!c || String(c.id || "").startsWith("test-")) return undefined;
-  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), county: c.county, lat: c.lat, lon: c.lon,
+  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, county: c.county, lat: c.lat, lon: c.lon,
     lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap,
     nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
@@ -662,6 +663,42 @@ const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
+
+// ---------- One-line incident summaries (Groq text model, free tier) ----------
+// For scanner incidents: every time a new radio call is attached, the calls so far are summed up
+// in one line ("2 vehicles, right lane blocked, EMS on scene, wrecker requested").
+const SUMMARY_MODELS = ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b"];
+async function summarizeScanner(env) {
+  const list = (await env.KV.get("scanner", "json")) || [];
+  const fresh = e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000;
+  const todo = list.filter(e => fresh(e) && !e.offRoute && e.RoadwayName && e.mp != null && (e.audio || []).some(a => a.text) && e.sumN !== (e.audio || []).length).slice(0, 4);
+  if (!todo.length) return;
+  const items = todo.map(e => ({ id: e.ID, calls: (e.audio || []).map(a => `[${a.ch || "radio"}] ${a.text || ""}`).join("\n") }));
+  const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
+    "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
+    "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
+    "10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
+  const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
+    ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
+    messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });
+  let out = null;
+  for (const m of SUMMARY_MODELS) {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: body(m) });
+    if (!r.ok) continue;
+    try { out = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}"); break; } catch {}
+  }
+  if (!out) return;
+  // Re-read before saving, in case the scanner added calls meanwhile.
+  const now = (await env.KV.get("scanner", "json")) || [];
+  let changed = false;
+  for (const e of now) {
+    const t = todo.find(x => x.ID === e.ID);
+    const sum = t && typeof out[e.ID] === "string" ? out[e.ID].replace(/\s+/g, " ").trim().slice(0, 120) : "";
+    if (t && sum) { e.summary = sum; e.sumN = (t.audio || []).length; changed = true; }
+  }
+  if (changed) await env.KV.put("scanner", JSON.stringify(now));
+}
 
 // Groq Whisper (OpenAI-style API, free plan: 20 a minute, 2,000 a day).
 async function groqTranscribe(env, bytes, name) {

@@ -291,6 +291,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     return `<article class="card ${kind} k-${k}">
       <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
+      ${c.summary ? `<div class="sum">📝 ${esc(c.summary)}</div>` : ""}
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
       ${camsHtml(c)}
@@ -729,7 +730,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("alarmTitle").textContent = fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
     $("alarmNav").innerHTML = audioHtml(c) + navLinks(c) + clearHtml(c);
     $("alarmWhere").textContent = where;
-    $("alarmDesc").textContent = c.desc || "";
+    $("alarmDesc").textContent = c.summary ? `📝 ${c.summary}\n\n${c.desc || ""}` : (c.desc || "");
     const cam = (c.cams || []).find(k => safeUrl(k.img));
     $("alarmCam").hidden = !cam;
     if (cam) { $("alarmCam").src = bust(cam.img); $("alarmCam").alt = `NCDOT camera ${cam.name}`; }

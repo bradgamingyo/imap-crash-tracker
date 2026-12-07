@@ -368,8 +368,23 @@ export default {
       if (!env.VAPID_PRIVATE_JWK) return new Response(JSON.stringify({ error: "Push key isn't set up on the server." }), { status: 500, headers: cors });
       const route = ALL_ROUTES.find(r => r.id === ph.r);
       const label = route ? `${zoneName(route)} · ${route.label}` : "your area (supervisor)";
-      const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a },
-        { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() }).catch(() => 0);
+      // Optional: preview a specific alert type exactly as drivers would get it (marked TEST).
+      const T = { crash: 1, maybe: 1, closure: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1 };
+      let msg = { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() };
+      if (T[b.type]) {
+        const seg = route?.seg[0] || ["I-40", 190, 200];
+        const c = {
+          id: "test-" + Date.now(), road: seg[0], dir: "Westbound", mp: b.type === "maybe" ? null : Math.round((seg[1] + Math.min(seg[2], seg[1] + 30)) / 2),
+          kind: ["disabled", "debris"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
+          lanes: b.type === "closure" ? "All lanes closed" : "Right lane closed",
+          source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : "DriveNC",
+          desc: "TEST – this is not a real incident.",
+        };
+        const rid = route ? route.id : ph.r;
+        msg = ["entrap", "fatal"].includes(b.type) ? urgentMessage(rid, c, b.type) : message(rid, c, b.type === "maybe", b.type === "closure");
+        msg = { ...msg, title: "🧪 TEST · " + msg.title, tag: "test-" + Date.now() };
+      }
+      const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a }, msg).catch(() => 0);
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }

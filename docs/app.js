@@ -180,7 +180,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Only send drivers somewhere when the location is confirmed by a mile marker.
     if (c.mp == null || !Number.isFinite(c.lat) || !Number.isFinite(c.lon) || !c.lat || !c.lon) {
       return `<div class="nav"><button class="navbtn" type="button" disabled aria-disabled="true">➤ Navigate</button>
-        <span class="navoff">No mile marker yet – location not confirmed</span></div>`;
+        <span class="navoff">${c.mp == null ? "No mile marker yet – location not confirmed" : "No map point yet – location not confirmed"}</span></div>`;
     }
     const ll = `${c.lat},${c.lon}`;
     const google = `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
@@ -391,7 +391,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try { navigator.vibrate?.(Array(level === "entrap" ? 15 : 30).fill(fatal ? [1000, 200] : [700, 300]).flat()); } catch {}
     showAlarm(c, sure, level);
     try {
-      if ("Notification" in window && Notification.permission === "granted") {
+      if (!c.test && "Notification" in window && Notification.permission === "granted") {
         new Notification(fatal ? "☠️ FATALITY DETECTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? "Crash on your route" : "Possible crash on your road",
           { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: true });
       }
@@ -401,6 +401,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const fatal = level === "fatal";
     const where = [c.road !== "Unknown road" ? c.road : null, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ") || "Location not heard yet";
     const what = (KINDS[c.kind || "crash"] || "Crash").toUpperCase();
+    $("alarmTest").hidden = !c.test;
     $("alarm").classList.toggle("fatal", fatal);
     $("alarm").classList.toggle("entrap", level === "entrap");
     $("alarmTitle").textContent = fatal ? "☠️ FATALITY DETECTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
@@ -506,6 +507,60 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     }
     b.disabled = false;
   });
+  // ---------- Test panel: preview every alert type ----------
+  const TESTS = [
+    ["crash", "Crash on your route"],
+    ["closure", "All lanes closed"],
+    ["maybe", "Possible crash (no mile marker)"],
+    ["disabled", "Disabled vehicle"],
+    ["debris", "Debris in the road"],
+    ["scanner", "📻 Scanner crash (unconfirmed)"],
+    ["entrap", "🚑 Entrapment nearby"],
+    ["fatal", "☠️ Fatality nearby"],
+  ];
+  $("tgrid").innerHTML = TESTS.map(([t, name]) =>
+    `<div class="trow"><span>${name}</span><button type="button" data-ts="${t}">Screen</button><button type="button" data-tp="${t}">Phone</button></div>`).join("");
+  function testIncident(t) {
+    const route = ALL_ROUTES.find(r => r.id === me.route) || GROUPS.find(g => g.id === me.group).routes[0];
+    const [road, a, b] = route.seg[0];
+    const mp = t === "maybe" ? null : Math.round((a + Math.min(b, a + 30)) / 2);
+    return {
+      id: "test-" + t, test: true, road, dir: "Westbound", mp, county: "",
+      kind: ["disabled", "debris"].includes(t) ? t : "crash",
+      closed: t === "closure", lanes: t === "closure" ? "All lanes closed" : "Right lane closed",
+      source: ["scanner", "entrap", "fatal"].includes(t) ? "Scanner – unconfirmed" : "DriveNC",
+      desc: ["scanner", "entrap", "fatal"].includes(t)
+        ? `TEST – Radio dispatch (Forsyth FD Alarm): "Engine 7, ${t === "fatal" ? "10-50 F" : t === "entrap" ? "MVA with entrapment" : "MVA with injuries"}, ${road} westbound mile marker ${mp}."`
+        : "TEST – this is not a real incident.",
+      fatal: t === "fatal", entrap: t === "entrap", reported: Date.now(),
+      routes: t === "maybe" ? [] : [me.route], possible: t === "maybe" ? [me.route] : [], cams: [],
+    };
+  }
+  $("tgrid").addEventListener("click", async e => {
+    const s = e.target.closest("[data-ts]"), p = e.target.closest("[data-tp]");
+    if (s) {
+      const t = s.dataset.ts, c = testIncident(t);
+      $("testPreview").innerHTML = `<p class="small" style="margin:8px 2px 0">How it shows in your list:</p>` + card(c, t === "maybe" ? "maybe" : "");
+      alarm(c, t !== "maybe", ["fatal", "entrap"].includes(t) ? t : undefined);
+    }
+    if (p) {
+      const t = p.dataset.tp;
+      p.disabled = true;
+      try {
+        if (pushState !== "on") throw new Error("turn on phone alerts first (above)");
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (!sub) throw new Error("turn on phone alerts first (above)");
+        await savePush();
+        const r = await fetch(`${API_BASE}/api/test-me`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint, type: t }) });
+        const j = await r.json().catch(() => ({}));
+        $("pushNote").textContent = j.ok ? "Test phone alert sent – lock your phone to see it." : "Test didn't go through: " + (j.error || "status " + (j.status || r.status));
+      } catch (err) { $("pushNote").textContent = "Test didn't go through: " + (err?.message || "try again"); }
+      p.disabled = false;
+      $("pushNote").scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  });
+
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
   else refreshPush();
 

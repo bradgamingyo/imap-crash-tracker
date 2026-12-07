@@ -62,12 +62,6 @@ export default {
 
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname === "/api/store-test") {
-      const out = {};
-      try { const stub = env.STORE.get(env.STORE.idFromName("main")); await stub.put("ping", String(Date.now())); out.small = await stub.get("ping"); } catch (e) { out.smallErr = String(e?.stack || e).slice(0, 300); }
-      try { const st = await env.KV.get("state"); out.stateLen = st?.length || 0; const stub = env.STORE.get(env.STORE.idFromName("main")); await stub.put("state", st || "{}"); out.stateOk = true; } catch (e) { out.stateErr = String(e?.stack || e).slice(0, 300); }
-      return new Response(JSON.stringify(out, null, 1), { headers: { "Content-Type": "application/json" } });
-    }
     env = withStore(env);
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOW_ORIGIN || "*",

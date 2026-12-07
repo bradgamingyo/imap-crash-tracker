@@ -607,8 +607,8 @@ export default {
   },
 
   async fetch(req, env) {
-    env = withStore(env);
     const url = new URL(req.url);
+    env = withStore(env);
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOW_ORIGIN || "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",

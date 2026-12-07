@@ -356,14 +356,14 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       audio.resume().catch(() => {});
     } catch {}
     // Phones only allow speech after a tap; a silent word on the first tap unlocks the voice for later.
-    if (!voiceReady) try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); voiceReady = true; } catch {}
+    if (!voiceReady && !fatalOn) primeVoice();
   }
   // Coming back to the app: wake the sound back up (phones pause it in the background),
   // and clear stuck speech (iPhones sometimes stop speaking after the app was in the background).
   function wakeAudio() {
     if (document.hidden) return;
     unlockAudio();
-    try { if (!fatalOn) speechSynthesis.cancel(); } catch {}
+    try { if (!fatalOn && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel(); } catch {}
     voiceReady = false;   // re-prime the voice on the next tap
   }
   document.addEventListener("visibilitychange", wakeAudio);
@@ -379,6 +379,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // Any tap anywhere also counts as permission to play sound again.
   for (const ev of ["pointerdown", "touchend", "keydown"]) document.addEventListener(ev, () => {
     if (!audio || audio.state !== "running" || !voiceReady) unlockAudio();
+    if (voiceBlocked && fatalOn) { primeVoice(); voiceBlocked = false; }   // voice resumes on the next announcement
   }, { capture: true, passive: true });
 
   // ---------- Alert sounds: the more severe the alert, the louder and harsher the sound ----------
@@ -436,16 +437,29 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
   // Every alarm: sound burst, then a voice saying what it is and where, repeated until "Got it".
   let fatalOn = false, fatalTimer = null, clipStop = null;
+  // Phones block speech until the screen has been tapped. If the voice doesn't start,
+  // show the "Tap for sound" button; one tap unlocks it for the rest of the alarm.
+  let voiceBlocked = false;
   function say(text) {
     return new Promise(res => {
       try {
         const u = new SpeechSynthesisUtterance(text);
         u.rate = 0.92; u.pitch = 0.85; u.volume = 1; u.lang = "en-US";
+        let started = false;
+        u.onstart = () => { started = true; voiceBlocked = false; };
         u.onend = u.onerror = res;
-        speechSynthesis.cancel(); speechSynthesis.speak(u);
+        if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+        speechSynthesis.speak(u);
+        setTimeout(() => {
+          if (!started && !$("alarm").hidden) { voiceBlocked = true; $("alarmSound").hidden = false; res(); }
+        }, 1500);
         setTimeout(res, 9000);           // don't hang if the phone has no voice
       } catch { res(); }
     });
+  }
+  // Speak something inside a tap so the phone allows speech afterwards.
+  function primeVoice() {
+    try { const u = new SpeechSynthesisUtterance("."); u.volume = 0.01; speechSynthesis.speak(u); voiceReady = true; } catch {}
   }
   // How long each sound burst is, how long the whole alarm lasts, and the pause after each announcement.
   const LEVELS = {
@@ -529,7 +543,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     showAlarm(c, sure, level);
     // If the phone wouldn't let the sound start (no tap since coming back), offer one big button.
     lastAlarm = { c, sure, level };
-    setTimeout(() => { $("alarmSound").hidden = !!(audio && audio.state === "running"); }, 500);
+    setTimeout(() => { $("alarmSound").hidden = !!(audio && audio.state === "running") && !voiceBlocked; }, 500);
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {
         new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? "Crash on your route" : "Possible crash on your road",
@@ -557,8 +571,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   $("alarmAck").addEventListener("click", () => { stopSiren(); $("alarm").hidden = true; });
   let lastAlarm = null;
   $("alarmSound").addEventListener("click", () => {
-    unlockAudio(); $("alarmSound").hidden = true;
-    if (lastAlarm) { const { c, sure, level } = lastAlarm; setTimeout(() => alarm(c, sure, level), 150); }   // restart with sound
+    unlockAudio(); $("alarmSound").hidden = true; voiceBlocked = false;
+    if (lastAlarm) { const { c, sure, level } = lastAlarm; alarm(c, sure, level); }   // restart with sound, inside the tap
+    primeVoice();   // must happen during the tap for iPhones to allow the voice
   });
   $("test").addEventListener("click", () => {
     unlockAudio(); siren(3000);

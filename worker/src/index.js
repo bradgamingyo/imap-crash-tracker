@@ -162,6 +162,12 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/summary-test") {
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "sumtest")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const out = await groqSummaries(env, [{ id: "t1", calls: "[Trp E Dist 4] 534, 10-50 PI, I-40 westbound at the 180, two vehicles, one in the median, Forsyth EMS en route.\n[Forsyth FD Alarm] Engine 14, MVA with injuries, I-40 westbound mile marker 180, car in the median.\n[Trp E Dist 4] 534 on scene, need a wrecker for the white Honda, right lane blocked." }]).catch(e => ({ error: String(e) }));
+      return new Response(JSON.stringify({ out, err: summaryErr }), { headers: { "Content-Type": "application/json" } });
+    }
     if (url.pathname === "/api/patrol-test") {
       // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
@@ -674,20 +680,7 @@ async function summarizeScanner(env) {
   const todo = list.filter(e => fresh(e) && !e.offRoute && e.RoadwayName && e.mp != null && (e.audio || []).some(a => a.text) && e.sumN !== (e.audio || []).length).slice(0, 4);
   if (!todo.length) return;
   const items = todo.map(e => ({ id: e.ID, calls: (e.audio || []).map(a => `[${a.ch || "radio"}] ${a.text || ""}`).join("\n") }));
-  const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
-    "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
-    "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
-    "10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
-  const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
-    ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
-    messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });
-  let out = null;
-  for (const m of SUMMARY_MODELS) {
-    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: body(m) });
-    if (!r.ok) continue;
-    try { out = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}"); break; } catch {}
-  }
+  const out = await groqSummaries(env, items);
   if (!out) return;
   // Re-read before saving, in case the scanner added calls meanwhile.
   const now = (await env.KV.get("scanner", "json")) || [];
@@ -698,6 +691,23 @@ async function summarizeScanner(env) {
     if (t && sum) { e.summary = sum; e.sumN = (t.audio || []).length; changed = true; }
   }
   if (changed) await env.KV.put("scanner", JSON.stringify(now));
+}
+let summaryErr = "";
+async function groqSummaries(env, items) {
+  const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
+    "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
+    "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
+    "10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
+  const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
+    ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
+    messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });
+  for (const m of SUMMARY_MODELS) {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: body(m) });
+    if (!r.ok) { summaryErr = `${m} ${r.status} ${(await r.text()).slice(0, 120)}`; continue; }
+    try { return JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}"); } catch (e) { summaryErr = `${m} bad JSON`; }
+  }
+  return null;
 }
 
 // Groq Whisper (OpenAI-style API, free plan: 20 a minute, 2,000 a day).

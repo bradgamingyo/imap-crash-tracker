@@ -7,9 +7,9 @@ compatibility_date = "2026-11-01"
 # (DRIVENC_KEY, ADMIN_KEY, NTFY_PREFIX) instead of wiping them on deploy.
 keep_vars = true
 
-# Check DriveNC every minute.
+# Check DriveNC every minute; TomTom traffic speeds every 5 minutes (its own run).
 [triggers]
-crons = ["* * * * *"]
+crons = ["* * * * *", "*/5 * * * *"]
 
 # Storage. No id on purpose: Cloudflare creates it automatically on first deploy.
 [[kv_namespaces]]

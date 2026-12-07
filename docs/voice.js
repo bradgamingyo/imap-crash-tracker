@@ -64,7 +64,7 @@ export function numberKeys(n) {
 export function alertKeys(c, level) {
   const keys = [];
   if (c.test) keys.push("test");
-  keys.push(`what_${level}`);
+  keys.push(`what_${level === "slow" ? "maybe" : level}`);   // slowdown: "Possible crash on your road"
   const road = !c.road || c.road === "Unknown road" ? null : c.road;
   if (!road) keys.push("no_location");
   else {

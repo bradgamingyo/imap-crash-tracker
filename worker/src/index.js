@@ -24,7 +24,8 @@ const APP_URL = "https://bradgamingyo.github.io/imap-crash-tracker/";
 const MILE_MARKERS = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query";
 
 export default {
-  async scheduled(_evt, env, ctx) {
+  async scheduled(evt, env, ctx) {
+    if (evt?.cron === "*/5 * * * *") { ctx.waitUntil(flowRun(env).catch(() => {})); return; }   // TomTom traffic speeds, own run
     ctx.waitUntil(poll(env));
   },
 
@@ -296,7 +297,10 @@ async function poll(env) {
   const patrol = await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
   // Reports a driver cleared ("No incident found") stay off the board.
   const cleared = new Set(((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
-  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events].filter(ev => !cleared.has(String(ev.ID)));
+  const base = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events];
+  const flow = await flowEvents(env, base.map(ev => ({ kind: ev.kind, road: ALIASES[ev.RoadwayName] || ev.RoadwayName, mp: ev.mp ?? locs[String(ev.ID)]?.mp ?? null })))
+    .catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 80)}` }));
+  const raw = [...base, ...flow.events].filter(ev => !cleared.has(String(ev.ID)));
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     // Scanner calls already carry the spoken mile marker, so no lookup is needed.
@@ -370,7 +374,7 @@ async function poll(env) {
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
-    Scanner: scannerStatus, Cameras: patrol.status };
+    Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status };
   const notes = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
   const next = { crashes, alerted, locs, sources, notes, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
@@ -399,7 +403,7 @@ const FLOW_NEAR_M = 90;          // a zone point matches road lines within this 
 // Zone points: quarter-mile spots along every Triad zone road, cached a week.
 async function flowPoints(env) {
   const cached = await env.KV.get("flowpts", "json");
-  if (cached && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
+  if (cached && cached.v === 2 && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
   const zones = GROUPS.find(g => g.id === FLOW_GROUP)?.routes || [];
   const segs = [];
   for (const r of zones) for (const [rd, a, b] of r.seg) segs.push([rd, Math.min(a, b), Math.max(a, b)]);
@@ -410,13 +414,13 @@ async function flowPoints(env) {
       outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json", resultRecordCount: "4000" });
     const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
     for (const { attributes: x } of j.features || []) {
-      const mp = Math.round(x.SignMP * 4) / 4, k = `${rd}|${mp}`;
-      if (Math.abs(x.SignMP - mp) > 0.06 || seen.has(k) || !Number.isFinite(x.Latitude)) continue;
+      const mp = Math.round(x.SignMP * 2.5) / 2.5, k = `${rd}|${mp.toFixed(1)}`;
+      if (Math.abs(x.SignMP - mp) > 0.11 || seen.has(k) || !Number.isFinite(x.Latitude)) continue;
       seen.add(k); pts.push([rd, mp, Math.round(x.Latitude * 1e5) / 1e5, Math.round(x.Longitude * 1e5) / 1e5]);
     }
   }
   pts.sort((p, q) => p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] - q[1]);
-  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ at: Date.now(), pts }));
+  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ v: 2, at: Date.now(), pts }));
   return pts;
 }
 
@@ -527,16 +531,20 @@ async function flowSweep(env, opt = {}) {
           if (!best.has(bk) || d < best.get(bk).d) best.set(bk, { d, level: Number(f.props.traffic_level), hd });
         }
       }
-      for (const b of best.values()) readings.push([q.p[0], q.p[1], Math.round(b.hd), Math.round(b.level * 100) / 100]);
+      // Only lines running along the highway itself (not ramps or cross streets).
+      const along = hd => NS_ROADS.has(q.p[0]) ? Math.min(hd, 360 - hd) < 50 || Math.abs(hd - 180) < 50 : Math.abs(hd - 90) < 50 || Math.abs(hd - 270) < 50;
+      for (const b of best.values()) if (along(b.hd)) readings.push([q.p[0], q.p[1], Math.round(b.hd), Math.round(b.level * 100) / 100, q.p[2], q.p[3]]);
     }
   }
   // Per road + direction of travel: runs of slow points.
   const dirOf = (road, hd) => NS_ROADS.has(road) ? (hd > 90 && hd < 270 ? "Southbound" : "Northbound") : (hd < 180 ? "Eastbound" : "Westbound");
   const by = new Map();
-  for (const [rd, mp, hd, lv] of readings) {
+  const where = new Map();
+  for (const [rd, mp, hd, lv, la, lo] of readings) {
     const k = `${rd}|${dirOf(rd, hd)}`;
     if (!by.has(k)) by.set(k, new Map());
     const m = by.get(k); m.set(mp, Math.min(m.has(mp) ? m.get(mp) : 9, lv));
+    where.set(`${rd}|${mp}`, [la, lo]);
   }
   const runs = [];
   for (const [k, m] of by) {
@@ -544,16 +552,56 @@ async function flowSweep(env, opt = {}) {
     let cur = null;
     for (const mp of mps) {
       const slow = m.get(mp) <= FLOW_SLOW;
-      if (slow && cur && mp - cur.to <= 0.5) { cur.to = mp; cur.min = Math.min(cur.min, m.get(mp)); cur.sum += m.get(mp); cur.n++; continue; }
+      if (slow && cur && mp - cur.to <= 1.1) { cur.to = mp; cur.min = Math.min(cur.min, m.get(mp)); cur.sum += m.get(mp); cur.n++; continue; }
       if (cur && cur.to - cur.from >= FLOW_MIN_MI - 0.01) runs.push(cur);
       cur = slow ? { road, dir, from: mp, to: mp, min: m.get(mp), sum: m.get(mp), n: 1 } : null;
     }
     if (cur && cur.to - cur.from >= FLOW_MIN_MI - 0.01) runs.push(cur);
   }
-  for (const r of runs) { r.avg = Math.round(r.sum / r.n * 100) / 100; delete r.sum; }
+  for (const r of runs) {
+    r.avg = Math.round(r.sum / r.n * 100) / 100; delete r.sum;
+    // Head of the queue (where the trouble likely is): the far end in the direction of travel.
+    r.head = r.dir === "Northbound" || r.dir === "Eastbound" ? r.to : r.from;
+    [r.lat, r.lon] = where.get(`${r.road}|${r.head}`) || [null, null];
+  }
   return { tiles: tiles.size, read: nTiles, lines: nLines, points: pts.length, readings: readings.length,
     directions: [...by.keys()].length, runs, sampleProps, errs: errs.slice(0, 3),
     ...(opt.dry ? { sample: readings.slice(0, 12) } : {}) };
+}
+
+// Every 5 minutes (its own cron run): sweep, and remember slowdowns. A slowdown alerts once it's
+// been seen on two sweeps in a row. KV is only written when the list of slowdowns changes.
+async function flowRun(env) {
+  if (!env.TOMTOM_KEY || !bcfyOnShift()) return;
+  const r = await flowSweep(env);
+  if (!r.runs) return;
+  const prev = (await env.KV.get("flowstate", "json")) || { runs: [] };
+  const now = Date.now();
+  const runs = r.runs.map(x => {
+    const p = (prev.runs || []).find(y => y.road === x.road && y.dir === x.dir && x.from <= y.to + 0.5 && x.to >= y.from - 0.5);
+    return { ...x, first: p ? p.first : now, n: Math.min(2, (p ? p.n : 0) + 1) };
+  });
+  const sig = a => JSON.stringify(a.map(x => [x.road, x.dir, x.n, Math.round(x.from), Math.round(x.to), Math.round(x.avg * 10)]));
+  if (sig(runs) !== sig(prev.runs || []) || now - (prev.at || 0) > 15 * 60000) await env.KV.put("flowstate", JSON.stringify({ at: now, runs, read: r.read, tiles: r.tiles }));
+}
+async function flowEvents(env, known) {
+  const st = await env.KV.get("flowstate", "json");
+  if (!st || Date.now() - st.at > 16 * 60000) return { events: [], status: env.TOMTOM_KEY ? "no recent sweep" : "off (TOMTOM_KEY not set)" };
+  const events = [];
+  for (const x of st.runs || []) {
+    if (x.n < 2) continue;
+    // A slowdown right behind an incident we already have is explained by it: no separate alert.
+    if (known.some(c => c.kind !== "slow" && c.road === x.road && c.mp != null && c.mp >= Math.min(x.from, x.to) - 2.5 && c.mp <= Math.max(x.from, x.to) + 2.5)) continue;
+    const len = Math.round((x.to - x.from) * 10) / 10, pct = Math.round(x.avg * 100), low = Math.round(x.min * 100);
+    events.push({
+      ID: `flow-${x.road}-${x.dir}-${x.first}`, source: "TomTom traffic speeds", kind: "slow", EventType: "congestion", EventSubType: "slow",
+      RoadwayName: x.road, DirectionOfTravel: x.dir, mp: x.head, Latitude: x.lat, Longitude: x.lon, County: "",
+      Reported: Math.floor(x.first / 1000), LastUpdated: Math.floor(st.at / 1000), LanesAffected: "", IsFullClosure: false, area: FLOW_GROUP,
+      Description: `Traffic moving at about ${pct}% of normal speed for ${len} mi (MM ${x.from}–${x.to}), slowest ${low}%. ` +
+        `Backup starts near MM ${x.head} — possible crash, stall or debris there. Check the cameras.`,
+    });
+  }
+  return { events, status: `${(st.runs || []).length} slow stretch(es), ${events.length} alerting · ${st.read}/${st.tiles} tiles` };
 }
 
 // ---------- Camera patrol (Google Gemini, free tier) ----------
@@ -671,6 +719,7 @@ function message(rid, c, maybe, closure) {
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
+    : c.kind === "slow" ? `🐢 Traffic slowdown – ${where}`
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
@@ -706,7 +755,7 @@ async function deliver(env, sends) {
   let sent = 0, removed = 0;
   const done = new Set();   // a phone watching several zones gets each alert once
   for (const { rid, msg } of sends) {
-    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (["crash", "fire", "camera"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
+    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (["crash", "fire", "camera", "slow"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
       const once = `${ph.key}|${msg.tag || msg.title}`;
       if (done.has(once)) continue;
       done.add(once);

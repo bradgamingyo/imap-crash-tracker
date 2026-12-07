@@ -9,6 +9,7 @@
 //   VAPID_PRIVATE_JWK  (Secret)  private push key (matches VAPID_PUBLIC below)
 //   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
+import { CLIPS } from "../../docs/voice.js";
 import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
@@ -36,6 +37,28 @@ export default {
       "Cache-Control": "no-store",
     };
     if (req.method === "OPTIONS") return new Response(null, { headers: cors });
+
+    // ---------- Recorded alarm voice ----------
+    if (url.pathname === "/api/voicepack") {
+      // All recorded clips in one download (phones cache it for an hour).
+      const pack = (await env.KV.get("voicepack")) || "{}";
+      return new Response(pack, { headers: { ...cors, "Cache-Control": "public, max-age=3600" } });
+    }
+    if (url.pathname === "/api/voice" && req.method === "POST") {
+      // Save or delete one clip (recording page; needs the admin password).
+      const b = await req.json().catch(() => ({}));
+      if (!env.ADMIN_KEY) return new Response(JSON.stringify({ error: "Set ADMIN_KEY in Cloudflare first." }), { status: 400, headers: cors });
+      if (b.pass !== env.ADMIN_KEY) return new Response(JSON.stringify({ error: "Wrong password." }), { status: 403, headers: cors });
+      if (b.check) return new Response(JSON.stringify({ ok: true }), { headers: cors });
+      if (!CLIPS.some(([k]) => k === b.key)) return new Response(JSON.stringify({ error: "Unknown clip." }), { status: 400, headers: cors });
+      if (b.audio != null && (typeof b.audio !== "string" || b.audio.length > 400000 || !/^[A-Za-z0-9+/=]+$/.test(b.audio)))
+        return new Response(JSON.stringify({ error: "Clip too long or not audio (keep it under ~5 seconds)." }), { status: 400, headers: cors });
+      const pack = JSON.parse((await env.KV.get("voicepack")) || "{}");
+      if (b.audio) pack[b.key] = b.audio; else delete pack[b.key];
+      pack._v = Date.now();
+      await env.KV.put("voicepack", JSON.stringify(pack));
+      return new Response(JSON.stringify({ ok: true, saved: Object.keys(pack).filter(k => k !== "_v").length, total: CLIPS.length }), { headers: cors });
+    }
 
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };

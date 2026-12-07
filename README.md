@@ -59,3 +59,9 @@ The worker reads fire/EMS dispatch calls from the Broadcastify Calls API (metere
 - Hours: weekdays 5:30 AM–9:30 PM Eastern (`BCFY_HOURS`). Daily hard stop: `BCFY_DAILY_MAX` calls.
 - Secrets: `BCFY_KID`, `BCFY_ISS`, `BCFY_SECRET` (from the bcfy.io developer portal).
 - Reports show as "📻 Scanner – unconfirmed" and drop off after 45 minutes.
+
+## Recorded alarm voice
+
+Alarms announce what happened and where using short clips recorded on `record.html`
+(e.g. https://bradgamingyo.github.io/imap-crash-tracker/record.html). The clip list is in `docs/voice.js`.
+Saving needs the `ADMIN_KEY` secret. Missing clips fall back to the phone's built-in voice.

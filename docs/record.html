@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Record alarm voice – IMAP Crash Tracker</title>
+<style>
+  :root{--navy:#0b2d5b;--blue:#0a5bd3;--ok:#1a8f3c;--bad:#c62828;--ink:#14202e;--mut:#5a6b7d;--line:#dbe3ee}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#f3f6fa}
+  header{background:var(--navy);color:#fff;padding:18px 16px 14px}
+  header h1{margin:0;font-size:22px}
+  header p{margin:6px 0 0;color:#c9d7ea;font-size:14px}
+  main{max-width:640px;margin:0 auto;padding:14px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+  .tips{font-size:14px;color:var(--mut);line-height:1.45}
+  .tips b{color:var(--ink)}
+  input{font-size:16px;padding:10px;border:1px solid var(--line);border-radius:10px;width:100%}
+  button{font-size:15px;font-weight:700;border-radius:10px;border:1px solid var(--line);background:#fff;padding:9px 12px;cursor:pointer}
+  button.primary{background:var(--blue);color:#fff;border-color:var(--blue)}
+  button.rec{background:#fff;color:var(--bad);border-color:#f0c4c4;min-width:92px}
+  button.rec.on{background:var(--bad);color:#fff;animation:pulse 1s infinite}
+  @keyframes pulse{50%{opacity:.6}}
+  button:disabled{opacity:.45}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin:18px 4px 8px}
+  .row{display:flex;align-items:center;gap:8px;padding:10px 4px;border-bottom:1px solid var(--line)}
+  .row:last-child{border-bottom:0}
+  .say{flex:1;font-size:17px;font-weight:600}
+  .st{width:22px;text-align:center;font-size:18px}
+  .bar{height:8px;border-radius:9px;background:#e4ebf4;overflow:hidden;margin-top:8px}
+  .bar i{display:block;height:100%;background:var(--ok);width:0}
+  #msg{font-size:14px;margin-top:8px;min-height:1.2em}
+  .samples{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎙️ Record the alarm voice</h1>
+  <p>Say each phrase once. The app strings them together for every alert.</p>
+</header>
+<main>
+  <div class="card" id="login">
+    <p class="tips">Enter the app's admin password (<b>ADMIN_KEY</b> in Cloudflare) to save recordings.</p>
+    <input id="pass" type="password" autocomplete="current-password" placeholder="Admin password">
+    <div style="margin-top:10px"><button class="primary" id="go">Start</button></div>
+    <div id="lmsg" style="font-size:14px;margin-top:8px;color:var(--bad)"></div>
+  </div>
+
+  <div id="studio" hidden>
+    <div class="card tips">
+      <b>How:</b> tap <b>● Record</b>, say the phrase, tap <b>■ Stop</b>. It saves by itself — tap <b>▶</b> to hear it, or record again to replace it.<br>
+      <b>Tips:</b> quiet room, phone about a foot away, say it the way you'd say it on the radio, same volume every time. Short pauses before and after are trimmed automatically.<br>
+      Numbers are read like a highway sign: “one ninety-two” = <i>one</i> · <i>ninety</i> · <i>two</i>; “one oh five” = <i>one</i> · <i>oh</i> · <i>five</i>.
+      <div class="bar"><i id="prog"></i></div>
+      <div id="msg"></div>
+      <div class="samples">
+        <button data-sample="1">▶ Sample: crash</button>
+        <button data-sample="2">▶ Sample: fatality</button>
+        <button data-sample="3">▶ Sample: US 52</button>
+      </div>
+    </div>
+    <div id="list"></div>
+  </div>
+</main>
+<script type="module">
+import { CLIPS, alertKeys } from "./voice.js";
+const API = "https://imap-crash-tracker1.bradgamingyo.workers.dev";
+const $ = id => document.getElementById(id);
+let pass = localStorage.getItem("imapct.voicepass") || "";
+let pack = {};
+let ctx;
+const actx = () => (ctx = ctx || new (window.AudioContext || window.webkitAudioContext)());
+
+$("pass").value = pass;
+$("go").onclick = async () => {
+  pass = $("pass").value.trim();
+  $("lmsg").textContent = "Checking…";
+  try {
+    const r = await fetch(`${API}/api/voice`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pass, check: true }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || "Wrong password.");
+    localStorage.setItem("imapct.voicepass", pass);
+    $("login").hidden = true; $("studio").hidden = false;
+    actx();
+    await loadPack(); draw();
+  } catch (e) { $("lmsg").textContent = e.message; }
+};
+
+async function loadPack() {
+  try { pack = await (await fetch(`${API}/api/voicepack?t=${Date.now()}`, { cache: "no-store" })).json(); } catch { pack = {}; }
+}
+
+const GROUPS = [["what_", "What happened"], ["road_", "Roads"], ["dir_", "Directions"], ["", "Location words"], ["n", "Numbers"]];
+function groupOf(k) {
+  if (k.startsWith("what_")) return "what_"; if (k.startsWith("road_")) return "road_"; if (k.startsWith("dir_")) return "dir_";
+  if (/^n\d+$/.test(k) || k === "oh" || k === "hundred") return "n"; return "";
+}
+function draw() {
+  $("list").innerHTML = GROUPS.map(([g, title]) => `<h2>${title}</h2><div class="card" style="padding:4px 10px">` +
+    CLIPS.filter(([k]) => groupOf(k) === g).map(([k, say]) => `
+      <div class="row" data-k="${k}">
+        <span class="st">${pack[k] ? "✅" : "⬜"}</span>
+        <span class="say">${say}</span>
+        <button class="rec" data-rec="${k}">● Record</button>
+        <button data-play="${k}" ${pack[k] ? "" : "disabled"}>▶</button>
+      </div>`).join("") + `</div>`).join("");
+  const done = CLIPS.filter(([k]) => pack[k]).length;
+  $("prog").style.width = `${Math.round(done / CLIPS.length * 100)}%`;
+  $("msg").textContent = `${done} of ${CLIPS.length} recorded${done === CLIPS.length ? " — all done! Alarms now use your voice." : "."}`;
+}
+
+// ---------- recording ----------
+let rec = null, chunks = [], recKey = null, stream = null;
+$("list").addEventListener("click", async e => {
+  const r = e.target.closest("[data-rec]"), p = e.target.closest("[data-play]");
+  if (p) return play([p.dataset.play]);
+  if (!r) return;
+  const k = r.dataset.rec;
+  if (rec && recKey === k) { rec.stop(); return; }
+  if (rec) return;
+  try {
+    stream = stream || await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: false } });
+  } catch { $("msg").textContent = "Microphone blocked — allow it for this site in your phone's settings."; return; }
+  chunks = []; recKey = k;
+  rec = new MediaRecorder(stream);
+  rec.ondataavailable = ev => ev.data.size && chunks.push(ev.data);
+  rec.onstop = () => finish(k, new Blob(chunks, { type: rec.mimeType || "audio/mp4" }));
+  rec.start();
+  r.classList.add("on"); r.textContent = "■ Stop";
+  setTimeout(() => { if (rec && recKey === k && rec.state === "recording") rec.stop(); }, 6000);   // 6 s max
+});
+
+async function finish(k, blob) {
+  rec = null; recKey = null;
+  $("msg").textContent = "Saving…";
+  try {
+    const buf = await actx().decodeAudioData(await blob.arrayBuffer());
+    const wav = await toCleanWav(buf);
+    const b64 = btoa(Array.from(new Uint8Array(wav), c => String.fromCharCode(c)).join(""));
+    const r = await fetch(`${API}/api/voice`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pass, key: k, audio: b64 }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || "Save failed.");
+    pack[k] = b64; draw();
+    play([k]);
+    // jump to the next one not recorded yet
+    const next = document.querySelector(`.row[data-k="${CLIPS.find(([x]) => !pack[x])?.[0]}"]`);
+    next?.scrollIntoView({ block: "center", behavior: "smooth" });
+  } catch (e) { $("msg").textContent = "Didn't save: " + e.message; draw(); }
+}
+
+// Mono, 16 kHz, silence trimmed, volume evened out, 16-bit WAV.
+async function toCleanWav(buf) {
+  const RATE = 16000;
+  const off = new OfflineAudioContext(1, Math.ceil(buf.duration * RATE), RATE);
+  const src = off.createBufferSource(); src.buffer = buf; src.connect(off.destination); src.start();
+  const mono = (await off.startRendering()).getChannelData(0);
+  let peak = 0; for (const v of mono) peak = Math.max(peak, Math.abs(v));
+  if (peak < 0.01) throw new Error("couldn't hear anything — try again a little closer");
+  const th = peak * 0.08, pad = Math.round(RATE * 0.06);
+  let a = 0, b = mono.length - 1;
+  while (a < b && Math.abs(mono[a]) < th) a++;
+  while (b > a && Math.abs(mono[b]) < th) b--;
+  a = Math.max(0, a - pad); b = Math.min(mono.length - 1, b + pad);
+  const n = b - a + 1, gain = 0.9 / peak;
+  const out = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (o, s) => [...s].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  w(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, RATE, true); out.setUint32(28, RATE * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+  w(36, "data"); out.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const fade = Math.min(1, i / 80, (n - 1 - i) / 80);   // tiny fade so clips don't click
+    out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, mono[a + i] * gain * fade)) * 0x7fff, true);
+  }
+  return out.buffer;
+}
+
+// ---------- playback ----------
+async function play(keys) {
+  const c = actx(); await c.resume();
+  let t = c.currentTime + 0.05;
+  for (const k of keys) {
+    if (!pack[k]) continue;
+    const bytes = Uint8Array.from(atob(pack[k]), ch => ch.charCodeAt(0));
+    const b = await c.decodeAudioData(bytes.buffer);
+    const s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(t);
+    t += b.duration + 0.06;
+  }
+}
+document.querySelector(".samples").addEventListener("click", e => {
+  const n = e.target.dataset.sample; if (!n) return;
+  const c = n === "1" ? { road: "I-40", dir: "Westbound", mp: 192 } : n === "2" ? { road: "I-85", dir: "Northbound", mp: 105, source: "Scanner – unconfirmed" } : { road: "US-52", dir: "Southbound", mp: 110 };
+  play(alertKeys(c, n === "2" ? "fatal" : "crash"));
+});
+</script>
+</body>
+</html>

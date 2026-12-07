@@ -1,5 +1,6 @@
 // IMAP Crash Tracker — driver app
 import { GROUPS, ALL_ROUTES, zoneName, KINDS, NS_ROADS } from "./routes.js";
+import { alertKeys } from "./voice.js";
 
 // Address of your alert worker, e.g. "https://imap-crash-tracker.yourname.workers.dev".
 // Leave empty to run with sample crashes.
@@ -372,10 +373,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function stopSiren() {
     stopTone(); clearTimeout(sirenTimer); clearTimeout(fatalTimer); fatalOn = false;
     try { speechSynthesis.cancel(); } catch {}
+    try { clipStop?.(); } catch {} clipStop = null;
     try { navigator.vibrate?.(0); } catch {}
   }
   // Every alarm: sound burst, then a voice saying what it is and where, repeated until "Got it".
-  let fatalOn = false, fatalTimer = null;
+  let fatalOn = false, fatalTimer = null, clipStop = null;
   function say(text) {
     return new Promise(res => {
       try {
@@ -413,6 +415,35 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const heard = /^Scanner/.test(c.source || "") ? " Heard on scanner, unconfirmed." : "";
     return `${c.test ? "Test. " : ""}${WHAT[snd]}. ${spokenPlace(c)}${heard}`;
   }
+  // Recorded voice (record.html): download once, play the clips back to back.
+  // Falls back to the phone's own voice if a clip is missing.
+  let voicePack = null;
+  const voiceBufs = new Map();
+  fetch(`${API_BASE}/api/voicepack`).then(r => r.json()).then(p => { voicePack = p; }).catch(() => {});
+  async function playClips(keys) {
+    if (!audio || !voicePack || !keys || !keys.every(k => voicePack[k])) return false;
+    try {
+      await audio.resume();
+      const bufs = [];
+      for (const k of keys) {
+        if (!voiceBufs.has(k)) {
+          const bytes = Uint8Array.from(atob(voicePack[k]), ch => ch.charCodeAt(0));
+          voiceBufs.set(k, await audio.decodeAudioData(bytes.buffer));
+        }
+        bufs.push(voiceBufs.get(k));
+      }
+      const gain = audio.createGain(); gain.gain.value = 1; gain.connect(audio.destination);
+      let t = audio.currentTime + 0.05;
+      const srcs = bufs.map(b => { const s = audio.createBufferSource(); s.buffer = b; s.connect(gain); s.start(t); t += b.duration + 0.07; return s; });
+      clipStop = () => srcs.forEach(s => { try { s.stop(); } catch {} });
+      await new Promise(res => setTimeout(res, (t - audio.currentTime) * 1000));
+      return true;
+    } catch { return false; }
+  }
+  async function speak(c, level, words) {
+    if (await playClips(alertKeys(c, level))) return;
+    await say(words);
+  }
   function fatalAlarm(level, c) {
     const L = LEVELS[level] || LEVELS.crash, words = announcement(c, level);
     stopSiren(); fatalOn = true;
@@ -422,7 +453,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       siren(L.burst, level);
       fatalTimer = setTimeout(async () => {
         if (!fatalOn) return;
-        await say(words);
+        await speak(c, level, words);
         if (fatalOn) fatalTimer = setTimeout(cycle, L.pause);
       }, L.burst + 100);
     };

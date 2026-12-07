@@ -56,6 +56,6 @@ Changing zone later moves that phone's alerts to the new zone automatically.
 The worker reads fire/EMS dispatch calls from the Broadcastify Calls API (metered, prepaid), transcribes them with Cloudflare Workers AI (Whisper) and keeps only crashes / disabled vehicles / debris on our roads. Audio is not stored.
 
 - Channels: `BCFY_GROUPS` in `worker/src/index.js` (Forsyth Fire Alarm only — it pages every Forsyth fire dept, incl. Winston-Salem FD). No police.
-- Hours: weekdays 5:30 AM–1:30 PM Eastern (`BCFY_HOURS`). Daily hard stop: `BCFY_DAILY_MAX` calls.
+- Hours: weekdays 5:30 AM–9:30 PM Eastern (`BCFY_HOURS`). Daily hard stop: `BCFY_DAILY_MAX` calls.
 - Secrets: `BCFY_KID`, `BCFY_ISS`, `BCFY_SECRET` (from the bcfy.io developer portal).
 - Reports show as "📻 Scanner – unconfirmed" and drop off after 45 minutes.

@@ -573,7 +573,7 @@ async function sendPush(env, sub, msg) {
 // ---------- Broadcastify ----------
 const BCFY_API = "https://api.bcfy.io";
 // Scanner calls are only pulled during weekday shift hours (Eastern) to keep the metered cost down.
-const BCFY_HOURS = { start: "05:30", end: "13:30" };
+const BCFY_HOURS = { start: "05:30", end: "21:30" };
 function bcfyOnShift(now = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(now).map(x => [x.type, x.value]));
@@ -623,14 +623,15 @@ const SCAN_PROMPT = "Fire and EMS dispatch, North Carolina. MVA, motor vehicle a
 
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
-  if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–1:30 PM)";
+  if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–9:30 PM)";
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   const st = (await env.KV.get("bcfy", "json")) || {};
-  if (st.day !== day) { st.day = day; st.count = 0; st.pos = {}; st.log = []; }
+  let dirty = false;   // free KV plan allows ~1,000 saves a day, so only save when something changed
+  if (st.day !== day) { st.day = day; st.count = 0; st.pos = {}; st.log = []; dirty = true; }
   if (st.count >= BCFY_DAILY_MAX) return `paused: daily limit ${BCFY_DAILY_MAX} reached`;
   const now = Math.floor(Date.now() / 1000);
   // Ask only for calls newer than the last one seen (never re-read = never re-billed).
-  const posOk = st.pos.t && now - st.pos.t < 600;
+  const posOk = st.pos.last && now - st.pos.last < 7200;
   const path = `/calls/v1/live/?groups=${BCFY_GROUPS.slice(0, 5).join(",")}${posOk ? `&pos=${st.pos.last}` : ""}`;
   let body;
   try {
@@ -640,7 +641,7 @@ async function bcfyPoll(env) {
   } catch (e) { return `error ${e.message}`; }
   const calls = (body.calls || []).filter(c => !st.pos.last || c.ts > st.pos.last);
   st.count += calls.length;
-  if (body.lastPos) st.pos = { last: body.lastPos, t: now };
+  if (body.lastPos && body.lastPos !== st.pos.last) { st.pos = { last: body.lastPos }; dirty = true; }
   const found = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
   for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, BCFY_MAX_PER_RUN)) {
@@ -657,7 +658,7 @@ async function bcfyPoll(env) {
       st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
       const hit = parseScanner(text);
       if (hit) found.push({ c, hit, text });
-    } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); }
+    } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); dirty = true; }
   }
   if (found.length) {
     const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
@@ -680,7 +681,7 @@ async function bcfyPoll(env) {
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
-  await env.KV.put("bcfy", JSON.stringify(st));
+  if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
 }
 

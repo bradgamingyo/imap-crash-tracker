@@ -372,13 +372,22 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   // ---------- alerting ----------
   let voiceReady = false;
-  function unlockAudio() {
+  // iPhones break the sound engine while the app is in the background, and often still report it as
+  // "running" when you come back, so it plays nothing. After any trip to the background, the first
+  // tap throws the old one away and builds a fresh one.
+  let audioStale = false;
+  function unlockAudio(fromTap) {
     try {
-      // Phones can break the sound engine while the app is in the background ("interrupted"/"closed"):
-      // throw the broken one away and start a fresh one.
-      if (audio && (audio.state === "closed" || audio.state === "interrupted")) { try { audio.close(); } catch {} audio = null; }
+      if (audio && (audio.state === "closed" || audio.state === "interrupted" || (audioStale && fromTap))) {
+        try { audio.close(); } catch {}
+        audio = null;
+        try { voiceBufs.clear(); } catch {}
+      }
+      if (fromTap) audioStale = false;
       audio = audio || new (window.AudioContext || window.webkitAudioContext)();
       audio.resume().catch(() => {});
+      // A tiny silent sound inside the tap fully unlocks it on iPhones.
+      if (fromTap) { const b = audio.createBuffer(1, 1, 22050), src = audio.createBufferSource(); src.buffer = b; src.connect(audio.destination); src.start(0); }
     } catch {}
     // Phones only allow speech after a tap; a silent word on the first tap unlocks the voice for later.
     if (!voiceReady && !fatalOn) primeVoice();
@@ -386,7 +395,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // Coming back to the app: wake the sound back up (phones pause it in the background),
   // and clear stuck speech (iPhones sometimes stop speaking after the app was in the background).
   function wakeAudio() {
-    if (document.hidden) return;
+    if (document.hidden) { audioStale = true; return; }
     unlockAudio();
     try { if (!fatalOn && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel(); } catch {}
     voiceReady = false;   // re-prime the voice on the next tap
@@ -407,7 +416,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   window.addEventListener("focus", wakeAudio);
   // Any tap anywhere also counts as permission to play sound again.
   for (const ev of ["pointerdown", "touchend", "keydown"]) document.addEventListener(ev, () => {
-    if (!audio || audio.state !== "running" || !voiceReady) unlockAudio();
+    if (audioStale || !audio || audio.state !== "running" || !voiceReady) unlockAudio(true);
     if (voiceBlocked && fatalOn) { primeVoice(); voiceBlocked = false; }   // voice resumes on the next announcement
   }, { capture: true, passive: true });
 
@@ -607,7 +616,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     showAlarm(c, sure, level);
     // If the phone wouldn't let the sound start (no tap since coming back), offer one big button.
     lastAlarm = { c, sure, level };
-    setTimeout(() => { $("alarmSound").hidden = !!(audio && audio.state === "running") && !voiceBlocked; }, 500);
+    setTimeout(() => { $("alarmSound").hidden = !!(audio && audio.state === "running") && !voiceBlocked && !audioStale; }, 500);
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {
         new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? "Crash on your route" : "Possible crash on your road",
@@ -635,12 +644,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   $("alarmAck").addEventListener("click", () => { stopSiren(); $("alarm").hidden = true; });
   let lastAlarm = null;
   $("alarmSound").addEventListener("click", () => {
-    unlockAudio(); $("alarmSound").hidden = true; voiceBlocked = false;
+    unlockAudio(true); $("alarmSound").hidden = true; voiceBlocked = false;
     if (lastAlarm) { const { c, sure, level } = lastAlarm; alarm(c, sure, level); }   // restart with sound, inside the tap
     primeVoice();   // must happen during the tap for iPhones to allow the voice
   });
   $("test").addEventListener("click", () => {
-    unlockAudio(); siren(3000);
+    unlockAudio(true); siren(3000);
     try { navigator.vibrate?.([700, 300, 700, 300, 700]); } catch {}
   });
   // ---------- phone alerts (web push, same as the IMAP Recognition Board) ----------
@@ -757,22 +766,37 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
     const h = Math.sin(x / 2) ** 2 + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
   function locShow(on) { $("locBtn").hidden = on; $("locOut").hidden = !on; }
-  function locStart() {
+  let lastFixAt = 0, locDog = null;
+  function locErr(err) {
+    if (lastFix && err.code !== 1) return;   // keep showing the last reading; the watchdog retries
+    $("locRoad").textContent = err.code === 1 ? "Location is blocked" : "Can't get location";
+    $("locSub").textContent = err.code === 1 ? "Allow location for this app in your phone's settings." : "Try again outside or with a better signal.";
+  }
+  function locStart(resume) {
     if (!("geolocation" in navigator)) { $("locBtn").textContent = "📍 Location not available on this phone"; return; }
     store.set(LOC_KEY, "on"); locShow(true);
-    $("locRoad").textContent = "Finding you…"; $("locMM").textContent = ""; $("locSub").textContent = "";
-    locWatch = navigator.geolocation.watchPosition(onFix, err => {
-      $("locRoad").textContent = err.code === 1 ? "Location is blocked" : "Can't get location";
-      $("locSub").textContent = err.code === 1 ? "Allow location for this app in your phone's settings." : "Try again outside or with a better signal.";
-    }, { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 });
+    if (locWatch != null) navigator.geolocation.clearWatch(locWatch);
+    lastQuery.t = 0;   // show the very next reading right away
+    if (resume !== true || !lastFix) { $("locRoad").textContent = "Finding you…"; $("locMM").textContent = ""; $("locSub").textContent = ""; }
+    const opts = { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 };
+    locWatch = navigator.geolocation.watchPosition(onFix, locErr, opts);
+    navigator.geolocation.getCurrentPosition(onFix, () => {}, opts);   // a quick kick: phones can be slow to restart a watch
+    // Watchdog: if no reading for 30 seconds while the app is open, start the watch over.
+    clearInterval(locDog);
+    locDog = setInterval(() => {
+      if (document.hidden || store.get(LOC_KEY) !== "on") return;
+      if (Date.now() - lastFixAt > 30000) { lastFixAt = Date.now(); locStart(true); }
+    }, 10000);
+    lastFixAt = Date.now();
   }
   function locStop() {
+    clearInterval(locDog);
     if (locWatch != null) navigator.geolocation.clearWatch(locWatch);
     locWatch = null; store.set(LOC_KEY, "off"); locShow(false); mmHistory = [];
   }
   async function onFix(pos) {
     const { latitude: lat, longitude: lon, accuracy } = pos.coords;
-    lastFix = { lat, lon, accuracy };
+    lastFix = { lat, lon, accuracy }; lastFixAt = Date.now();
     // Ask NCDOT again only after moving ~150 m or every 20 s.
     if (Date.now() - lastQuery.t < 20000 && kmBetween(lat, lon, lastQuery.lat, lastQuery.lon) < 0.15) return;
     lastQuery = { t: Date.now(), lat, lon };
@@ -805,14 +829,17 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("locSub").textContent = [dir, zone ? zoneName(zone) : "outside our zones", s.d > 0.3 ? `${(s.d / 1.609).toFixed(1)} mi from the road` : ""].filter(Boolean).join(" · ");
     } catch { $("locSub").textContent = "Couldn't reach NCDOT — will retry."; lastQuery.t = 0; }
   }
-  $("locBtn").addEventListener("click", locStart);
+  $("locBtn").addEventListener("click", () => locStart());
   $("locOff").addEventListener("click", locStop);
   // Keep it on if it was on last time; pause while the app is in the background.
-  document.addEventListener("visibilitychange", () => {
+  // Coming back, always restart it fresh: a watch left over from before often never fires again.
+  const locWake = () => {
     if (store.get(LOC_KEY) !== "on" || !me) return;
-    if (document.hidden) { if (locWatch != null) navigator.geolocation.clearWatch(locWatch); locWatch = null; }
-    else if (locWatch == null) locStart();
-  });
+    if (document.hidden) { if (locWatch != null) navigator.geolocation.clearWatch(locWatch); locWatch = null; clearInterval(locDog); return; }
+    locStart(true);
+  };
+  document.addEventListener("visibilitychange", locWake);
+  window.addEventListener("pageshow", e => { if (e.persisted) locWake(); });
 
   // ---------- Test panel: preview every alert type ----------
   const TESTS = [

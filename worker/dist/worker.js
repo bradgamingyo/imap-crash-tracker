@@ -1340,7 +1340,8 @@ async function camConfirm(env, cam, c) {
   }
   throw new Error(err || "no Gemini model");
 }
-const camLine = c => c.cam?.seen === "yes" ? "\n📷 Incident verified with cameras"
+const camLane = w => (String(w || "").match(/\b(?:right|left|middle|center)\s+(?:shoulder|lane)s?|\bmedian\b|\b(?:two or more|multiple|all)\s+lanes\b|\b(?:on-|off-)?ramp\b|\bgore(?: area)?\b/i) || [""])[0];
+const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with cameras${camLane(c.cam.where) ? ` – ${camLane(c.cam.where)}` : ""}`
   : c.cam?.seen === "no" ? (c.kind === "slow" ? "\n📷 Traffic looks normal on the nearest camera" : "\n📷 Not visible on the nearest camera") : "";
 
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).

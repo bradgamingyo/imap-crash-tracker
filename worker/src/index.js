@@ -170,6 +170,12 @@ export default {
       // ?g=0..7 does one group of 8 phrases (one Gemini request each; free tier allows ~10 a day).
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "voicegen")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
       if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      if (url.searchParams.get("reset") === "1") {
+        // Throw away every Gemini-made clip and saved recording (your own recordings need ADMIN_KEY, which isn't set).
+        for (let g = 0; g < Math.ceil(CLIPS.length / VOICE_GROUP); g++) { await env.KV.delete(`voicegrp:${g}`); await env.KV.delete(`voiceraw:${g}`); }
+        if (!env.ADMIN_KEY) await env.KV.delete("voicepack");
+        return new Response(JSON.stringify({ ok: true, reset: true }), { headers: { "Content-Type": "application/json" } });
+      }
       const out = await voiceGen(env, Number(url.searchParams.get("g") || 0), url.searchParams.get("force") === "1").catch(e => ({ error: String(e?.message || e) }));
       return new Response(JSON.stringify(out, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
@@ -517,9 +523,8 @@ async function voiceGen(env, g, force) {
   const done = (await env.KV.get(`voicegrp:${g}`, "json")) || {};
   if (!force && group.every(([k]) => done[k])) return { ok: true, note: `group ${g} already done`, groups };
   const lines = group.map(([, say]) => spokenClip(say));
-  const prompt = `Read the following ${lines.length} lines aloud, one at a time, exactly as written. ` +
-    `Voice: a calm, clear, confident highway dispatcher with a slight Southern accent, steady pace. ` +
-    `Leave a long pause of about two full seconds after every line. Do not add any other words.\n\n` + lines.join("\n");
+  // Only the phrases themselves: any instructions in the text get read out loud by the speech model.
+  const prompt = lines.map(l => `${l.charAt(0).toUpperCase()}${l.slice(1)}.`).join("\n\n");
   let rec = await env.KV.get(`voiceraw:${g}`, "json");
   if (!rec || force || rec.lines?.join("|") !== lines.join("|")) {
     const r = await geminiSpeak(env, prompt);
@@ -530,7 +535,12 @@ async function voiceGen(env, g, force) {
   for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
   const { model, rate } = rec, pcm = new Int16Array(raw.buffer, 0, raw.length >> 1);
   const parts = splitPhrases(pcm, rate, lines.length);
-  if (!parts) return { error: `Couldn't split the recording into ${lines.length} phrases.`, model, seconds: Math.round(pcm.length / rate) };
+  const secs = parts ? parts.map(p => Math.round(p.length / rate * 10) / 10) : [];
+  // Each phrase is a few words: anything over 4 seconds means the split went wrong (or extra words were read).
+  if (!parts || secs.some(x => x > 4 || x < 0.25)) {
+    await env.KV.delete(`voiceraw:${g}`);   // make a fresh recording next time
+    return { error: `Recording didn't split cleanly into ${lines.length} phrases.`, model, seconds: secs, total: Math.round(pcm.length / rate) };
+  }
   const out = {};
   group.forEach(([k], i) => { out[k] = clipWav(parts[i], rate); });
   await env.KV.put(`voicegrp:${g}`, JSON.stringify(out));

@@ -137,15 +137,15 @@ export default {
       const route = ALL_ROUTES.find(r => r.id === String(ph.r || "").split(",")[0]);
       const label = route ? `${zoneName(route)} · ${route.label}` : "your area (supervisor)";
       // Optional: preview a specific alert type exactly as drivers would get it (marked TEST).
-      const T = { crash: 1, maybe: 1, closure: 1, fire: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1, camera: 1 };
+      const T = { crash: 1, maybe: 1, closure: 1, fire: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1, camera: 1, slow: 1 };
       let msg = { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() };
       if (T[b.type]) {
         const seg = route?.seg[0] || ["I-40", 190, 200];
         const c = {
           id: "test-" + Date.now(), road: seg[0], dir: NS_ROADS.has(seg[0]) ? "Northbound" : "Westbound", mp: b.type === "maybe" ? null : Math.round((seg[1] + Math.min(seg[2], seg[1] + 30)) / 2),
-          kind: ["disabled", "debris", "fire", "camera"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
+          kind: ["disabled", "debris", "fire", "camera", "slow"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
           lanes: b.type === "closure" ? "All lanes closed" : "Right lane closed",
-          source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : b.type === "camera" ? "Camera – AI, unconfirmed" : "DriveNC",
+          source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : b.type === "camera" ? "Camera – AI, unconfirmed" : b.type === "slow" ? "TomTom traffic speeds" : "DriveNC",
           desc: "TEST – this is not a real incident.",
         };
         const rid = route ? route.id : ph.r;

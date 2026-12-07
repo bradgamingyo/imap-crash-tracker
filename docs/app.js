@@ -949,6 +949,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     ["debris", "Debris in the road"],
     ["scanner", "📻 Scanner crash (unconfirmed)"],
     ["camera", "📷 Seen on camera (AI)"],
+    ["slow", "🐢 Traffic slowdown (TomTom)"],
     ["note", "📻 IMAP dispatch note (ding)"],
     ["entrap", "🚑 Entrapment nearby"],
     ["fatal", "☠️ Fatality nearby"],
@@ -961,10 +962,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const mp = t === "maybe" ? null : Math.round((a + Math.min(b, a + 30)) / 2);
     return {
       id: "test-" + t, test: true, road, dir: NS_ROADS.has(road) ? "Northbound" : "Westbound", mp, county: "",
-      kind: ["disabled", "debris", "fire", "camera"].includes(t) ? t : "crash",
+      kind: ["disabled", "debris", "fire", "camera", "slow"].includes(t) ? t : "crash",
       closed: t === "closure", lanes: t === "closure" ? "All lanes closed" : "Right lane closed",
-      source: ["scanner", "entrap", "fatal"].includes(t) ? "Scanner – unconfirmed" : t === "camera" ? "Camera – AI, unconfirmed" : "DriveNC",
-      desc: t === "camera" ? "TEST – AI spotted on camera: vehicle stopped on right shoulder, emergency lights. Check the camera before rolling." : ["scanner", "entrap", "fatal"].includes(t)
+      source: ["scanner", "entrap", "fatal"].includes(t) ? "Scanner – unconfirmed" : t === "camera" ? "Camera – AI, unconfirmed" : t === "slow" ? "TomTom traffic speeds" : "DriveNC",
+      desc: t === "slow" ? `TEST – Traffic moving at about 18% of normal speed for 1.5 mi (MM ${mp - 1.5}–${mp}), slowest 9%. Backup starts near MM ${mp} — possible crash, stall or debris there. Check the cameras.` : t === "camera" ? "TEST – AI spotted on camera: vehicle stopped on right shoulder, emergency lights. Check the camera before rolling." : ["scanner", "entrap", "fatal"].includes(t)
         ? `TEST – Radio dispatch (Forsyth FD Alarm): "Engine 7, ${t === "fatal" ? "10-50 F" : t === "entrap" ? "MVA with entrapment" : "MVA with injuries"}, ${road} ${NS_ROADS.has(road) ? "northbound" : "westbound"} mile marker ${mp}."`
         : "TEST – this is not a real incident.",
       fatal: t === "fatal", entrap: t === "entrap", reported: Date.now(),

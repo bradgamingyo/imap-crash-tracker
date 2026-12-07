@@ -1284,6 +1284,25 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   const shown = () => saved.filter(e => !e.pending);
   if (!env.GEMINI_KEY) return { events: shown(), status: "off (GEMINI_KEY not set)" };
   if (!bcfyOnShift() && forceSlot == null) return { events: shown(), status: "off shift" };
+  // Second opinion: the stronger model looks at each waiting sighting's camera (2 a minute).
+  if (!dry) {
+    let changed = false, n = 0;
+    for (const e of [...saved].filter(e => e.pending && !e.verified)) {
+      if (n++ >= 2) break;
+      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "" }).catch(() => ({ seen: "unclear" }));
+      if (r.seen === "yes") { e.verified = true; if (r.where) e.spot = r.where; }
+      else saved.splice(saved.indexOf(e), 1);   // the stronger model doesn't see it: drop
+      changed = true;
+    }
+    // Verified (and, for a vehicle in a lane, seen on two sweeps): now it goes on the board and alerts.
+    const t = Math.floor(Date.now() / 1000);
+    for (const e of saved) if (e.pending && e.verified && e.seen2) {
+      e.pending = false; e.Reported = t; e.LastUpdated = t; e.ID = `cam-${e.camId}-${t}`;
+      if (e.inLane) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
+      changed = true;
+    }
+    if (changed) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
+  }
   const cams = patrolCams(await loadCameras(env));
   const batches = Math.ceil(cams.length / PATROL_PER_REQ);
   // Which batch this minute is: minutes 0..batches-1 of each 20-minute block (no saved cursor needed).
@@ -1340,7 +1359,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   const hits = (Array.isArray(answers) ? answers : []).filter(a => String(a?.seen).toLowerCase() === "yes").map(a => ({ a, x: pics[Number(a.i) - 1] })).filter(h => h.x);
   let added = 0;
   const now = Math.floor(Date.now() / 1000);
-  // A camera that had a pending in-lane sighting and shows nothing now: it moved on, drop it.
+  // A camera with a sighting still waiting and nothing on it now: it moved on, drop it.
   for (const x of pics) {
     const i = saved.findIndex(e => e.pending && e.camId === x.cam.id);
     if (i >= 0 && !hits.some(h => h.x === x)) { saved.splice(i, 1); added++; }
@@ -1348,19 +1367,19 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   for (const { a, x } of hits) {
     const at = camRoadMp(x.cam);
     if (!at || saved.some(e => e.camId === x.cam.id && !e.pending)) continue;   // already on the board
-    // Stopped IN a lane must still be there on the next sweep (10 min later) before it alerts:
-    // one picture can't tell a stopped vehicle from slow traffic. Shoulders, ramps etc. alert right away.
+    // Nothing alerts on the patrol model's word alone (it's the quick, cheap one and sometimes imagines
+    // flashing lights). Every sighting waits for a second opinion from the stronger model, and one
+    // stopped IN a lane must also still be there on the next sweep.
     const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
     const wait = saved.find(e => e.pending && e.camId === x.cam.id);
-    if (wait) { wait.pending = false; wait.Reported = now; wait.LastUpdated = now; wait.ID = `cam-${x.cam.id}-${now}`;
-      wait.Description = wait.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling."; added++; continue; }
-    saved.push({ pending: inLane,
+    if (wait) { if (!wait.seen2) { wait.seen2 = true; added++; } continue; }
+    saved.push({ pending: true, verified: false, inLane, seen2: !inLane, camImg: x.cam.img, camName: x.cam.name,
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
       Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
       spot: String(a.where || "").slice(0, 40),
       Description: `AI spotted on camera ${x.cam.name}: ${String(a.what || "possible incident").slice(0, 80)}` +
-        `${a.where ? ` — ${String(a.where).slice(0, 40)}` : ""}${a.side ? ` (${String(a.side).slice(0, 40)})` : ""}. Check the camera before rolling.`,
+        `${a.where ? ` — ${String(a.where).slice(0, 40)}` : ""}. Check the camera before rolling.`,
       area: PATROL_GROUP,
     });
     added++;

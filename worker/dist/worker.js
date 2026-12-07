@@ -172,13 +172,17 @@ function milepostIn(text) {
 const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle (?:in|on) (?:the )?(?:road|lane|shoulder)/i;
 const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
 
-// What kind of incident is this? "crash", "disabled", "debris", or null (not one we track).
-const KINDS = { crash: "Crash", disabled: "Disabled vehicle", debris: "Debris" };
+// What kind of incident is this? "crash", "fire", "disabled", "debris", or null (not one we track).
+const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris" };
+// Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
+const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
+const isVehicleFire = t => FIRE_RE.test(String(t || ""));
 function kindOf(ev) {
   // Road work, weather and planned closures can mention these words in side notes; skip them.
   if (/roadwork|weather/i.test(ev.EventType || "") || /road\s*work|construction|maintenance/i.test(ev.EventSubType || "")) return null;
   // Only the event's own type and description count, not the free-text comment.
   const t = `${ev.EventSubType || ""} ${ev.Description || ""}`;
+  if (isVehicleFire(t)) return "fire";
   if (CRASH_RE.test(t)) return "crash";
   if (DISABLED_RE.test(t)) return "disabled";
   if (DEBRIS_RE.test(t)) return "debris";
@@ -259,7 +263,7 @@ function matchEvent(ev, loc) {
 // ---------- scanner (radio dispatch) transcripts ----------
 // Turns a dispatch transcript like "Engine 12, MVA with injuries, I-40 westbound at mile marker 212"
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
-const SCAN_CRASH = /\b((?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|vehicle fire|car fire|truck fire|tractor[\s-]?trailer (?:accident|fire|crash))\b/i;
+const SCAN_CRASH = /\b((?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash))\b/i;
 const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
 const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
@@ -276,7 +280,8 @@ function parseScanner(text) {
   const t = String(text || "");
   const fatal = isFatal(t);
   const entrap = !fatal && isEntrapment(t);
-  const kind = fatal || entrap || SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
+  // A vehicle fire only counts when it's on one of our roads (checked below).
+  const kind = fatal || entrap ? "crash" : isVehicleFire(t) ? "fire" : SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
   if (!kind) return null;
   const ours = new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)));
   let road = null, dir = "";
@@ -353,7 +358,7 @@ export default {
         return new Response(JSON.stringify({ error: "bad request" }), { status: 400, headers: cors });
       }
       // Which incident types this phone wants alerts for (crashes always).
-      const kinds = ["crash", ...(Array.isArray(b.kinds) ? b.kinds : []).filter(k => k === "disabled" || k === "debris")];
+      const kinds = ["crash", "fire", ...(Array.isArray(b.kinds) ? b.kinds : []).filter(k => k === "disabled" || k === "debris")];
       const meta = { r: b.route, e: sub.endpoint, p: sub.keys.p256dh, a: sub.keys.auth, k: [...new Set(kinds)].join(",") };
       await env.KV.put(await subKey(sub.endpoint), "1", { metadata: meta });
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
@@ -369,13 +374,13 @@ export default {
       const route = ALL_ROUTES.find(r => r.id === ph.r);
       const label = route ? `${zoneName(route)} · ${route.label}` : "your area (supervisor)";
       // Optional: preview a specific alert type exactly as drivers would get it (marked TEST).
-      const T = { crash: 1, maybe: 1, closure: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1 };
+      const T = { crash: 1, maybe: 1, closure: 1, fire: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1 };
       let msg = { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() };
       if (T[b.type]) {
         const seg = route?.seg[0] || ["I-40", 190, 200];
         const c = {
           id: "test-" + Date.now(), road: seg[0], dir: "Westbound", mp: b.type === "maybe" ? null : Math.round((seg[1] + Math.min(seg[2], seg[1] + 30)) / 2),
-          kind: ["disabled", "debris"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
+          kind: ["disabled", "debris", "fire"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
           lanes: b.type === "closure" ? "All lanes closed" : "Right lane closed",
           source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : "DriveNC",
           desc: "TEST – this is not a real incident.",
@@ -538,7 +543,7 @@ function message(rid, c, maybe, closure) {
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
-    : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
+    : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
@@ -571,7 +576,7 @@ async function deliver(env, sends) {
   } while (cursor);
   let sent = 0, removed = 0;
   for (const { rid, msg } of sends) {
-    for (const ph of phones.filter(p => p.r === rid && (p.k || "crash").split(",").includes(msg.kind || "crash"))) {
+    for (const ph of phones.filter(p => p.r === rid && (["crash", "fire"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
       const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a }, msg).catch(() => 0);
       if (status === 404 || status === 410) { removed++; await env.KV.delete(ph.key); }
       else if (status >= 200 && status < 300) sent++;

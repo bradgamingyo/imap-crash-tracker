@@ -21,7 +21,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   let me = store.get("imapct.me");
   // Incident types this phone alerts for. Crashes always; disabled vehicles and debris are optional.
   let kinds = store.get("imapct.kinds") || ["crash"];
-  const wants = c => kinds.includes(c.kind || "crash");
+  const wants = c => ["crash", "fire"].includes(c.kind || "crash") || kinds.includes(c.kind);   // crashes and vehicle fires always
   let pickGroup = me?.group || GROUPS[0].id;
   let pickRoute = me?.route || null;
   let seen = null;            // crash ids already alerted on (null = first load, don't beep)
@@ -329,6 +329,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     disabled: { gain: 0.32, waves: ["triangle"],                notes: [740, 980],        step: 0.3,  gap: 0.8,  ms: 8000 },   // chime
     maybe:    { gain: 0.45, waves: ["triangle", "sine"],        notes: [880, 880, 1100],  step: 0.18, gap: 0.7,  ms: 15000 },  // beeps
     crash:    { gain: 0.3,  waves: ["sawtooth"],                notes: [1050, 760],       step: 0.45, gap: 0,    ms: 60000 },  // hi-lo siren
+    fire:     { gain: 0.4,  waves: ["square", "triangle"],     notes: [1300, 1300, 1300, 1300], step: 0.14, gap: 0.35, ms: 45000 },  // rapid fire-alarm pulses
     closure:  { gain: 0.35, waves: ["sawtooth", "square"],      notes: [1150, 720],       step: 0.3,  gap: 0,    ms: 60000 },  // faster, harsher hi-lo
     entrap:   { gain: 0.95, waves: ["sawtooth", "square"],      sweep: [650, 1500],       step: 0.9,  gap: 0,    ms: 30000 },  // wail
     fatal:    { gain: 1,    waves: ["sawtooth", "square", "square"], sweep: [700, 1700], step: 0.22, gap: 0,    ms: 60000 },  // rapid yelp, max volume
@@ -392,13 +393,14 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     disabled: { burst: 1800, total: 18000, pause: 2500 },
     maybe:    { burst: 1600, total: 25000, pause: 2000 },
     crash:    { burst: 2700, total: 60000, pause: 1200 },
+    fire:     { burst: 2200, total: 45000, pause: 1000 },
     closure:  { burst: 2400, total: 60000, pause: 1000 },
     entrap:   { burst: 1800, total: 30000, pause: 1200 },
     fatal:    { burst: 2700, total: 60000, pause: 300 },
   };
   const WHAT = {
     debris: "Debris in the road", disabled: "Disabled vehicle", maybe: "Possible crash on your road",
-    crash: "Crash on your route", closure: "All lanes closed", entrap: "Entrapment reported", fatal: "Fatality reported",
+    crash: "Crash on your route", fire: "Vehicle fire on your route", closure: "All lanes closed", entrap: "Entrapment reported", fatal: "Fatality reported",
   };
   // "I-40 · Westbound · MM 192" → "Interstate 40 westbound, mile marker 192"
   function spokenPlace(c) {
@@ -430,10 +432,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function alarm(c, sure, level) {   // level: "fatal", "entrap" or nothing
     const fatal = level === "fatal";
     unlockAudio();
-    const snd = level || (c.closed ? "closure" : !sure ? "maybe" : ["disabled", "debris"].includes(c.kind) ? c.kind : "crash");
+    const snd = level || (c.closed ? "closure" : !sure ? "maybe" : ["disabled", "debris", "fire"].includes(c.kind) ? c.kind : "crash");
     fatalAlarm(snd, c);   // plays until "Got it" is tapped, or times out
     // Vibration gets stronger with severity too.
-    const VIB = { debris: [3, 200, 800], disabled: [4, 300, 600], maybe: [8, 400, 400], crash: [30, 700, 300], closure: [30, 900, 200], entrap: [15, 700, 250], fatal: [30, 1000, 200] }[snd];
+    const VIB = { debris: [3, 200, 800], disabled: [4, 300, 600], maybe: [8, 400, 400], crash: [30, 700, 300], fire: [25, 500, 200], closure: [30, 900, 200], entrap: [15, 700, 250], fatal: [30, 1000, 200] }[snd];
     try { navigator.vibrate?.(Array(VIB[0]).fill([VIB[1], VIB[2]]).flat()); } catch {}
     showAlarm(c, sure, level);
     try {
@@ -558,6 +560,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     ["crash", "Crash on your route"],
     ["closure", "All lanes closed"],
     ["maybe", "Possible crash (no mile marker)"],
+    ["fire", "🔥 Vehicle fire"],
     ["disabled", "Disabled vehicle"],
     ["debris", "Debris in the road"],
     ["scanner", "📻 Scanner crash (unconfirmed)"],
@@ -572,7 +575,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const mp = t === "maybe" ? null : Math.round((a + Math.min(b, a + 30)) / 2);
     return {
       id: "test-" + t, test: true, road, dir: "Westbound", mp, county: "",
-      kind: ["disabled", "debris"].includes(t) ? t : "crash",
+      kind: ["disabled", "debris", "fire"].includes(t) ? t : "crash",
       closed: t === "closure", lanes: t === "closure" ? "All lanes closed" : "Right lane closed",
       source: ["scanner", "entrap", "fatal"].includes(t) ? "Scanner – unconfirmed" : "DriveNC",
       desc: ["scanner", "entrap", "fatal"].includes(t)

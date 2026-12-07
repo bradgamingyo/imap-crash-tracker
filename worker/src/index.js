@@ -110,14 +110,17 @@ export default {
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
       const b = await req.json().catch(() => ({}));
-      const ok = ALL_ROUTES.some(r => r.id === b.route) || GROUPS.some(g => b.route === `${g.id}-all`);
+      // One or more zones per phone (up to 6), stored as "g1-r2,g1-r3".
+      const okId = id => ALL_ROUTES.some(r => r.id === id) || GROUPS.some(g => id === `${g.id}-all`);
+      const ids = [...new Set((Array.isArray(b.routes) && b.routes.length ? b.routes : [b.route]).map(String))].slice(0, 6);
+      const ok = ids.length && ids.every(okId);
       const sub = b.sub || {};
       if (!ok || !/^https:\/\//.test(sub.endpoint || "") || !sub.keys?.p256dh || !sub.keys?.auth) {
         return new Response(JSON.stringify({ error: "bad request" }), { status: 400, headers: cors });
       }
       // Which incident types this phone wants alerts for (crashes always).
       const kinds = ["crash", "fire", ...(Array.isArray(b.kinds) ? b.kinds : []).filter(k => k === "disabled" || k === "debris")];
-      const meta = { r: b.route, e: sub.endpoint, p: sub.keys.p256dh, a: sub.keys.auth, k: [...new Set(kinds)].join(",") };
+      const meta = { r: ids.join(","), e: sub.endpoint, p: sub.keys.p256dh, a: sub.keys.auth, k: [...new Set(kinds)].join(",") };
       await env.KV.put(await subKey(sub.endpoint), "1", { metadata: meta });
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
@@ -129,7 +132,7 @@ export default {
       const ph = rec?.metadata;
       if (!ph?.e) return new Response(JSON.stringify({ error: "This phone isn't signed up for alerts yet." }), { status: 404, headers: cors });
       if (!env.VAPID_PRIVATE_JWK) return new Response(JSON.stringify({ error: "Push key isn't set up on the server." }), { status: 500, headers: cors });
-      const route = ALL_ROUTES.find(r => r.id === ph.r);
+      const route = ALL_ROUTES.find(r => r.id === String(ph.r || "").split(",")[0]);
       const label = route ? `${zoneName(route)} · ${route.label}` : "your area (supervisor)";
       // Optional: preview a specific alert type exactly as drivers would get it (marked TEST).
       const T = { crash: 1, maybe: 1, closure: 1, fire: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1 };
@@ -349,8 +352,12 @@ async function deliver(env, sends) {
     cursor = page.list_complete ? null : page.cursor;
   } while (cursor);
   let sent = 0, removed = 0;
+  const done = new Set();   // a phone watching several zones gets each alert once
   for (const { rid, msg } of sends) {
-    for (const ph of phones.filter(p => p.r === rid && (["crash", "fire"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
+    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (["crash", "fire"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
+      const once = `${ph.key}|${msg.tag || msg.title}`;
+      if (done.has(once)) continue;
+      done.add(once);
       const status = await sendPush(env, { endpoint: ph.e, p256dh: ph.p, auth: ph.a }, msg).catch(() => 0);
       if (status === 404 || status === 410) { removed++; await env.KV.delete(ph.key); }
       else if (status >= 200 && status < 300) sent++;

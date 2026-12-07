@@ -71,6 +71,8 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
 .rt .pin{flex:none;width:14px;height:14px;border-radius:50%;border:2px solid var(--sky)}
 .rt[aria-pressed=true]{border-color:var(--asph);box-shadow:inset 4px 0 0 var(--or);background:#e6eef8}
 .rt[aria-pressed=true] .pin{background:var(--asph);border-color:var(--asph)}
+.rt .box{flex:none;width:22px;height:22px;border-radius:6px;border:2px solid var(--sky);background:#fff;display:grid;place-items:center;font-weight:900;color:#fff;font-size:15px;line-height:1}
+.rt[aria-pressed=true] .box{background:var(--asph);border-color:var(--asph)}
 .err{color:#c4161c;font-weight:600;min-height:1.4em;margin:12px 0 0}
 .go{width:100%;margin-top:8px;padding:14px;font-size:17px;min-height:52px}
 .foot{text-align:center;color:var(--mute);font-size:13px;margin-top:14px}
@@ -86,8 +88,9 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
     <form id="f" class="auth-body" novalidate>
       <div class="lbl">Area</div>
       <div id="groups" class="tabs2"></div>
-      <div class="lbl">Zone</div>
+      <div class="lbl">Zones <span style="font-weight:600;text-transform:none;letter-spacing:0">– tap every zone you're covering</span></div>
       <div id="routes" class="routes"></div>
+      <p id="pickNote" class="small" style="margin:8px 2px 0;color:var(--mute)"></p>
       <p id="err" class="err"></p>
       <button class="pri go" type="submit">Continue</button>
     </form>

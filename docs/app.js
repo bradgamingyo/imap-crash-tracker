@@ -23,8 +23,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // Incident types this phone alerts for. Crashes always; disabled vehicles and debris are optional.
   let kinds = store.get("imapct.kinds") || ["crash"];
   const wants = c => ["crash", "fire"].includes(c.kind || "crash") || kinds.includes(c.kind);   // crashes and vehicle fires always
+  if (me && !me.routes && me.route) me.routes = [me.route];   // older sign-ins had one zone
   let pickGroup = me?.group || GROUPS[0].id;
-  let pickRoute = me?.route || null;
+  let pickRoutes = new Set(me?.routes || []);
+  const MAX_ZONES = 6;
   // Crash ids this phone has already alarmed for. Kept on the phone, so reopening the app
   // (even after the phone closed it in the background) still alarms for anything new since.
   const SEEN_KEY = "imapct.seen";
@@ -49,21 +51,37 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       `<button type="button" class="chip" data-g="${g.id}" aria-pressed="${g.id === pickGroup}">${esc(g.name)}</button>`).join("");
     const g = GROUPS.find(x => x.id === pickGroup);
     const list = [...g.routes, { id: `${g.id}-all`, label: "Supervisor – every zone in this area" }];
+    // Checkboxes: pick one or more zones (or Supervisor = every zone in the area).
     $("routes").innerHTML = list.map(r =>
-      `<button type="button" class="rt" data-r="${r.id}" aria-pressed="${r.id === pickRoute}"><span class="pin"></span><span>${zoneName(r) ? `<b class="zn">${esc(zoneName(r))}</b> ` : ""}${esc(r.label)}</span></button>`).join("");
+      `<button type="button" class="rt" role="checkbox" data-r="${r.id}" aria-checked="${pickRoutes.has(r.id)}" aria-pressed="${pickRoutes.has(r.id)}"><span class="box">${pickRoutes.has(r.id) ? "✓" : ""}</span><span>${zoneName(r) ? `<b class="zn">${esc(zoneName(r))}</b> ` : ""}${esc(r.label)}</span></button>`).join("");
+    const n = [...pickRoutes].filter(id => !id.endsWith("-all")).length;
+    $("pickNote").textContent = pickRoutes.size ? (n > 1 ? `${n} zones selected` : "") : "Pick one or more zones.";
   }
   $("groups").addEventListener("click", e => {
     const b = e.target.closest("[data-g]"); if (!b) return;
-    pickGroup = b.dataset.g; pickRoute = null; drawPicker();
+    if (pickGroup !== b.dataset.g) pickRoutes = new Set();
+    pickGroup = b.dataset.g; drawPicker();
   });
   $("routes").addEventListener("click", e => {
     const b = e.target.closest("[data-r]"); if (!b) return;
-    pickRoute = b.dataset.r; drawPicker();
+    const id = b.dataset.r;
+    if (id.endsWith("-all")) pickRoutes = pickRoutes.has(id) ? new Set() : new Set([id]);   // supervisor = whole area
+    else {
+      [...pickRoutes].filter(x => x.endsWith("-all")).forEach(x => pickRoutes.delete(x));
+      if (pickRoutes.has(id)) pickRoutes.delete(id);
+      else if (pickRoutes.size >= MAX_ZONES) { $("err").textContent = `Up to ${MAX_ZONES} zones at once.`; return; }
+      else pickRoutes.add(id);
+    }
+    $("err").textContent = "";
+    drawPicker();
   });
   $("f").addEventListener("submit", e => {
     e.preventDefault();
-    if (!pickRoute) return $("err").textContent = "Pick your zone.";
-    me = { group: pickGroup, route: pickRoute };
+    if (!pickRoutes.size) return $("err").textContent = "Pick at least one zone.";
+    // Keep them in zone order.
+    const order = GROUPS.find(g => g.id === pickGroup).routes.map(r => r.id).concat(`${pickGroup}-all`);
+    const routes = order.filter(id => pickRoutes.has(id));
+    me = { group: pickGroup, routes, route: routes[0] };
     store.set("imapct.me", me);
     justSignedIn = true;
     unlockAudio();
@@ -90,7 +108,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try { await pushPause(); } catch {}   // stop alerts to this phone (they come back automatically at next sign-in)
     clearInterval(timer); seen = null; store.del(SEEN_KEY);
     store.del("imapct.me");
-    me = null; pickRoute = null;
+    me = null; pickRoutes = new Set();
     b.disabled = false; b.textContent = "End shift & log out"; b.classList.remove("confirm");
     showSignin();
     $("err").textContent = "Shift ended. Phone alerts are off for this phone.";
@@ -102,11 +120,16 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
 
   // ---------- board ----------
+  const myRoutes = () => me.routes || [me.route];
   function routeInfo() {
     const g = GROUPS.find(x => x.id === me.group);
-    const sup = me.route.endsWith("-all");
-    const r = sup ? null : ALL_ROUTES.find(x => x.id === me.route);
-    return { g, sup, r, label: sup ? `All ${g.name} zones` : r ? (zoneName(r) ? `${zoneName(r)} · ${r.label}` : r.label) : "Unknown route" };
+    const sup = myRoutes().some(id => id.endsWith("-all"));
+    const rs = sup ? [] : myRoutes().map(id => ALL_ROUTES.find(x => x.id === id)).filter(Boolean);
+    const r = rs[0] || null;
+    const label = sup ? `All ${g.name} zones`
+      : rs.length > 1 ? rs.map(x => zoneName(x) || x.label).join(" · ")
+      : r ? (zoneName(r) ? `${zoneName(r)} · ${r.label}` : r.label) : "Unknown route";
+    return { g, sup, r, rs, label };
   }
 
   async function showBoard() {
@@ -138,12 +161,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("demo").hidden = !data.demo;
     const { g, sup } = routeInfo();
     const groupRoutes = new Set(g.routes.map(r => r.id));
-    const hits = c => sup ? c.routes.some(r => groupRoutes.has(r)) : c.routes.includes(me.route);
-    const maybes = c => sup ? c.possible.some(r => groupRoutes.has(r)) : c.possible.includes(me.route);
+    const mineSet = sup ? groupRoutes : new Set(myRoutes());
+    const hits = c => c.routes.some(r => mineSet.has(r));
+    const maybes = c => c.possible.some(r => mineSet.has(r));
     const crashes = (data.crashes || []).sort((a, b) => b.reported - a.reported);
 
     // Fatalities warn every nearby zone, so they show at the top even when they're on another zone.
-    const near = c => (c.fatal || c.entrap) && (sup ? (c.nearby || []).some(r => groupRoutes.has(r)) : (c.nearby || []).includes(me.route));
+    const near = c => (c.fatal || c.entrap) && (c.nearby || []).some(r => mineSet.has(r));
     const fatalNear = crashes.filter(near);
     const mine = [...fatalNear, ...crashes.filter(c => hits(c) && !near(c))];
     const maybe = crashes.filter(c => !hits(c) && !near(c) && maybes(c));
@@ -654,7 +678,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(VAPID_PUBLIC) });
     const r = await fetch(`${API_BASE}/api/subscribe`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ route: me.route, sub: sub.toJSON(), kinds }),
+      body: JSON.stringify({ route: myRoutes()[0], routes: myRoutes(), sub: sub.toJSON(), kinds }),
     });
     if (!r.ok) throw new Error("server said " + r.status);
   }
@@ -749,7 +773,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         ? `TEST – Radio dispatch (Forsyth FD Alarm): "Engine 7, ${t === "fatal" ? "10-50 F" : t === "entrap" ? "MVA with entrapment" : "MVA with injuries"}, ${road} ${NS_ROADS.has(road) ? "northbound" : "westbound"} mile marker ${mp}."`
         : "TEST – this is not a real incident.",
       fatal: t === "fatal", entrap: t === "entrap", reported: Date.now(),
-      routes: t === "maybe" ? [] : [me.route], possible: t === "maybe" ? [me.route] : [], cams: [],
+      routes: t === "maybe" ? [] : [route.id], possible: t === "maybe" ? [route.id] : [], cams: [],
     };
   }
   $("tgrid").addEventListener("click", async e => {
@@ -821,6 +845,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     };
   }
 
-  if (me && (ALL_ROUTES.some(r => r.id === me.route) || me.route.endsWith("-all"))) showBoard();
+  if (me && myRoutes().length && myRoutes().every(id => ALL_ROUTES.some(r => r.id === id) || id.endsWith("-all"))) showBoard();
   else showSignin();
 }

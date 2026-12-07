@@ -551,8 +551,9 @@ export default {
     if (url.pathname === "/api/cad") {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
+      const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
       const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
-      return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z))) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+      return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit))) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
@@ -1716,7 +1717,11 @@ function imapNote(c, text) {
   for (const m of text.matchAll(/(?<!mile marker |mile |mm |exit |the |marker )\b(\d{3})\b/gi)) if (byName.has(m[1])) zones.add(byName.get(m[1]));
   const at = scannerRoad(text);
   if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
-  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], veh: vehicleIn(text),
+  // Unit numbers said on the air: "P378", "P-378", "378", "3-7-8" (not mile markers, exits or 10-codes).
+  const units = new Set();
+  const t2 = text.replace(/\b(\d)-(\d)-(\d)\b/g, "$1$2$3");
+  for (const m of t2.matchAll(/(?<![\w-])(?<!mile marker |mile |mm |exit |the |marker |10 |ten )(?:[Pp][\s-]?)?(\d{3,4})\b(?!\s*(?:mile|mm|block))/g)) units.add(m[1]);
+  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], units: [...units], veh: vehicleIn(text),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
 }
 
@@ -1744,10 +1749,11 @@ async function cadAdd(env, notes) {
   if (cad.day !== day) cad = { day, seq: 0, items: [] };
   const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
   for (const n of notes) {
-    if (!n.zones.length) continue;
+    if (!n.zones.length && !n.units.length) continue;
     const status = cadStatus(n.text), type = cadType(n.text);
     const entry = { at: n.at, text: n.text, url: n.url, status };
-    const open = cad.items.filter(x => x.status !== "Clear" && x.zones.some(z => n.zones.includes(z)) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
+    const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
+    const open = cad.items.filter(x => x.status !== "Clear" && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
     let item = null;
     if (n.mp != null) item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600);
     else if (status || !type) item = open[0];   // "302 on scene" / "302, clear" → that zone's open call
@@ -1757,10 +1763,12 @@ async function cadAdd(env, notes) {
       if (!item.type && type) item.type = type;
       if (!item.veh && n.veh) item.veh = n.veh;
       if (item.mp == null && n.mp != null) Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp });
+      for (const u of n.units) if (!(item.units || []).includes(u)) item.units = [...(item.units || []), u];
+      for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
     } else {
       if (!type && n.mp == null && !n.veh) continue;   // chatter with no call in it
       cad.seq++;
-      cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, type: type || "Call",
+      cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: type || "Call",
         road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry] });
     }
   }

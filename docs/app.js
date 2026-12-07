@@ -49,6 +49,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   // ---------- sign in ----------
   function drawPicker() {
+    if ($("unit") && me?.unit && !$("unit").value) $("unit").value = me.unit;
     // Group tabs just switch which list is shown; picks in other groups are kept (count shown on the tab).
     const cnt = g => [...pickRoutes].filter(id => groupOf(id) === g).length;
     $("groups").innerHTML = GROUPS.map(g =>
@@ -93,7 +94,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Keep them in zone order.
     const order = GROUPS.flatMap(g => [...g.routes.map(r => r.id), `${g.id}-all`]);
     const routes = order.filter(id => pickRoutes.has(id));
-    me = { group: groupOf(routes[0]).id, routes, route: routes[0] };
+    const unit = ($("unit").value.match(/\d{2,4}/) || [""])[0];   // "P378" or "378" → 378
+    me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit };
     store.set("imapct.me", me);
     justSignedIn = true;
     unlockAudio();
@@ -195,12 +197,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const { groups, mine: mineSet, rs } = routeInfo();
     // IMAP CAD: calls for zones picked one by one (not supervisor areas). A soft ding for each new call.
     const myZones = new Set(rs.map(r => r.id));
-    const recent = (data.notes || []).filter(n => n.no && (n.zones || []).some(z => myZones.has(z)));
+    const myUnit = me.unit || "";
+    const recent = (data.notes || []).filter(n => n.no && ((n.zones || []).some(z => myZones.has(z)) || (myUnit && (n.units || []).includes(myUnit))));
     const noteKeys = recent.map(n => n.no);
     if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) { ding(); if (cadTab !== "cad") cadUnseen += noteKeys.filter(k => !seenNotes.has(k)).length; }
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
     $("cadCount").hidden = !cadUnseen; $("cadCount").textContent = cadUnseen;
-    $("cadBtn").style.display = myZones.size ? "" : "none";
+    $("cadBtn").style.display = myZones.size || myUnit ? "" : "none";
     if (cadTab === "cad") loadCad();
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
@@ -511,10 +514,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!me) return;
     const { rs } = routeInfo();
     const zs = rs.map(r => r.id);
-    $("cadZones").textContent = "IMAP CAD · " + (rs.map(r => zoneName(r) || r.label).join(" · ") || "no single zones picked");
-    if (!zs.length) { $("cadList").innerHTML = `<div class="cadempty">CAD shows calls for zones picked one by one (not supervisor areas).</div>`; return; }
+    const u = me.unit || "";
+    $("cadZones").textContent = "IMAP CAD · " + [u ? `Unit ${u}` : "", ...rs.map(r => zoneName(r) || r.label)].filter(Boolean).join(" · ");
+    if (!zs.length && !u) { $("cadList").innerHTML = `<div class="cadempty">Add your unit number (Change zone) or pick single zones to see IMAP CAD calls.</div>`; return; }
     try {
-      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}`, { cache: "no-store" })).json();
+      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}`, { cache: "no-store" })).json();
       $("cadDay").textContent = j.day || "";
       $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       // Don't redraw (and cut off) a radio call that's playing.
@@ -526,7 +530,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   document.addEventListener("toggle", e => { const d = e.target; if (d.classList?.contains("cad")) { if (d.open) cadOpen.add(d.dataset.no); else cadOpen.delete(d.dataset.no); } }, true);
   function cadHtml(x) {
     const t = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    const zn = (x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z).join(", ");
+    const zn = [...(x.units || []).map(u => `Unit ${u}`), ...(x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z)].join(", ");
     const where = [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : null].filter(Boolean).join(" · ") || "Location not given";
     const st = String(x.status || "Dispatched");
     const cls = "st-" + st.toLowerCase().replace(/\s+/g, "");

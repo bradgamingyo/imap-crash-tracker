@@ -194,6 +194,7 @@ export default {
         const r = await fetch(u);
         if (!r.ok) return new Response(JSON.stringify({ error: `fetch ${r.status}` }));
         const bytes = new Uint8Array(await r.arrayBuffer());
+        if (env.GROQ_KEY && url.searchParams.get("groq") === "1") return new Response(JSON.stringify({ text: await groqTranscribe(env, bytes, u) }));
         out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en" });
       } catch (e) { return new Response(JSON.stringify({ error: String(e?.message || e) })); }
       const segs = (out?.segments || []).map(x => ({ s: Math.round(x.start * 100) / 100, e: Math.round(x.end * 100) / 100, t: x.text,

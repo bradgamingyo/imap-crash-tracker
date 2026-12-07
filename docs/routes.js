@@ -265,15 +265,16 @@ export function matchEvent(ev, loc) {
 // ---------- scanner (radio dispatch) transcripts ----------
 // Turns a dispatch transcript like "Engine 12, MVA with injuries, I-40 westbound at mile marker 212"
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
-const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash)|single[\s-]vehicle|(?:in|into) (?:the |a )?(?:embankment|ditch|median|guardrail|guard rail|wall)|ran off (?:the )?road|off the road(?:way)?)\b/i;
+// Includes how the transcriber mangles "10-50" ("KM-50", "TN-50", "10 50") when PI/PD follows, and "possible PI".
+const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|[a-z]{1,3}[\s-]50(?=[\s,.]+(?:possible\s+|poss\s+)?p\.?\s?[id]\b)|(?:possible|poss\.?)\s+p\.?\s?[id]\.?(?=\W|$)|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash)|single[\s-]vehicle|(?:in|into) (?:the |a )?(?:embankment|ditch|median|guardrail|guard rail|wall)|(?:struck|hit|strikes?) (?:the |a )?guard[\s-]?rail|guard[\s-]?rail strike|ran off (?:the )?road|off the road(?:way)?)\b/i;
 const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
 const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
 // Mile marker as spoken on the radio: "mile marker 192", "mm 192", "exit 110", "yard marker 5",
 // and trooper style: "near the 200", "at the 193", "around the 201 mile", "near mile 113", "the 113 mile marker".
 const SCAN_MP_PATTERNS = [
-  /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3})\b/i,
-  /\b(\d{1,3})\s*(?:mile[\s-]*(?:marker|post)|mm)\b/i,
+  /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3}(?:\.\d)?)\b/i,
+  /\b(\d{1,3}(?:\.\d)?)\s*(?:mile[\s-]*(?:marker|post)|mm)\b/i,
   /\bmile\s+(\d{1,3})\b/i,
   /\b(?:near|at|around|by|past|before|after|approaching|just\s+(?:past|before|after))\s+(?:the\s+)?(\d{1,3})(?:\s*(?:mile|exit|mm)\w*)?\b(?!\s*(?:block|[a-z]+\s+(?:road|rd|street|st|drive|dr|lane|ln|avenue|ave|court|ct)\b))/i,
 ];
@@ -308,10 +309,10 @@ export function scannerRoad(text) {
     // Look for the mile marker after the road is named (so "Engine 7 ... I-40 near the 200" works).
     const after = t.slice(m.index);
     let mm = SCAN_MP.exec(after) || SCAN_MP.exec(t);
-    if (mm && !mpFits(rd, parseInt(mm[1], 10))) mm = null;
+    if (mm && !mpFits(rd, parseFloat(mm[1]))) mm = null;
     // Direction said before the road ("westbound I-40") also counts.
     const pre = d || (/\b(east|west|north|south)bound\b/i.exec(t)?.[1] || "").toLowerCase();
-    return { road: rd, dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[pre[0]] || "", mp: mm ? parseInt(mm[1], 10) : null };
+    return { road: rd, dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[pre[0]] || "", mp: mm ? parseFloat(mm[1]) : null };
   }
   return null;
 }

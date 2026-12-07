@@ -601,6 +601,14 @@ export default {
       const out = await groqSummaries(env, [{ id: "t1", calls: "[Trp E Dist 4] 534, 10-50 PI, I-40 westbound at the 180, two vehicles, one in the median, Forsyth EMS en route.\n[Forsyth FD Alarm] Engine 14, MVA with injuries, I-40 westbound mile marker 180, car in the median.\n[Trp E Dist 4] 534 on scene, need a wrecker for the white Honda, right lane blocked." }]).catch(e => ({ error: String(e) }));
       return new Response(JSON.stringify({ out, err: summaryErr }), { headers: { "Content-Type": "application/json" } });
     }
+    if (url.pathname === "/api/flow-test") {
+      // Setup: run one TomTom flow sweep now and report what it found (signed with path "flowtest"). Saves nothing.
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "flowtest")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const r = await flowSweep(env, { dry: true, zoom: Number(url.searchParams.get("z") || 10), limit: Number(url.searchParams.get("n") || 99) })
+        .catch(e => ({ error: String(e?.stack || e).slice(0, 400) }));
+      return new Response(JSON.stringify(r, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/patrol-test") {
       // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
@@ -810,6 +818,175 @@ async function poll(env) {
   // show it the instant the alert lands instead of waiting for its next check.
   const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
   return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
+}
+
+// ---------- Traffic flow (TomTom vector flow tiles, free 200K a month) ----------
+// Every 5 minutes on shift, the flow tiles covering the Triad zones are read; each zone point
+// (every quarter mile, from the NCDOT mile-marker signs) gets the speed of the road beside it,
+// for each direction. A stretch moving at under 45% of its normal speed is a slowdown.
+const FLOW_GROUP = "g1";
+const FLOW_SLOW = 0.45;          // share of normal (free-flow) speed counted as "slow"
+const FLOW_MIN_MI = 0.5;         // a slowdown must be at least this long
+const FLOW_NEAR_M = 90;          // a zone point matches road lines within this distance
+
+// Zone points: quarter-mile spots along every Triad zone road, cached a week.
+async function flowPoints(env) {
+  const cached = await env.KV.get("flowpts", "json");
+  if (cached && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
+  const zones = GROUPS.find(g => g.id === FLOW_GROUP)?.routes || [];
+  const segs = [];
+  for (const r of zones) for (const [rd, a, b] of r.seg) segs.push([rd, Math.min(a, b), Math.max(a, b)]);
+  const pts = [], seen = new Set();
+  for (const [rd, a, b] of segs) {
+    const names = rd === "US-52" ? ["US-52", "I-285"] : [rd];
+    const body = new URLSearchParams({ where: `RouteName IN (${names.map(n => `'${n}'`).join(",")}) AND SignMP>=${a - 0.3} AND SignMP<=${b + 0.3}`,
+      outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json", resultRecordCount: "4000" });
+    const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
+    for (const { attributes: x } of j.features || []) {
+      const mp = Math.round(x.SignMP * 4) / 4, k = `${rd}|${mp}`;
+      if (Math.abs(x.SignMP - mp) > 0.06 || seen.has(k) || !Number.isFinite(x.Latitude)) continue;
+      seen.add(k); pts.push([rd, mp, Math.round(x.Latitude * 1e5) / 1e5, Math.round(x.Longitude * 1e5) / 1e5]);
+    }
+  }
+  pts.sort((p, q) => p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] - q[1]);
+  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ at: Date.now(), pts }));
+  return pts;
+}
+
+// Minimal Mapbox Vector Tile reader: the "Traffic flow" lines with their traffic_level and road type.
+function mvtLines(buf) {
+  let pos = 0;
+  const varint = (b, end) => { let r = 0, s = 0, c; do { c = b[pos++]; r += (c & 0x7f) * 2 ** s; s += 7; } while (c & 0x80 && pos < end); return r; };
+  const out = [];
+  const end0 = buf.length;
+  while (pos < end0) {
+    const key = varint(buf, end0), f = Math.floor(key / 8), t = key & 7;
+    if (t === 2) {
+      const len = varint(buf, end0), lend = pos + len;
+      if (f !== 3) { pos = lend; continue; }
+      // Layer
+      let name = "", extent = 4096; const keys = [], vals = [], feats = [];
+      while (pos < lend) {
+        const k2 = varint(buf, lend), f2 = Math.floor(k2 / 8), t2 = k2 & 7;
+        if (t2 === 0) { const v = varint(buf, lend); if (f2 === 5) extent = v; continue; }
+        if (t2 === 1) { pos += 8; continue; } if (t2 === 5) { pos += 4; continue; }
+        const l2 = varint(buf, lend), e2 = pos + l2;
+        if (f2 === 1) name = new TextDecoder().decode(buf.subarray(pos, e2));
+        else if (f2 === 3) keys.push(new TextDecoder().decode(buf.subarray(pos, e2)));
+        else if (f2 === 4) {   // Value
+          let v = null;
+          while (pos < e2) {
+            const k3 = varint(buf, e2), f3 = Math.floor(k3 / 8), t3 = k3 & 7;
+            if (t3 === 2) { const l3 = varint(buf, e2); v = new TextDecoder().decode(buf.subarray(pos, pos + l3)); pos += l3; }
+            else if (t3 === 5) { v = new DataView(buf.buffer, buf.byteOffset + pos, 4).getFloat32(0, true); pos += 4; }
+            else if (t3 === 1) { v = new DataView(buf.buffer, buf.byteOffset + pos, 8).getFloat64(0, true); pos += 8; }
+            else { const n = varint(buf, e2); v = f3 === 6 ? (n % 2 ? -(n + 1) / 2 : n / 2) : f3 === 7 ? !!n : n; }
+          }
+          vals.push(v);
+        } else if (f2 === 2) {   // Feature
+          let tags = [], geom = [], type = 0;
+          while (pos < e2) {
+            const k3 = varint(buf, e2), f3 = Math.floor(k3 / 8), t3 = k3 & 7;
+            if (t3 === 0) { const v = varint(buf, e2); if (f3 === 3) type = v; continue; }
+            const l3 = varint(buf, e2), e3 = pos + l3;
+            const arr = []; while (pos < e3) arr.push(varint(buf, e3));
+            if (f3 === 2) tags = arr; else if (f3 === 4) geom = arr;
+          }
+          feats.push({ tags, geom, type });
+        }
+        pos = e2;
+      }
+      for (const ft of feats) {
+        if (ft.type !== 2) continue;
+        const props = {};
+        for (let i = 0; i + 1 < ft.tags.length; i += 2) props[keys[ft.tags[i]]] = vals[ft.tags[i + 1]];
+        const lines = []; let x = 0, y = 0, cur = null, i = 0;
+        while (i < ft.geom.length) {
+          const cmd = ft.geom[i] & 7, cnt = ft.geom[i] >> 3; i++;
+          for (let c = 0; c < cnt && cmd !== 7; c++) {
+            const dx = ft.geom[i++], dy = ft.geom[i++];
+            x += (dx >> 1) ^ -(dx & 1); y += (dy >> 1) ^ -(dy & 1);
+            if (cmd === 1) { cur = [[x, y]]; lines.push(cur); } else cur?.push([x, y]);
+          }
+        }
+        out.push({ layer: name, extent, props, lines });
+      }
+      pos = lend;
+    } else if (t === 0) varint(buf, end0); else if (t === 1) pos += 8; else if (t === 5) pos += 4; else break;
+  }
+  return out;
+}
+
+const tileOf = (lat, lon, z) => {
+  const n = 2 ** z, x = (lon + 180) / 360 * n, r = lat * Math.PI / 180;
+  const y = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n;
+  return [x, y];
+};
+
+async function flowSweep(env, opt = {}) {
+  if (!env.TOMTOM_KEY) return { error: "TOMTOM_KEY not set" };
+  const z = opt.zoom || 10;
+  const pts = await flowPoints(env);
+  // Which tiles hold zone points, and where each point sits inside its tile.
+  const tiles = new Map();
+  for (const p of pts) {
+    const [fx, fy] = tileOf(p[2], p[3], z), tx = Math.floor(fx), ty = Math.floor(fy), k = `${tx}/${ty}`;
+    if (!tiles.has(k)) tiles.set(k, { tx, ty, pts: [] });
+    tiles.get(k).pts.push({ p, u: fx - tx, v: fy - ty });
+  }
+  const mPerUnit = 40075016 * Math.cos(36 * Math.PI / 180) / 2 ** z;   // metres per tile width here
+  const readings = [];   // [road, mp, heading(deg), level]
+  let nTiles = 0, nLines = 0, sampleProps = null, errs = [];
+  for (const [k, t] of [...tiles].slice(0, opt.limit || 99)) {
+    const r = await fetch(`https://api.tomtom.com/traffic/map/4/tile/flow/relative/${z}/${t.tx}/${t.ty}.pbf?key=${encodeURIComponent(String(env.TOMTOM_KEY).trim())}&roadTypes=[0,1,2]`);
+    if (!r.ok) { errs.push(`${k} ${r.status} ${(await r.text()).slice(0, 80)}`); continue; }
+    nTiles++;
+    const feats = mvtLines(new Uint8Array(await r.arrayBuffer())).filter(f => f.props.traffic_level != null);
+    nLines += feats.length;
+    if (!sampleProps && feats[0]) sampleProps = feats[0].props;
+    for (const q of t.pts) {
+      const best = new Map();   // heading bucket (0..7) → {d, level, hd}
+      for (const f of feats) {
+        const ex = f.extent, px = q.u * ex, py = q.v * ex, lim = FLOW_NEAR_M / mPerUnit * ex;
+        for (const ln of f.lines) for (let i = 0; i + 1 < ln.length; i++) {
+          const [ax, ay] = ln[i], [bx, by] = ln[i + 1];
+          if (Math.min(ax, bx) > px + lim || Math.max(ax, bx) < px - lim || Math.min(ay, by) > py + lim || Math.max(ay, by) < py - lim) continue;
+          const dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy || 1;
+          const s = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L));
+          const d = Math.hypot(ax + s * dx - px, ay + s * dy - py);
+          if (d > lim) continue;
+          const hd = (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360;   // compass heading of travel
+          const bk = Math.round(hd / 45) % 8;
+          if (!best.has(bk) || d < best.get(bk).d) best.set(bk, { d, level: Number(f.props.traffic_level), hd });
+        }
+      }
+      for (const b of best.values()) readings.push([q.p[0], q.p[1], Math.round(b.hd), Math.round(b.level * 100) / 100]);
+    }
+  }
+  // Per road + direction of travel: runs of slow points.
+  const dirOf = (road, hd) => NS_ROADS.has(road) ? (hd > 90 && hd < 270 ? "Southbound" : "Northbound") : (hd < 180 ? "Eastbound" : "Westbound");
+  const by = new Map();
+  for (const [rd, mp, hd, lv] of readings) {
+    const k = `${rd}|${dirOf(rd, hd)}`;
+    if (!by.has(k)) by.set(k, new Map());
+    const m = by.get(k); m.set(mp, Math.min(m.has(mp) ? m.get(mp) : 9, lv));
+  }
+  const runs = [];
+  for (const [k, m] of by) {
+    const [road, dir] = k.split("|"), mps = [...m.keys()].sort((a, b) => a - b);
+    let cur = null;
+    for (const mp of mps) {
+      const slow = m.get(mp) <= FLOW_SLOW;
+      if (slow && cur && mp - cur.to <= 0.5) { cur.to = mp; cur.min = Math.min(cur.min, m.get(mp)); cur.sum += m.get(mp); cur.n++; continue; }
+      if (cur && cur.to - cur.from >= FLOW_MIN_MI - 0.01) runs.push(cur);
+      cur = slow ? { road, dir, from: mp, to: mp, min: m.get(mp), sum: m.get(mp), n: 1 } : null;
+    }
+    if (cur && cur.to - cur.from >= FLOW_MIN_MI - 0.01) runs.push(cur);
+  }
+  for (const r of runs) { r.avg = Math.round(r.sum / r.n * 100) / 100; delete r.sum; }
+  return { tiles: tiles.size, read: nTiles, lines: nLines, points: pts.length, readings: readings.length,
+    directions: [...by.keys()].length, runs, sampleProps, errs: errs.slice(0, 3),
+    ...(opt.dry ? { sample: readings.slice(0, 12) } : {}) };
 }
 
 // ---------- Camera patrol (Google Gemini, free tier) ----------

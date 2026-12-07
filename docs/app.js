@@ -126,9 +126,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const maybes = c => sup ? c.possible.some(r => groupRoutes.has(r)) : c.possible.includes(me.route);
     const crashes = (data.crashes || []).sort((a, b) => b.reported - a.reported);
 
-    const mine = crashes.filter(hits);
-    const maybe = crashes.filter(c => !hits(c) && maybes(c));
-    const other = crashes.filter(c => !hits(c) && !maybes(c) &&
+    // Fatalities warn every nearby zone, so they show at the top even when they're on another zone.
+    const near = c => c.fatal && (sup ? (c.nearby || []).some(r => groupRoutes.has(r)) : (c.nearby || []).includes(me.route));
+    const fatalNear = crashes.filter(near);
+    const mine = [...fatalNear, ...crashes.filter(c => hits(c) && !near(c))];
+    const maybe = crashes.filter(c => !hits(c) && !near(c) && maybes(c));
+    const other = crashes.filter(c => !hits(c) && !maybes(c) && !near(c) &&
       [...c.routes, ...c.possible].some(r => groupRoutes.has(r) || r.startsWith(g.id)));
 
     $("mine").innerHTML = mine.length ? mine.map(c => card(c, "")).join("") :
@@ -146,16 +149,18 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (nOther) parts.push(`${nOther} other incident${nOther > 1 ? "s" : ""}`);
     $("sign").classList.toggle("alert", nCrash > 0);
     $("sign").classList.toggle("warn", !nCrash && (nOther > 0 || maybe.length > 0));
-    $("stext").textContent = parts.length ? `${parts.join(" + ")} on your route` : maybe.length ? "Possible incident nearby – check below" : "All clear";
+    $("stext").textContent = fatalNear.length ? "☠️ Fatality reported nearby" : parts.length ? `${parts.join(" + ")} on your route` : maybe.length ? "Possible incident nearby – check below" : "All clear";
     // The worker checks DriveNC every minute; show when this phone last got the list.
     const t = new Date();
     $("checked").textContent = `Updated ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · refreshes every 30 seconds`;
 
     // Alert on crashes we haven't seen (skip the very first load).
-    const alertIds = [...mine, ...maybe].map(c => c.id);
+    const alertIds = [...mine, ...maybe].map(c => c.id).concat(fatalNear.map(c => c.id + ":fatal"));
     if (seen) {
+      const newFatal = fatalNear.find(c => !seen.has(c.id + ":fatal"));   // always alarms, whatever the settings
       const fresh = [...mine, ...maybe].filter(c => !seen.has(c.id) && wants(c));
-      if (fresh.length) alarm(fresh[0], mine.includes(fresh[0]));
+      if (newFatal) alarm(newFatal, true, true);
+      else if (fresh.length) alarm(fresh[0], mine.includes(fresh[0]));
     }
     seen = new Set([...(seen || []), ...alertIds]);
   }
@@ -187,7 +192,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const k = c.kind || "crash";
     const typePill = k === "crash" ? "" : `<span class="pill ${k}">${esc(KINDS[k] || k)}</span>`;
     return `<article class="card ${kind} k-${k}">
-      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
+      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
@@ -308,14 +313,17 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   $("vidClose").addEventListener("click", () => { clearInterval(vidTimer); stopLive(); $("vid").hidden = true; $("vidImg").removeAttribute("src"); });
 
   // ---------- alerting ----------
+  let voiceReady = false;
   function unlockAudio() {
     try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch {}
+    // Phones only allow speech after a tap; a silent word on the first tap unlocks the voice for later.
+    if (!voiceReady) try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); voiceReady = true; } catch {}
   }
   // Loud two-tone warning siren (like an emergency vehicle "hi-lo"), played until acknowledged.
   let sirenTimer = null, sirenStop = null;
   function siren(ms) {
     if (!audio) return;
-    stopSiren();
+    stopTone();
     const out = audio.createDynamicsCompressor();          // keeps it as loud as possible without distorting
     out.threshold.value = -6; out.ratio.value = 12;
     const master = audio.createGain(); master.gain.value = 1;
@@ -332,25 +340,58 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     oscs.forEach(o => { o.start(t0); o.stop(end); });
     sirenStop = () => { oscs.forEach(o => { try { o.stop(); } catch {} }); try { master.disconnect(); } catch {} };
   }
-  function stopSiren() { if (sirenStop) sirenStop(); sirenStop = null; clearTimeout(sirenTimer); try { navigator.vibrate?.(0); } catch {} }
+  function stopTone() { if (sirenStop) sirenStop(); sirenStop = null; }
+  function stopSiren() {
+    stopTone(); clearTimeout(sirenTimer); clearTimeout(fatalTimer); fatalOn = false;
+    try { speechSynthesis.cancel(); } catch {}
+    try { navigator.vibrate?.(0); } catch {}
+  }
+  // FATALITY: siren bursts alternating with a spoken "Fatality detected", for up to a minute.
+  let fatalOn = false, fatalTimer = null;
+  function say(text) {
+    return new Promise(res => {
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        u.rate = 0.9; u.pitch = 0.8; u.volume = 1; u.lang = "en-US";
+        u.onend = u.onerror = res;
+        speechSynthesis.cancel(); speechSynthesis.speak(u);
+        setTimeout(res, 4000);           // don't hang if the phone has no voice
+      } catch { res(); }
+    });
+  }
+  function fatalAlarm() {
+    stopSiren(); fatalOn = true;
+    const until = Date.now() + 60000;
+    const cycle = async () => {
+      if (!fatalOn || Date.now() > until) return stopSiren();
+      siren(2700);
+      fatalTimer = setTimeout(async () => {
+        if (!fatalOn) return;
+        await say("Fatality detected.");
+        if (fatalOn) fatalTimer = setTimeout(cycle, 300);
+      }, 2800);
+    };
+    cycle();
+  }
 
-  function alarm(c, sure) {
+  function alarm(c, sure, fatal) {
     unlockAudio();
-    siren(60000);                                           // up to a minute, or until "Got it" is tapped
-    try { navigator.vibrate?.(Array(30).fill([700, 300]).flat()); } catch {}
-    showAlarm(c, sure);
-    sirenTimer = setTimeout(stopSiren, 60000);
+    if (fatal) fatalAlarm();
+    else { siren(60000); sirenTimer = setTimeout(stopSiren, 60000); }   // up to a minute, or until "Got it" is tapped
+    try { navigator.vibrate?.(Array(30).fill(fatal ? [1000, 200] : [700, 300]).flat()); } catch {}
+    showAlarm(c, sure, fatal);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
-        new Notification(sure ? "Crash on your route" : "Possible crash on your road",
+        new Notification(fatal ? "☠️ FATALITY DETECTED" : sure ? "Crash on your route" : "Possible crash on your road",
           { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: true });
       }
     } catch {}
   }
-  function showAlarm(c, sure) {
-    const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
+  function showAlarm(c, sure, fatal) {
+    const where = [c.road !== "Unknown road" ? c.road : null, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ") || "Location not heard yet";
     const what = (KINDS[c.kind || "crash"] || "Crash").toUpperCase();
-    $("alarmTitle").textContent = sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
+    $("alarm").classList.toggle("fatal", !!fatal);
+    $("alarmTitle").textContent = fatal ? "☠️ FATALITY DETECTED" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
     $("alarmNav").innerHTML = audioHtml(c) + navLinks(c);
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.desc || "";

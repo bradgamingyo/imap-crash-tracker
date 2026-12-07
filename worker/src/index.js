@@ -9,7 +9,7 @@
 //   VAPID_PRIVATE_JWK  (Secret)  private push key (matches VAPID_PUBLIC below)
 //   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
-import { GROUPS, ALL_ROUTES, ALIASES, isCrash, kindOf, KINDS, matchEvent, parseScanner, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
@@ -133,6 +133,8 @@ async function poll(env) {
     locs[String(ev.ID)] = ev.mp != null ? { road: ev.RoadwayName, mp: ev.mp } : await nearestMarker(ev);
   }));
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
+  // Fatalities warn every zone in the area, not just the zone it's on.
+  crashes.forEach((c, i) => { if (c.fatal) c.nearby = nearbyRoutes(c, raw[i].area); });
   // Attach the nearest working NCDOT traffic cameras to each crash.
   const cams = await loadCameras(env);
   for (const c of crashes) c.cams = nearestCameras(cams, c);
@@ -151,14 +153,25 @@ async function poll(env) {
     const targets = nowClosed ? [...c.routes, ...c.possible] : fresh;
     const weekendOk = isWeekendNow() && blocksLanes(c);
     const held = new Set();   // weekend routes not alerted yet (may qualify later)
+    // FATALITY: one urgent alert to every nearby zone and its supervisors (once per incident,
+    // and not again if another source already reported the same fatality).
+    const fatalTo = new Set();
+    const fatalDup = Object.entries(alerted).some(([id, a]) => id !== key && a.fatal &&
+      ((a.lat != null && Number.isFinite(c.lat) && c.lat && km(a.lat, a.lon, c.lat, c.lon) < 3) || (a.road && a.road === c.road && !c.lat)) &&
+      Math.abs((a.t || 0) - (c.reported || 0)) < 90 * 60000);
+    if (c.fatal && !before.fatal && !fatalDup) {
+      for (const rid of c.nearby) { fatalTo.add(rid); sends.push({ rid, msg: fatalMessage(rid, c) }); }
+      for (const g of new Set(c.nearby.map(r => r.split("-")[0]))) sends.push({ rid: `${g}-all`, msg: fatalMessage(`${g}-all`, c) });
+    }
     for (const rid of new Set(targets)) {
+      if (fatalTo.has(rid)) continue;   // already got the fatality alert
       // Weekend crews: only on Sat/Sun, and only when lanes are blocked or the road is closed.
       if (rid.startsWith("wk-") && !weekendOk) { held.add(rid); continue; }
       sends.push({ rid, msg: message(rid, c, c.possible.includes(rid), nowClosed) });
     }
     // Supervisors: one alert per crash for the group.
     const groups = new Set([...c.routes, ...c.possible].map(rid => rid.split("-")[0]));
-    if (!alerted[key]) for (const g of groups) {
+    if (!alerted[key] && !fatalTo.size) for (const g of groups) {
       if (g === "wk" && !weekendOk) continue;
       if ([...c.routes, ...c.possible].filter(r => r.startsWith(g + "-")).every(dupOf)) continue;   // already sent from another source
       sends.push({ rid: `${g}-all`, msg: message(`${g}-all`, c, !c.routes.length, false) });
@@ -170,6 +183,8 @@ async function poll(env) {
       lon: Number.isFinite(c.lon) ? Math.round(c.lon * 1e4) / 1e4 : null,
       t: c.reported || 0,
       kind: c.kind,
+      fatal: !!(before.fatal || c.fatal),
+      road: c.road,
     };
   }
   const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
@@ -204,6 +219,17 @@ function message(rid, c, maybe, closure) {
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
   return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
+}
+
+function fatalMessage(rid, c) {
+  const where = [c.road !== "Unknown road" ? c.road : null, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ") || "location not heard yet";
+  const route = ALL_ROUTES.find(r => r.id === rid);
+  const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed). " : "";
+  return {
+    title: `☠️ FATALITY DETECTED – ${where}`,
+    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${c.desc ? `\n${c.desc}` : ""}`,
+    url: APP_URL, tag: `fatal-${c.id}`, kind: "crash", fatal: true,
+  };
 }
 
 // Send each alert to every phone signed up for that zone.
@@ -393,15 +419,18 @@ async function bcfyPoll(env) {
         ID: `scan-${c.groupId}-${c.ts}`, source: "Scanner – unconfirmed", kind: hit.kind,
         EventType: "accidentsAndIncidents", EventSubType: hit.kind,
         RoadwayName: hit.road, DirectionOfTravel: hit.dir,
-        Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : " — no mile marker heard"}`,
+        Description: `Radio dispatch (${c.display || c.grouping || c.groupId}): "${text.slice(0, 280)}"${hit.mp != null ? "" : hit.road ? " — no mile marker heard" : " — no road heard"}`,
         County: "", Latitude: lat, Longitude: lon, Reported: c.ts, LastUpdated: c.ts,
-        LanesAffected: "", IsFullClosure: false, mp: hit.mp,
+        LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, area: "g1",   // Forsyth channel → Triad zones
         audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId }],
       };
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
       const same = list.find(e => e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp && Math.abs(e.Reported - ev.Reported) < 600);
       if (!same) list.push(ev);
-      else if (!(same.audio || []).some(a => a.url === c.url)) same.audio = [...(same.audio || []), ...ev.audio].slice(0, 4);   // keep the repeat broadcasts too
+      else {
+        if (!(same.audio || []).some(a => a.url === c.url)) same.audio = [...(same.audio || []), ...ev.audio].slice(0, 4);   // keep the repeat broadcasts too
+        if (ev.fatal && !same.fatal) { same.fatal = true; same.Description = ev.Description; }   // later update: "10-50 F"
+      }
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }

@@ -11,7 +11,7 @@ self.addEventListener("push", (e) => {
     tag: d.tag || undefined,
     renotify: true,
     requireInteraction: true,
-    vibrate: [400, 150, 400, 150, 400],
+    vibrate: d.fatal ? [1000, 200, 1000, 200, 1000, 200, 1000] : [400, 150, 400, 150, 400],
     data: { url: d.url || "./" },
   }));
 });

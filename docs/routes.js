@@ -192,6 +192,19 @@ function inBox(b, lat, lon) {
 // possible = road matches and it's in the area, but the report gave no mile marker
 // `loc` (optional) = { road, mp } from the nearest NCDOT mile-marker sign to the crash's
 // coordinates. It beats text parsing, since DriveNC descriptions usually name cross streets.
+// Zones to warn about a fatality: every zone in the area(s) the crash is in.
+// Area = the groups of the matched zones, else the area box around the crash, else the reporting area (scanner).
+export function nearbyRoutes(c, area) {
+  const gs = new Set([...c.routes, ...c.possible].map(r => r.split("-")[0]).filter(g => g !== "wk"));
+  if (!gs.size && Number.isFinite(c.lat) && c.lat) for (const g of GROUPS) if (!g.weekend && g.box && inBox(g.box, c.lat, c.lon)) gs.add(g.id);
+  if (!gs.size && area) gs.add(area);
+  const out = GROUPS.filter(g => gs.has(g.id)).flatMap(g => g.routes.map(r => r.id));
+  // Weekend crews only on weekends: those whose road is the crash's road, or in the same area box.
+  if (isWeekendNow()) for (const r of (GROUPS.find(g => g.weekend)?.routes || []))
+    if ([...c.routes, ...c.possible].includes(r.id) || r.seg.some(([rd]) => rd === c.road)) out.push(r.id);
+  return [...new Set(out)];
+}
+
 export function matchEvent(ev, loc) {
   const text = `${ev.RoadwayName || ""} ${ev.Description || ""} ${ev.Comment || ""}`;
   const named = roadsIn(ev.RoadwayName || "");
@@ -232,6 +245,8 @@ export function matchEvent(ev, loc) {
     mpFrom: loc && loc.mp === mp ? "sign" : mp != null ? "text" : null,
     source: ev.source || "DriveNC",
     kind: ev.kind || kindOf(ev) || "crash",
+    fatal: !!ev.fatal || isFatal(`${ev.Description || ""} ${ev.Comment || ""}`),
+    nearby: [],
     audio: Array.isArray(ev.audio) ? ev.audio.filter(a => /^https:\/\/calls\.broadcastify\.com\//.test(a.url || "")) : undefined,
     routes, possible,
   };
@@ -246,9 +261,14 @@ const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
 const SCAN_MP = /\b(?:mile[\s-]*(?:marker|post)|mm|yard[\s-]*marker|exit)\s*#?\s*(\d{1,3})\b/i;
 
+// Fatality words: "10-50 F", "10-50 Frank", "ten-fifty frank", "fatality", "fatal" (not "non-fatal").
+const FATAL_RE = /\b(?:10[\s-]?50|1050|ten[\s-]?fifty)[\s-]*(?:f|frank|fatal(?:ity)?)\b|(?<!non[\s-]?)\bfatal(?:ity|ities)?\b/i;
+export function isFatal(text) { return FATAL_RE.test(String(text || "")); }
+
 export function parseScanner(text) {
   const t = String(text || "");
-  const kind = SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
+  const fatal = isFatal(t);
+  const kind = fatal || SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
   if (!kind) return null;
   const ours = new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)));
   let road = null, dir = "";
@@ -267,7 +287,8 @@ export function parseScanner(text) {
     dir = { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[d[0]] || "";
     break;
   }
-  if (!road) return null;
-  const mm = SCAN_MP.exec(t);
-  return { kind, road, dir, mp: mm ? parseInt(mm[1], 10) : null };
+  // A fatality is always reported, even when no road was heard (nearby zones still get warned).
+  if (!road && !fatal) return null;
+  const mm = road ? SCAN_MP.exec(t) : null;
+  return { kind, road, dir, mp: mm ? parseInt(mm[1], 10) : null, fatal };
 }

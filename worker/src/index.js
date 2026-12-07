@@ -162,20 +162,6 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
-    if (url.pathname === "/api/voicegen") {
-      // Setup: make the alarm voice clips once with Gemini text-to-speech (signed with path "voicegen").
-      // ?g=0..7 does one group of 8 phrases (one Gemini request each; free tier allows ~10 a day).
-      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "voicegen")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
-      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
-      if (url.searchParams.get("reset") === "1") {
-        // Throw away every Gemini-made clip and saved recording (your own recordings need ADMIN_KEY, which isn't set).
-        for (let g = 0; g < Math.ceil(CLIPS.length / VOICE_GROUP); g++) { await env.KV.delete(`voicegrp:${g}`); await env.KV.delete(`voiceraw:${g}`); }
-        if (!env.ADMIN_KEY) await env.KV.delete("voicepack");
-        return new Response(JSON.stringify({ ok: true, reset: true }), { headers: { "Content-Type": "application/json" } });
-      }
-      const out = await voiceGen(env, Number(url.searchParams.get("g") || 0), url.searchParams.get("force") === "1").catch(e => ({ error: String(e?.message || e) }));
-      return new Response(JSON.stringify(out, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-    }
     if (url.pathname === "/api/patrol-test") {
       // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
@@ -455,109 +441,6 @@ async function camPatrol(env, known, forceSlot = null) {
   }
   if (added) await env.KV.put("camhits", JSON.stringify(saved.slice(-30)));
   return { events: saved, status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
-}
-
-// ---------- Alarm voice clips made once with Gemini text-to-speech ----------
-// Phones won't reliably speak with their built-in voice from a home-screen app, but they always play
-// audio the app loads itself. So each phrase is made once, saved in the voice pack, and the app strings
-// the clips together for every alert. No cost per alert.
-const TTS_MODELS = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"];
-const VOICE_GROUP = 8;
-const spokenClip = say => String(say).replace(/\s*\(.*\)\s*$/, "").trim();
-async function geminiSpeak(env, text) {
-  const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text }] }],
-    generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Charon" } } } } });
-  const errs = [];
-  for (const model of TTS_MODELS) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
-      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY || "").trim() }, body });
-    if (!r.ok) {
-      const t = (await r.text()).slice(0, 200);
-      errs.push(`${model}: ${r.status} ${t}`);
-      if (r.status === 429) break;   // out of free requests for today
-      continue;
-    }
-    const j = await r.json();
-    const part = (j.candidates?.[0]?.content?.parts || []).find(x => x.inlineData || x.inline_data);
-    const d = part?.inlineData || part?.inline_data;
-    if (!d?.data) { errs.push(`${model}: no audio`); continue; }
-    const bin = atob(d.data), bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const rate = Number((/rate=(\d+)/.exec(d.mimeType || d.mime_type || "") || [])[1] || 24000);
-    return { model, rate, pcm: new Int16Array(bytes.buffer, 0, bytes.length >> 1) };
-  }
-  throw new Error(errs.join(" | "));
-}
-// Split one recording into phrases: the phrases are separated by the longest pauses in it.
-function splitPhrases(pcm, rate, want) {
-  const fr = Math.round(rate / 100), n = Math.floor(pcm.length / fr), en = new Float32Array(n);
-  for (let f = 0; f < n; f++) { let a = 0; for (let i = f * fr; i < (f + 1) * fr; i++) a += Math.abs(pcm[i]); en[f] = a / fr; }
-  let peak = 0; for (const v of en) peak = Math.max(peak, v);
-  // Sound runs (10 ms frames above 3% of the loudest), ignoring blips under 80 ms.
-  let runs = [], start = -1;
-  for (let f = 0; f <= n; f++) {
-    const loud = f < n && en[f] > peak * 0.03;
-    if (loud && start < 0) start = f;
-    if (!loud && start >= 0) { runs.push([start, f]); start = -1; }
-  }
-  runs = runs.filter(([a, b]) => b - a >= 8);
-  if (runs.length < want) return null;
-  // Keep the (want - 1) widest gaps as phrase boundaries; merge everything else.
-  const gaps = runs.slice(1).map((r, i) => ({ i, w: r[0] - runs[i][1] })).sort((x, y) => y.w - x.w).slice(0, want - 1).map(x => x.i).sort((x, y) => x - y);
-  const segs = []; let from = 0;
-  for (const gi of [...gaps, runs.length - 1]) { segs.push([runs[from][0], runs[gi][1]]); from = gi + 1; }
-  if (segs.length !== want) return null;
-  return segs.map(([a, b]) => pcm.subarray(Math.max(0, (a - 6) * fr), Math.min(pcm.length, (b + 10) * fr)));
-}
-// Keep the last recording of each group so splitting can be retried without using another request.
-// 24 kHz → 16 kHz mono WAV, peak-normalized, as base64.
-function clipWav(pcm, rate) {
-  const outRate = 16000, len = Math.floor(pcm.length * outRate / rate), out = new Int16Array(len);
-  let peak = 1; for (const v of pcm) peak = Math.max(peak, Math.abs(v));
-  const g = Math.min(4, 29000 / peak);
-  for (let i = 0; i < len; i++) {
-    const x = i * rate / outRate, k = Math.floor(x), t = x - k;
-    const v = (pcm[k] || 0) * (1 - t) + (pcm[k + 1] || 0) * t;
-    out[i] = Math.max(-32767, Math.min(32767, Math.round(v * g)));
-  }
-  const buf = new ArrayBuffer(44 + len * 2), dv = new DataView(buf);
-  const w = (o, s) => [...s].forEach((ch, i) => dv.setUint8(o + i, ch.charCodeAt(0)));
-  w(0, "RIFF"); dv.setUint32(4, 36 + len * 2, true); w(8, "WAVE"); w(12, "fmt "); dv.setUint32(16, 16, true);
-  dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, outRate, true); dv.setUint32(28, outRate * 2, true);
-  dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, "data"); dv.setUint32(40, len * 2, true);
-  new Int16Array(buf, 44).set(out);
-  return toBase64(new Uint8Array(buf));
-}
-async function voiceGen(env, g, force) {
-  if (!env.GEMINI_KEY) return { error: "GEMINI_KEY not set" };
-  const group = CLIPS.slice(g * VOICE_GROUP, (g + 1) * VOICE_GROUP);
-  const groups = Math.ceil(CLIPS.length / VOICE_GROUP);
-  if (!group.length) return { error: `no group ${g}`, groups };
-  const done = (await env.KV.get(`voicegrp:${g}`, "json")) || {};
-  if (!force && group.every(([k]) => done[k])) return { ok: true, note: `group ${g} already done`, groups };
-  const lines = group.map(([, say]) => spokenClip(say));
-  // Only the phrases themselves: any instructions in the text get read out loud by the speech model.
-  const prompt = lines.map(l => `${l.charAt(0).toUpperCase()}${l.slice(1)}.`).join("\n\n");
-  let rec = await env.KV.get(`voiceraw:${g}`, "json");
-  if (!rec || force || rec.lines?.join("|") !== lines.join("|")) {
-    const r = await geminiSpeak(env, prompt);
-    rec = { model: r.model, rate: r.rate, lines, pcm: toBase64(new Uint8Array(r.pcm.buffer, r.pcm.byteOffset, r.pcm.byteLength)) };
-    await env.KV.put(`voiceraw:${g}`, JSON.stringify(rec), { expirationTtl: 86400 * 3 });
-  }
-  const bin = atob(rec.pcm), raw = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) raw[i] = bin.charCodeAt(i);
-  const { model, rate } = rec, pcm = new Int16Array(raw.buffer, 0, raw.length >> 1);
-  const parts = splitPhrases(pcm, rate, lines.length);
-  const secs = parts ? parts.map(p => Math.round(p.length / rate * 10) / 10) : [];
-  // Each phrase is a few words: anything over 4 seconds means the split went wrong (or extra words were read).
-  if (!parts || secs.some(x => x > 4 || x < 0.25)) {
-    await env.KV.delete(`voiceraw:${g}`);   // make a fresh recording next time
-    return { error: `Recording didn't split cleanly into ${lines.length} phrases.`, model, seconds: secs, total: Math.round(pcm.length / rate) };
-  }
-  const out = {};
-  group.forEach(([k], i) => { out[k] = clipWav(parts[i], rate); });
-  await env.KV.put(`voicegrp:${g}`, JSON.stringify(out));
-  return { ok: true, model, group: g, made: Object.keys(out), seconds: parts.map(p => Math.round(p.length / rate * 10) / 10), groups };
 }
 
 function message(rid, c, maybe, closure) {

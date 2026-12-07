@@ -161,6 +161,13 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/patrol-test") {
+      // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0)).catch(e => ({ status: "error " + (e?.message || e) }));
+      return new Response(JSON.stringify({ status: r.status, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/transcribe") {
       // Setup/debug: transcribe one Broadcastify call clip (signed with path "tx:<url>").
       const u = String(url.searchParams.get("u") || "");
@@ -353,16 +360,16 @@ function patrolCams(list) {
     return ok;
   }).sort((a, b) => a.id - b.id);
 }
-async function camPatrol(env, known) {
+async function camPatrol(env, known, forceSlot = null) {
   const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < PATROL_TTL_MIN * 60000);
   if (!env.GEMINI_KEY) return { events: saved, status: "off (GEMINI_KEY not set)" };
-  if (!bcfyOnShift()) return { events: saved, status: "off shift" };
+  if (!bcfyOnShift() && forceSlot == null) return { events: saved, status: "off shift" };
   const cams = patrolCams(await loadCameras(env));
   const batches = Math.ceil(cams.length / PATROL_PER_REQ);
   // Which batch this minute is: minutes 0..batches-1 of each 20-minute block (no saved cursor needed).
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date()).map(x => [x.type, x.value]));
-  const slot = (Number(p.hour) * 60 + Number(p.minute)) % PATROL_EVERY_MIN;
+  const slot = forceSlot != null ? forceSlot : (Number(p.hour) * 60 + Number(p.minute)) % PATROL_EVERY_MIN;
   if (slot >= batches) return { events: saved, status: `${cams.length} cameras, next sweep in ${PATROL_EVERY_MIN - slot} min` };
   // Skip cameras right next to an incident we already know about.
   const near = cam => known.some(c => Number.isFinite(c.lat) && km(c.lat, c.lon, cam.lat, cam.lon) < 1.5);

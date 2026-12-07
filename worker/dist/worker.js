@@ -1595,6 +1595,20 @@ async function geminiTranscribe(env, clips) {
   throw new Error(err || "no Gemini model");
 }
 
+// Fire radio codes: we don't know Forsyth Fire's code list, so every code heard there is counted with a few
+// example calls (kept in the scanner state, no extra saves). Reviewed later to teach the scanner what they mean.
+function fireLearn(st, text) {
+  const f = st.fire || (st.fire = { since: Date.now(), codes: {} });
+  for (const m of String(text).matchAll(/\b(10[\s-]\d{1,3}(?:[\s-][A-Z]\b)?|signal[\s-]\d{1,3}|code[\s-]\d{1,2}|(?:MVA|MVC|PI|PD|ALS|BLS|CVA|DOA|PIA|ROC)\b)/gi)) {
+    const k = m[1].toUpperCase().replace(/\s+/g, "-");
+    const e = f.codes[k] || (f.codes[k] = { n: 0, ex: [] });
+    e.n++;
+    if (e.ex.length < 4 && !e.ex.includes(text.slice(0, 160))) e.ex.push(text.slice(0, 160));
+  }
+  const keys = Object.keys(f.codes);
+  if (keys.length > 80) keys.sort((a, b) => f.codes[a].n - f.codes[b].n).slice(0, keys.length - 80).forEach(k => delete f.codes[k]);
+}
+
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
   if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–9:30 PM)";
@@ -1670,6 +1684,7 @@ async function bcfyPoll(env) {
     const text = texts.get(c) || "";
     if (!text) continue;
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
+    if (/^12693-/.test(c.groupId)) fireLearn(st, text);   // collect fire radio's codes to learn them
     if (IMAP_DISPATCH.has(c.groupId)) { if (!IMAP_SKIP_RE.test(text)) notes.push(imapNote(c, text)); continue; }
     const hit = parseScanner(text, { codes: /^7118-/.test(c.groupId) });   // VIPER = Highway Patrol / IMAP: use the 10-code card
     if (hit) found.push({ c, hit, text });

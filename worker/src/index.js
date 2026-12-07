@@ -10,7 +10,7 @@
 //   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
 import { CLIPS } from "../../docs/voice.js";
-import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, scannerRoad, hasStreetAddress, isCrashTalk, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
@@ -72,7 +72,7 @@ export default {
           return new Response(JSON.stringify({ ok: true, model, bytes: bytes.length, head: [...bytes.slice(0, 4)], textOk: /^[\w .,'’:\-–]+$/.test(text) }), { headers: cors });
         } catch (e) { return new Response(JSON.stringify({ ok: false, error: e.message }), { headers: cors }); }
       }
-      if (!text || !/^[\w .,'’:\-–]+$/.test(text)) return new Response("bad text", { status: 400, headers: cors });
+      if (!text || /[<>{}\\]/.test(text)) return new Response("bad text", { status: 400, headers: cors });
       const cache = caches.default, key = new Request(`https://say.cache/${encodeURIComponent(text)}`);
       const hit = await cache.match(key);
       if (hit) { const h = new Headers(hit.headers); Object.entries(cors).forEach(([k, v]) => h.set(k, v)); return new Response(hit.body, { headers: h }); }
@@ -452,6 +452,7 @@ async function bcfyProxy(url, env) {
 // Fire/EMS dispatch channels only (no police). Group IDs are "{system}-{talkgroup}".
 const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD)
+  "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
 ];
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
@@ -479,7 +480,7 @@ async function bcfyPoll(env) {
   const calls = (body.calls || []).filter(c => !st.pos.last || c.ts > st.pos.last);
   st.count += calls.length;
   if (body.lastPos && body.lastPos !== st.pos.last) { st.pos = { last: body.lastPos }; dirty = true; }
-  const found = [];
+  const found = [], followups = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
   for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, BCFY_MAX_PER_RUN)) {
     try {
@@ -495,11 +496,27 @@ async function bcfyPoll(env) {
       st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
       const hit = parseScanner(text);
       if (hit) found.push({ c, hit, text });
+      else if (isCrashTalk(text)) followups.push({ c, text });   // e.g. "MVA ... 5500 Reidsville Road" (no highway)
     } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); dirty = true; }
   }
-  if (found.length) {
+  if (found.length || followups.length) {
     const list = ((await env.KV.get("scanner", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
-    for (const { c, hit, text } of found) {
+    // A page with no location ("MVA, rollover, entrapment") is usually followed within a few minutes by
+    // the dispatcher giving the location. Link them: fill in the road, or drop it if it's a street address.
+    const linkTo = c => list.find(e => !e.RoadwayName && !e.offRoute && c.ts - e.Reported >= 0 && c.ts - e.Reported < 240);
+    for (const f of [...found.map(x => ({ c: x.c, text: x.text, hit: x.hit })), ...followups]) {
+      const e = linkTo(f.c);
+      if (!e || f.c.ts === e.Reported) continue;
+      const at = f.hit?.road ? { road: f.hit.road, dir: f.hit.dir, mp: f.hit.mp } : scannerRoad(f.text);
+      if (at) {
+        e.RoadwayName = at.road; e.DirectionOfTravel = at.dir; e.mp = at.mp;
+        if (at.mp != null) { const pt = await markerPoint(at.road, at.mp); if (pt) { e.Latitude = pt.lat; e.Longitude = pt.lon; } }
+        e.Description = e.Description.replace(/ — no road heard$/, "") + ` / "${f.text.slice(0, 200)}"`;
+        f.linked = true;
+      } else if (hasStreetAddress(f.text)) { e.offRoute = true; f.linked = true; }   // a street address: not our highway
+      if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId }].slice(0, 4); e.LastUpdated = f.c.ts; }
+    }
+    for (const { c, hit, text } of found.filter(x => !x.linked)) {
       let lat = null, lon = null;
       if (hit.mp != null) { const pt = await markerPoint(hit.road, hit.mp); if (pt) { lat = pt.lat; lon = pt.lon; } }
       const ev = {
@@ -512,7 +529,9 @@ async function bcfyPoll(env) {
         audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId }],
       };
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
-      const same = list.find(e => e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp && Math.abs(e.Reported - ev.Reported) < 600);
+      // (Pages with no road only merge with another no-road page within 2 minutes, and never with one found to be off our highways.)
+      const same = list.find(e => !e.offRoute && e.RoadwayName === ev.RoadwayName && e.kind === ev.kind && e.mp === ev.mp &&
+        Math.abs(e.Reported - ev.Reported) < (ev.RoadwayName ? 600 : 120));
       if (!same) list.push(ev);
       else {
         if (!(same.audio || []).some(a => a.url === c.url)) same.audio = [...(same.audio || []), ...ev.audio].slice(0, 4);   // keep the repeat broadcasts too
@@ -528,7 +547,9 @@ async function bcfyPoll(env) {
 
 async function scannerEvents(env) {
   const list = (await env.KV.get("scanner", "json")) || [];
-  return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000);
+  return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000 &&
+    !e.offRoute &&                                                     // location turned out to be a street address
+    (e.RoadwayName || Date.now() - e.Reported * 1000 > 150000));      // no road yet: wait 2½ min for the location call
 }
 
 // Coordinates of a mile-marker sign (for scanner reports, which give a mile marker but no GPS).

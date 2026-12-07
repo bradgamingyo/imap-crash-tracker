@@ -278,15 +278,10 @@ export function isFatal(text) { return FATAL_RE.test(String(text || "")); }
 const ENTRAP_RE = /\b(?:entrap(?:ment|ped)?|trapped|pinned(?:[\s-]?in)?|pin[\s-]?in|extricat(?:e|ion|ing))\b/i;
 export function isEntrapment(text) { return ENTRAP_RE.test(String(text || "")); }
 
-export function parseScanner(text) {
+// Road, direction and mile marker heard in a transcript (only our roads), or null.
+export function scannerRoad(text) {
   const t = String(text || "");
-  const fatal = isFatal(t);
-  const entrap = !fatal && isEntrapment(t);
-  // A vehicle fire only counts when it's on one of our roads (checked below).
-  const kind = fatal || entrap ? "crash" : isVehicleFire(t) ? "fire" : SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
-  if (!kind) return null;
   const ours = new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)));
-  let road = null, dir = "";
   for (const m of t.matchAll(SCAN_ROAD)) {
     const prefix = (m[1] || "").toLowerCase().replace(/[.\s]/g, "");
     const num = parseInt(m[2], 10);
@@ -297,13 +292,28 @@ export function parseScanner(text) {
     if (num === 74 && /^(i|interstate)$/.test(prefix)) rd = "I-74";
     rd = ALIASES[rd] || rd;
     if (!ours.has(rd)) continue;
-    road = rd;
     const d = (m[3] || "").toLowerCase();
-    dir = { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[d[0]] || "";
-    break;
+    const mm = SCAN_MP.exec(t);
+    return { road: rd, dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[d[0]] || "", mp: mm ? parseInt(mm[1], 10) : null };
   }
-  // A fatality is always reported, even when no road was heard (nearby zones still get warned).
-  if (!road && !fatal && !entrap) return null;
-  const mm = road ? SCAN_MP.exec(t) : null;
-  return { kind, road, dir, mp: mm ? parseInt(mm[1], 10) : null, fatal, entrap };
+  return null;
+}
+// A street address ("5500 Reidsville Road") — means the call is somewhere off our highways.
+const ADDRESS_RE = /\b\d{2,5}\s+(?:block of\s+)?(?:[NSEW]\.?\s+|north\s+|south\s+|east\s+|west\s+)?[A-Za-z][A-Za-z'.-]*(?:\s+[A-Za-z][A-Za-z'.-]*){0,3}\s+(?:road|rd|street|st|drive|dr|lane|ln|court|ct|avenue|ave|boulevard|blvd|way|circle|cir|trail|trl|place|pl|parkway|pkwy|terrace|ter)\b/i;
+export const hasStreetAddress = t => ADDRESS_RE.test(String(t || ""));
+// Is this call about a crash at all (to link a follow-up call to the first alert)?
+export const isCrashTalk = t => isFatal(t) || isEntrapment(t) || isVehicleFire(t) || SCAN_CRASH.test(String(t || ""));
+
+export function parseScanner(text) {
+  const t = String(text || "");
+  const fatal = isFatal(t);
+  const entrap = !fatal && isEntrapment(t);
+  // A vehicle fire only counts when it's on one of our roads (checked below).
+  const kind = fatal || entrap ? "crash" : isVehicleFire(t) ? "fire" : SCAN_CRASH.test(t) ? "crash" : SCAN_DISABLED.test(t) ? "disabled" : SCAN_DEBRIS.test(t) ? "debris" : null;
+  if (!kind) return null;
+  const at = scannerRoad(t);
+  // Fatality / entrapment with no road yet: kept, the location usually comes in the next call.
+  if (!at && !fatal && !entrap) return null;
+  if (!at && hasStreetAddress(t)) return null;   // given a street address: not on our highways
+  return { kind, road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null, fatal, entrap };
 }

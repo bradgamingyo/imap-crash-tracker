@@ -1280,7 +1280,9 @@ function imapNote(c, text) {
   if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
   // Unit numbers said on the air: "P378", "P-378", "378", "3-7-8" (not mile markers, exits or 10-codes).
   const units = new Set();
-  const t2 = text.replace(/\b(\d)-(\d)-(\d)\b/g, "$1$2$3");
+  // Tags read phonetically ("Sam X-Ray Charles 5022") are license plates, not units: drop them first.
+  const PHON = "adam|alpha|boy|bravo|charles|charlie|david|delta|edward|echo|frank|foxtrot|george|golf|henry|hotel|ida|india|john|juliet|king|kilo|lincoln|lima|mary|mike|nora|november|ocean|oscar|paul|papa|queen|quebec|robert|romeo|sam|sierra|tom|tango|union|uniform|victor|william|whiskey|x-?ray|young|yankee|zebra|zulu";
+  const t2 = text.replace(new RegExp(`\\b(?:(?:${PHON})[\\s,-]+){1,6}[\\d\\s-]{2,8}\\b`, "gi"), " ").replace(/\b(\d)-(\d)-(\d)\b/g, "$1$2$3");
   for (const m of t2.matchAll(/(?<![\w-])(?<!mile marker |mile |mm |exit |the |marker |10 |ten )(?:[Pp][\s-]?)?(\d{3,4})\b(?!\s*(?:mile|mm|block))/g)) units.add(m[1]);
   return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], units: [...units], veh: vehicleIn(text),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
@@ -1298,7 +1300,7 @@ const CAD_TYPES = [
   ["Vehicle fire", /\b(?:vehicle|car|truck) fire\b|\bon fire\b|\bsmoking\b/i],
   ["Crash", /\b(?:10[\s-]?50|1050|crash|wreck|collision|mva|accident|rollover)\b/i],
   ["Debris", /\b(?:debris|object|ladder|mattress|tire in (?:the )?(?:road|lane)|load (?:spill|shift)|spill)\b/i],
-  ["Disabled vehicle", /\b(?:disabled|stalled|broke(?:n)? down|flat(?: tire)?|out of gas|no gas|jump|won'?t start|overheat\w*|abandoned|unoccupied)\b/i],
+  ["Disabled vehicle", /\b(?:disabled|stalled|broke(?:n)? down|flat(?: tire)?|out of gas|no gas|jump|won'?t start|overheat\w*|abandoned|unoccupied|on the (?:right|left) shoulder)\b/i],
   ["Traffic control", /\b(?:traffic control|lane closure|close (?:the )?lane|block(?:ing)? (?:a |the )?lane|shift|queue)\b/i],
   ["Motorist assist", /\b(?:assist|motorist|stranded|pedestrian|walking)\b/i],
 ];

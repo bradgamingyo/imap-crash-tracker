@@ -268,7 +268,7 @@ function matchEvent(ev, loc) {
 // ---------- scanner (radio dispatch) transcripts ----------
 // Turns a dispatch transcript like "Engine 12, MVA with injuries, I-40 westbound at mile marker 212"
 // into { kind, road, mp, dir } — or null if it isn't a highway incident we can place.
-const SCAN_CRASH = /\b((?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash))\b/i;
+const SCAN_CRASH = /\b((?:10|ten)[\s-]?(?:50|fifty)|1050|(?:car|vehicle|truck|auto) (?:vs\.?|versus)|personal injury|p\.?i\.? (?:accident|crash)|mva|m\.v\.a|motor vehicle (?:accident|crash|collision)|vehicle (?:accident|crash|collision)|wreck|crash|collision|rollover|roll[\s-]?over|overturn(?:ed)?|entrapment|extrication|pin[\s-]?in|tractor[\s-]?trailer (?:accident|crash))\b/i;
 const SCAN_DISABLED = /\b(disabled|stalled|broke(?:n)?[\s-]?down) (?:vehicle|car|truck|tractor[\s-]?trailer)\b/i;
 const SCAN_DEBRIS = /\b(debris|object in (?:the )?road(?:way)?|ladder in|tire in (?:the )?road|load (?:spill|shift)|spill(?:ed)? load)\b/i;
 const SCAN_ROAD = /\b(?:(i|interstate|u\.?s\.?|us|highway|hwy)[\s-]*)?(40|85|77|74|73|285|485|277|421|52|540)\b(?:\s*(?:-\s*)?(east|west|north|south|eb|wb|nb|sb|inner|outer)(?:bound)?)?/gi;
@@ -870,6 +870,7 @@ async function bcfyProxy(url, env) {
 const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD; dispatch with address)
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
+  "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
 ];
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute

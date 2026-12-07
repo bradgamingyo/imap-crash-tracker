@@ -470,6 +470,7 @@ async function bcfyProxy(url, env) {
 const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD; dispatch with address)
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
+  "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
 ];
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute

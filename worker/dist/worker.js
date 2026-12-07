@@ -1014,18 +1014,21 @@ async function bcfyPoll(env) {
         if (at.mp != null) { const pt = await markerPoint(at.road, at.mp); if (pt) { e.Latitude = pt.lat; e.Longitude = pt.lon; } }
         e.Description = e.Description.replace(/ — no (road|mile marker) heard$/, "") + ` / "${f.text.slice(0, 200)}"`;
         f.linked = true;
-      } else if (hasStreetAddress(f.text) || (!e.RoadwayName && streetName(f.text))) {
-        // A street address or cross street: alert only if it's within a mile of one of our routes.
-        const near = hasStreetAddress(f.text) ? await addressNearRoute(streetAddress(f.text)) : await streetNearRoute(streetName(f.text));
+      } else if (hasStreetAddress(f.text)) {
+        // A house-number street address is never on the highway itself: not ours.
+        e.offRoute = true; f.linked = true;
+      } else if (!e.RoadwayName && streetName(f.text)) {
+        // A cross street with no highway named: only if it touches one of our highways (an interchange).
+        const near = await streetNearRoute(streetName(f.text), 0.3);
         if (near) { fillNear(e, near); e.Description += ` / "${f.text.slice(0, 200)}"`; }
         else e.offRoute = true;
         f.linked = true;
       }
       if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId, text: f.text.slice(0, 240) }].slice(0, 4); e.LastUpdated = f.c.ts; }
     }
-    // A crash call that only gives a street address (and wasn't a follow-up): alert if within a mile of a route.
-    for (const f of followups.filter(x => !x.linked && isCrashTalk(x.text) && (hasStreetAddress(x.text) || streetName(x.text)))) {
-      const near = hasStreetAddress(f.text) ? await addressNearRoute(streetAddress(f.text)) : await streetNearRoute(streetName(f.text));
+    // A crash call that only gives a cross street (no house number, wasn't a follow-up): alert only at one of our interchanges.
+    for (const f of followups.filter(x => !x.linked && isCrashTalk(x.text) && !hasStreetAddress(x.text) && streetName(x.text))) {
+      const near = await streetNearRoute(streetName(f.text), 0.3);
       if (!near) continue;
       const t = f.text;
       const ev = {
@@ -1078,7 +1081,7 @@ async function scannerEvents(env) {
   const list = (await env.KV.get("scanner", "json")) || [];
   // Only scanner reports with a verified location (road + mile marker) become alerts.
   return list.filter(e => Date.now() - e.Reported * 1000 < SCAN_TTL_MIN * 60000 &&
-    !e.offRoute && e.RoadwayName && e.mp != null);
+    !e.offRoute && e.RoadwayName && e.mp != null && !(e.near && /^\d/.test(e.near)));   // never a house-number address
 }
 
 // ---------- Street address → is it within a mile of one of our routes? ----------
@@ -1110,7 +1113,7 @@ async function addressNearRoute(addr) {
 }
 // A street (no house number): find that street in Forsyth County on OpenStreetMap and the closest
 // NCDOT mile-marker sign on one of our routes to any part of it.
-async function streetNearRoute(name) {
+async function streetNearRoute(name, maxMi = 1.0) {
   if (!name) return null;
   try {
     const q = new URLSearchParams({ q: `${name}, Forsyth County, North Carolina`, format: "json", limit: "3", countrycodes: "us",
@@ -1133,7 +1136,7 @@ async function streetNearRoute(name) {
       if (!ALL_ROUTES.some(r => r.seg.some(([rd, f, t]) => rd === road && a.SignMP >= Math.min(f, t) - 0.5 && a.SignMP <= Math.max(f, t) + 0.5))) continue;
       for (const [la, lo] of sample) {
         const d = km(la, lo, a.Latitude, a.Longitude) / 1.609;
-        if (d <= 1.0 && (!best || d < best.miles)) best = { road, mp: Math.round(a.SignMP * 10) / 10, miles: Math.round(d * 10) / 10, lat: la, lon: lo };
+        if (d <= maxMi && (!best || d < best.miles)) best = { road, mp: Math.round(a.SignMP * 10) / 10, miles: Math.round(d * 10) / 10, lat: la, lon: lo };
       }
     }
     return best ? { ...best, addr: name } : null;

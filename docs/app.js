@@ -201,6 +201,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const url = safeUrl(b.dataset.img);
     if (!url) return;
     $("vidName").textContent = b.dataset.name || "NCDOT camera";
+    $("vidCode").textContent = b.dataset.name || "this camera";
     const img = $("vidImg");
     img.src = bust(url);
     clearInterval(vidTimer);

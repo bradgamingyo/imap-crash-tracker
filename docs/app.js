@@ -72,7 +72,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     clearTimeout(endArmed); endArmed = null;
     b.disabled = true; b.textContent = "Ending shift…";
     stopSiren();
-    try { if (pushState === "on") await pushOff(); } catch {}
+    try { await pushPause(); } catch {}   // stop alerts to this phone (they come back automatically at next sign-in)
     clearInterval(timer); seen = null;
     store.del("imapct.me");
     me = null; pickRoute = null;
@@ -101,7 +101,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("rgroup").textContent = g.name + (g.note ? ` · ${g.note}` : "");
     $("rlabel").textContent = label;
     paintPush();
-    if (pushState === "on") savePush().catch(() => {});   // keep this phone on the zone it just picked
+    autoPush();   // phone alerts come back on by themselves at sign-in (unless turned off on purpose)
     await refresh();
     clearInterval(timer);
     timer = setInterval(refresh, POLL_MS);
@@ -509,10 +509,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!pushSupported()) pushState = isIOS() && !isStandalone() ? "ios-install" : "unsupported";
     else if (Notification.permission === "denied") pushState = "denied";
     else {
-      try { const reg = await navigator.serviceWorker.ready; pushState = (await reg.pushManager.getSubscription()) ? "on" : "off"; }
+      try { const reg = await navigator.serviceWorker.ready; pushState = (await reg.pushManager.getSubscription()) && store.get(PUSH_PREF) !== "off" ? "on" : "off"; }
       catch { pushState = "off"; }
     }
     paintPush();
+    if (me && pushState !== "denied") autoPush();   // signed in already: make sure the server has this phone
   }
   function paintPush() {
     const btn = $("pushBtn"), msg = $("pushMsg"), note = $("pushNote");
@@ -537,20 +538,35 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     });
     if (!r.ok) throw new Error("server said " + r.status);
   }
+  // Remember that this phone wants alerts, so signing in again turns them back on automatically.
+  const PUSH_PREF = "imapct.push";
   async function pushOn() {
     const perm = await Notification.requestPermission();
     if (perm !== "granted") { pushState = perm === "denied" ? "denied" : "off"; return; }
     await savePush();
+    store.set(PUSH_PREF, "on");
     pushState = "on";
   }
+  // Turned off on purpose with the button: stays off until turned on again.
   async function pushOff() {
-    const reg = await navigator.serviceWorker.ready;
-    const sub = await reg.pushManager.getSubscription();
-    if (sub) {
-      fetch(`${API_BASE}/api/unsubscribe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint }) }).catch(() => {});
-      await sub.unsubscribe();
-    }
+    await pushPause();
+    try { const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); await sub?.unsubscribe(); } catch {}
+    store.set(PUSH_PREF, "off");
     pushState = "off";
+  }
+  // End of shift: the server stops sending to this phone, but the phone keeps its permission,
+  // so the next sign-in turns alerts back on with no taps.
+  async function pushPause() {
+    try {
+      const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
+      if (sub) await fetch(`${API_BASE}/api/unsubscribe`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ endpoint: sub.endpoint }) });
+    } catch {}
+  }
+  async function autoPush() {
+    if (!pushSupported() || Notification.permission !== "granted" || store.get(PUSH_PREF) === "off") return;
+    try { await savePush(); store.set(PUSH_PREF, "on"); pushState = "on"; }
+    catch { /* will show the button instead */ }
+    paintPush();
   }
   $("pushBtn").addEventListener("click", async () => {
     unlockAudio();

@@ -161,6 +161,16 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/transcribe") {
+      // Setup/debug: transcribe one Broadcastify call clip (signed with path "tx:<url>").
+      const u = String(url.searchParams.get("u") || "");
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "tx:" + u)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want || !/^https:\/\/calls\.broadcastify\.com\//.test(u)) return new Response("not signed");
+      const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
+      const out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en", initial_prompt: SCAN_PROMPT });
+      const text = String(out?.text || "").trim();
+      return new Response(JSON.stringify({ text, parsed: parseScanner(text), road: scannerRoad(text) }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/omz-check") {
       // Setup check: can the worker reach OpenMHz (free radio recordings)? Signed like /api/scanner-status.
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "omz")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;

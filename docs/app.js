@@ -512,12 +512,38 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       return true;
     } catch { return false; }
   }
+  // Server voice: the announcement as an audio file, played through the same sound engine as the siren
+  // (phone speech is unreliable in iPhone home-screen apps). Fetched as soon as the alarm starts.
+  const ttsCache = new Map();
+  function fetchTTS(words) {
+    if (!ttsCache.has(words)) ttsCache.set(words, fetch(`${API_BASE}/api/say?t=${encodeURIComponent(words)}`)
+      .then(r => r.ok ? r.arrayBuffer() : Promise.reject()).catch(() => { ttsCache.delete(words); return null; }));
+    return ttsCache.get(words);
+  }
+  async function playTTS(words) {
+    try {
+      if (!audio) return false;
+      const data = await fetchTTS(words);
+      if (!data || !fatalOn) return false;
+      await audio.resume();
+      if (audio.state !== "running") return false;
+      const buf = await audio.decodeAudioData(data.slice(0));
+      const src = audio.createBufferSource(); src.buffer = buf;
+      const g = audio.createGain(); g.gain.value = 1.6;   // a bit louder than normal speech
+      src.connect(g).connect(audio.destination); src.start();
+      clipStop = () => { try { src.stop(); } catch {} };
+      await new Promise(res => { src.onended = res; setTimeout(res, buf.duration * 1000 + 500); });
+      return true;
+    } catch { return false; }
+  }
   async function speak(c, level, words) {
-    if (await playClips(alertKeys(c, level))) return;
-    await say(words);
+    if (await playClips(alertKeys(c, level))) return;   // your recorded voice
+    if (await playTTS(words)) return;                    // generated voice
+    await say(words);                                     // phone's own voice (last resort)
   }
   function fatalAlarm(level, c) {
     const L = LEVELS[level] || LEVELS.crash, words = announcement(c, level);
+    fetchTTS(words);   // start downloading the spoken announcement while the siren plays
     stopSiren(); fatalOn = true;
     const until = Date.now() + L.total;
     const cycle = async () => {

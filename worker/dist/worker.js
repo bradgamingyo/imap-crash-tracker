@@ -434,6 +434,28 @@ export default {
       const pack = (await env.KV.get("voicepack")) || "{}";
       return new Response(pack, { headers: { ...cors, "Cache-Control": "public, max-age=3600" } });
     }
+    if (url.pathname === "/api/say") {
+      // Spoken announcement as an audio file (Workers AI text-to-speech), so phones can play it
+      // the same way they play the siren. Cached, so each phrase is only generated once.
+      const text = String(url.searchParams.get("t") || "").slice(0, 200);
+      if (!text || !/^[\w .,'’:\-–]+$/.test(text)) return new Response("bad text", { status: 400, headers: cors });
+      const cache = caches.default, key = new Request(`https://say.cache/${encodeURIComponent(text)}`);
+      const hit = await cache.match(key);
+      if (hit) { const h = new Headers(hit.headers); Object.entries(cors).forEach(([k, v]) => h.set(k, v)); return new Response(hit.body, { headers: h }); }
+      if (!env.AI) return new Response("no AI", { status: 503, headers: cors });
+      try {
+        const out = await env.AI.run("@cf/myshell-ai/melotts", { prompt: text, lang: "en" });
+        let bytes;
+        if (out instanceof ReadableStream) bytes = new Uint8Array(await new Response(out).arrayBuffer());
+        else if (out instanceof ArrayBuffer) bytes = new Uint8Array(out);
+        else if (typeof out?.audio === "string") bytes = Uint8Array.from(atob(out.audio), c => c.charCodeAt(0));
+        else throw new Error("no audio");
+        const res = new Response(bytes, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "public, max-age=604800" } });
+        await cache.put(key, res.clone());
+        const h = new Headers(res.headers); Object.entries(cors).forEach(([k, v]) => h.set(k, v));
+        return new Response(res.body, { headers: h });
+      } catch (e) { return new Response("tts failed: " + e.message, { status: 502, headers: cors }); }
+    }
     if (url.pathname === "/api/voice" && req.method === "POST") {
       // Save or delete one clip (recording page; needs the admin password).
       const b = await req.json().catch(() => ({}));

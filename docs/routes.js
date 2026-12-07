@@ -318,6 +318,18 @@ export function scannerRoad(text) {
 // A street address ("5500 Reidsville Road") — means the call is somewhere off our highways.
 const ADDRESS_RE = /\b\d{2,5},?\s+(?:block of\s+)?(?:[NSEW]\.?\s+|north\s+|south\s+|east\s+|west\s+)?[A-Za-z][A-Za-z'.-]*(?:\s+[A-Za-z][A-Za-z'.-]*){0,3}\s+(?:road|rd|street|st|drive|dr|lane|ln|court|ct|avenue|ave|boulevard|blvd|way|circle|cir|trail|trl|place|pl|parkway|pkwy|terrace|ter)\b/i;
 export const hasStreetAddress = t => ADDRESS_RE.test(String(t || ""));
+// A street named without a house number ("on Kernersville Medical Parkway", "at Union Cross Road").
+const STREET_RE = /\b((?:[A-Z][a-z'.]+|[0-9]{1,3}(?:st|nd|rd|th))(?:\s+[A-Z][a-z'.]+){0,3}\s+(?:Road|Rd|Street|St|Drive|Dr|Parkway|Pkwy|Boulevard|Blvd|Avenue|Ave|Lane|Ln|Court|Ct|Way|Circle|Trail|Pike|Highway))\b/;
+export function streetName(t) {
+  const m = STREET_RE.exec(String(t || ""));
+  if (!m) return null;
+  const before = String(t).slice(Math.max(0, m.index - 8), m.index);
+  if (/\d,?\s*$/.test(before)) return null;   // has a house number: that's a street address, handled separately
+  return m[1].replace(/^(?:On|At|Near|Of|To)\s+/, "");
+}
+// Calls that are clearly not wrecks (so they're never linked to a crash page).
+const NOT_CRASH_RE = /\b(cardiac|breathing|chest pain|fall(?:en)?|sick|fire alarm|structure fire|residential fire|abdominal|seizure|stroke|overdose|unconscious|unresponsive|lift assist|diabetic|psych|hemorrhag|alarm activation|smoke investigation|medical alarm|back pain|allergic|assault)\b/i;
+export const notCrash = t => NOT_CRASH_RE.test(String(t || ""));
 export const streetAddress = t => (String(t || "").match(ADDRESS_RE) || [null])[0]?.replace(/,(?=\s)/, "") || null;
 // Is this call about a crash at all (to link a follow-up call to the first alert)?
 export const isCrashTalk = t => isFatal(t) || isEntrapment(t) || isVehicleFire(t) || SCAN_CRASH.test(String(t || ""));

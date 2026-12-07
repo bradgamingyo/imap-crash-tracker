@@ -321,6 +321,18 @@ function scannerRoad(text) {
 // A street address ("5500 Reidsville Road") — means the call is somewhere off our highways.
 const ADDRESS_RE = /\b\d{2,5},?\s+(?:block of\s+)?(?:[NSEW]\.?\s+|north\s+|south\s+|east\s+|west\s+)?[A-Za-z][A-Za-z'.-]*(?:\s+[A-Za-z][A-Za-z'.-]*){0,3}\s+(?:road|rd|street|st|drive|dr|lane|ln|court|ct|avenue|ave|boulevard|blvd|way|circle|cir|trail|trl|place|pl|parkway|pkwy|terrace|ter)\b/i;
 const hasStreetAddress = t => ADDRESS_RE.test(String(t || ""));
+// A street named without a house number ("on Kernersville Medical Parkway", "at Union Cross Road").
+const STREET_RE = /\b((?:[A-Z][a-z'.]+|[0-9]{1,3}(?:st|nd|rd|th))(?:\s+[A-Z][a-z'.]+){0,3}\s+(?:Road|Rd|Street|St|Drive|Dr|Parkway|Pkwy|Boulevard|Blvd|Avenue|Ave|Lane|Ln|Court|Ct|Way|Circle|Trail|Pike|Highway))\b/;
+function streetName(t) {
+  const m = STREET_RE.exec(String(t || ""));
+  if (!m) return null;
+  const before = String(t).slice(Math.max(0, m.index - 8), m.index);
+  if (/\d,?\s*$/.test(before)) return null;   // has a house number: that's a street address, handled separately
+  return m[1].replace(/^(?:On|At|Near|Of|To)\s+/, "");
+}
+// Calls that are clearly not wrecks (so they're never linked to a crash page).
+const NOT_CRASH_RE = /\b(cardiac|breathing|chest pain|fall(?:en)?|sick|fire alarm|structure fire|residential fire|abdominal|seizure|stroke|overdose|unconscious|unresponsive|lift assist|diabetic|psych|hemorrhag|alarm activation|smoke investigation|medical alarm|back pain|allergic|assault)\b/i;
+const notCrash = t => NOT_CRASH_RE.test(String(t || ""));
 const streetAddress = t => (String(t || "").match(ADDRESS_RE) || [null])[0]?.replace(/,(?=\s)/, "") || null;
 // Is this call about a crash at all (to link a follow-up call to the first alert)?
 const isCrashTalk = t => isFatal(t) || isEntrapment(t) || isVehicleFire(t) || SCAN_CRASH.test(String(t || ""));
@@ -909,7 +921,7 @@ const BCFY_GROUPS = [
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
-const SCAN_PROMPT = "Fire and EMS dispatch, North Carolina. MVA, motor vehicle accident, rollover, entrapment, I-40, I-85, I-77, I-74, I-73, I-485, I-277, I-285, US 421, US 52, Highway 52, US 74, mile marker, exit, eastbound, westbound, northbound, southbound.";
+const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
@@ -948,7 +960,7 @@ async function bcfyPoll(env) {
       st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
       const hit = parseScanner(text);
       if (hit) found.push({ c, hit, text });
-      else if (isCrashTalk(text)) followups.push({ c, text });   // e.g. "MVA ... 5500 Reidsville Road" (no highway)
+      else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
     } catch (e) { st.log = [`${new Date().toISOString()} ${c.groupId} ${e.message}`, ...(st.log || [])].slice(0, 10); dirty = true; }
   }
   // Held reports (road heard, mile marker not understood yet): read their transcript again with the
@@ -1002,9 +1014,9 @@ async function bcfyPoll(env) {
         if (at.mp != null) { const pt = await markerPoint(at.road, at.mp); if (pt) { e.Latitude = pt.lat; e.Longitude = pt.lon; } }
         e.Description = e.Description.replace(/ — no (road|mile marker) heard$/, "") + ` / "${f.text.slice(0, 200)}"`;
         f.linked = true;
-      } else if (hasStreetAddress(f.text)) {
-        // A street address: alert only if it's within a mile of one of our routes.
-        const near = await addressNearRoute(streetAddress(f.text));
+      } else if (hasStreetAddress(f.text) || (!e.RoadwayName && streetName(f.text))) {
+        // A street address or cross street: alert only if it's within a mile of one of our routes.
+        const near = hasStreetAddress(f.text) ? await addressNearRoute(streetAddress(f.text)) : await streetNearRoute(streetName(f.text));
         if (near) { fillNear(e, near); e.Description += ` / "${f.text.slice(0, 200)}"`; }
         else e.offRoute = true;
         f.linked = true;
@@ -1012,8 +1024,8 @@ async function bcfyPoll(env) {
       if (f.linked) { e.audio = [...(e.audio || []), { url: f.c.url, ts: f.c.ts, ch: f.c.display || f.c.groupId, text: f.text.slice(0, 240) }].slice(0, 4); e.LastUpdated = f.c.ts; }
     }
     // A crash call that only gives a street address (and wasn't a follow-up): alert if within a mile of a route.
-    for (const f of followups.filter(x => !x.linked && hasStreetAddress(x.text))) {
-      const near = await addressNearRoute(streetAddress(f.text));
+    for (const f of followups.filter(x => !x.linked && isCrashTalk(x.text) && (hasStreetAddress(x.text) || streetName(x.text)))) {
+      const near = hasStreetAddress(f.text) ? await addressNearRoute(streetAddress(f.text)) : await streetNearRoute(streetName(f.text));
       if (!near) continue;
       const t = f.text;
       const ev = {
@@ -1039,6 +1051,11 @@ async function bcfyPoll(env) {
         LanesAffected: "", IsFullClosure: false, mp: hit.mp, fatal: !!hit.fatal, entrap: !!hit.entrap, area: "g1",   // Forsyth channel → Triad zones
         audio: [{ url: c.url, ts: c.ts, ch: c.display || c.groupId, text: text.slice(0, 240) }],
       };
+      // Highway heard but no mile marker, plus a cross street ("I-40 at Union Cross Road"): use the cross street.
+      if (ev.mp == null && streetName(text)) {
+        const near = await streetNearRoute(streetName(text));
+        if (near && (!ev.RoadwayName || near.road === ev.RoadwayName)) fillNear(ev, near);
+      }
       // Dispatch often repeats a call; same road + mile marker + kind within 10 minutes = one incident.
       // (Pages with no road only merge with another no-road page within 2 minutes, and never with one found to be off our highways.)
       const same = list.find(e => !e.offRoute && e.RoadwayName === ev.RoadwayName && e.kind === ev.kind &&
@@ -1089,6 +1106,37 @@ async function addressNearRoute(addr) {
       if (d <= 1.0 && (!best || d < best.miles)) best = { road, mp: Math.round(a.SignMP * 10) / 10, miles: Math.round(d * 10) / 10 };
     }
     return best ? { ...best, lat, lon, addr } : null;
+  } catch { return null; }
+}
+// A street (no house number): find that street in Forsyth County on OpenStreetMap and the closest
+// NCDOT mile-marker sign on one of our routes to any part of it.
+async function streetNearRoute(name) {
+  if (!name) return null;
+  try {
+    const q = new URLSearchParams({ q: `${name}, Forsyth County, North Carolina`, format: "json", limit: "3", countrycodes: "us",
+      viewbox: "-80.56,36.27,-80.02,35.95", bounded: "1", polygon_geojson: "1" });
+    const g = await (await fetch(`https://nominatim.openstreetmap.org/search?${q}`, {
+      headers: { "User-Agent": "IMAP-Crash-Tracker/1.0 (https://bradgamingyo.github.io/imap-crash-tracker/)", "Accept-Language": "en" } })).json();
+    const pts = [];
+    const add = c => { if (Array.isArray(c[0])) c.forEach(add); else pts.push([+c[1], +c[0]]); };
+    for (const r of g || []) { if (r.geojson?.coordinates) add(r.geojson.coordinates); else pts.push([+r.lat, +r.lon]); }
+    if (!pts.length) return null;
+    const step = Math.max(1, Math.floor(pts.length / 80)), sample = pts.filter((_, i) => i % step === 0);
+    const lats = sample.map(p => p[0]), lons = sample.map(p => p[1]), pad = 0.016;
+    const body = new URLSearchParams({ geometry: `${Math.min(...lons) - pad},${Math.min(...lats) - pad},${Math.max(...lons) + pad},${Math.max(...lats) + pad}`,
+      geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects",
+      outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json", resultRecordCount: "2000" });
+    const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
+    let best = null;
+    for (const { attributes: a } of j.features || []) {
+      const road = ALIASES[a.RouteName] || a.RouteName;
+      if (!ALL_ROUTES.some(r => r.seg.some(([rd, f, t]) => rd === road && a.SignMP >= Math.min(f, t) - 0.5 && a.SignMP <= Math.max(f, t) + 0.5))) continue;
+      for (const [la, lo] of sample) {
+        const d = km(la, lo, a.Latitude, a.Longitude) / 1.609;
+        if (d <= 1.0 && (!best || d < best.miles)) best = { road, mp: Math.round(a.SignMP * 10) / 10, miles: Math.round(d * 10) / 10, lat: la, lon: lo };
+      }
+    }
+    return best ? { ...best, addr: name } : null;
   } catch { return null; }
 }
 function fillNear(e, n) {

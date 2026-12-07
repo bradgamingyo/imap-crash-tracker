@@ -127,6 +127,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   });
 
   function showSignin() {
+    seenNotes = null;   // next board starts fresh: no ding for notes already up
     $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none";
     drawPicker();
   }
@@ -180,6 +181,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // IMAP dispatch call notes: only for zones picked one by one (not supervisor areas).
     const myZones = new Set(rs.map(r => r.id));
     const notes = (data.notes || []).filter(n => (n.zones || []).some(z => myZones.has(z))).sort((a, b) => b.at - a.at).slice(0, 6);
+    // A single soft ding when a new call note shows up (not for the ones already there when the board opens).
+    const noteKeys = notes.map(n => `${n.at}|${n.url}`);
+    if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) ding();
+    seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
     $("notesWrap").hidden = !notes.length;
     $("notes").innerHTML = notes.map(n => {
       const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -445,6 +450,18 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (voiceBlocked && fatalOn) { primeVoice(); voiceBlocked = false; }   // voice resumes on the next announcement
   }, { capture: true, passive: true });
 
+  // Soft single ding (IMAP dispatch call notes).
+  let seenNotes = null;
+  function ding() {
+    try {
+      if (!audio) return;
+      audio.resume().catch(() => {});
+      const t = audio.currentTime + 0.02, o = audio.createOscillator(), g = audio.createGain();
+      o.type = "sine"; o.frequency.setValueAtTime(1320, t);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.18, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+      o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.95);
+    } catch {}
+  }
   // ---------- Alert sounds: the more severe the alert, the louder and harsher the sound ----------
   // Level (quietest → loudest): debris, disabled, maybe, crash, closure, entrap, fatal.
   const SOUNDS = {

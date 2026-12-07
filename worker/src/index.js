@@ -967,7 +967,7 @@ const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.
 const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2" };
 const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
-const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
+const BCFY_MAX_PER_RUN = 16;    // transcriptions per minute (Groq allows 20)
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
@@ -1092,7 +1092,10 @@ async function bcfyPoll(env) {
   const found = [], followups = [], notes = [];
   // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
   const clips = [];
-  for (const c of calls.filter(c => (c.duration || 0) >= 3 && c.url).slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN)) {
+  // IMAP dispatch first, and its short transmissions too ("P368, 10-82" is often under 3 seconds).
+  const wanted = calls.filter(c => c.url && (c.duration || 0) >= (IMAP_DISPATCH.has(c.groupId) ? 1 : 3))
+    .sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts);
+  for (const c of wanted.slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN).sort((a, b) => a.ts - b.ts)) {
     try {
       const audio = await fetch(c.url);
       if (!audio.ok) continue;
@@ -1299,7 +1302,10 @@ function imapNote(c, text) {
   // Tags read phonetically ("Sam X-Ray Charles 5022") are license plates, not units: drop them first.
   const PHON = "adam|alpha|boy|bravo|charles|charlie|david|delta|edward|echo|frank|foxtrot|george|golf|henry|hotel|ida|india|john|juliet|king|kilo|lincoln|lima|mary|mike|nora|november|ocean|oscar|paul|papa|queen|quebec|robert|romeo|sam|sierra|tom|tango|union|uniform|victor|william|whiskey|x-?ray|young|yankee|zebra|zulu";
   const t2 = text.replace(new RegExp(`\\b(?:(?:${PHON})[\\s,-]+){1,6}[\\d\\s-]{2,8}\\b`, "gi"), " ").replace(/\b(\d)-(\d)-(\d)\b/g, "$1$2$3");
-  for (const m of t2.matchAll(/(?<![\w-])(?<!mile marker |mile |mm |exit |the |marker |10 |ten )(?:[Pp][\s-]?)?(\d{3,4})\b(?!\s*(?:mile|mm|block))/g)) units.add(m[1]);
+  // Not a unit: our 3-digit road numbers (285, 421, 485, 277, 540) or a 10-code run together ("1028").
+  const ROADNUMS = new Set(["285", "421", "485", "277", "540"]);
+  for (const m of t2.matchAll(/(?<![\w-])(?<!mile marker |mile |mm |exit |the |marker |10 |ten |I-|I |US |US-|interstate |highway )(?:[Pp][\s-]?)?(\d{3,4})\b(?!\s*(?:mile|mm|block))/gi))
+    if (!ROADNUMS.has(m[1]) && !/^10\d\d$/.test(m[1])) units.add(m[1]);
   return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], units: [...units], veh: vehicleIn(text),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
 }
@@ -1345,8 +1351,21 @@ async function cadAdd(env, notes) {
   if (cad.day !== day) cad = { day, seq: 0, items: [] };
   const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
   for (const n of notes) {
-    if (!n.zones.length && !n.units.length) continue;
     const status = cadStatus(n.text), type = cadType(n.text);
+    // A transmission with no unit, zone or location ("Blue in color, on the right shoulder.") is the
+    // rest of the conversation going on: it joins the call that was just talked about (within 90 seconds).
+    if (!n.zones.length && !n.units.length && n.mp == null) {
+      const last = cad.items.find(x => x.no === cad.lastNo);
+      if (last && n.at - last.upd <= 90 && n.at >= last.upd - 5) {
+        last.log.push({ at: n.at, text: n.text, url: n.url, status, codes: cadCodes(n.text) }); last.upd = n.at;
+        if (status) last.status = status;
+        if (!last.veh && n.veh) last.veh = n.veh;
+        last.codes = [...new Set([...(last.codes || []), ...cadCodes(n.text)])];
+        const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
+        if (type && rank(type) < rank(last.type)) last.type = type;
+      }
+      continue;
+    }
     const codes = cadCodes(n.text);
     const entry = { at: n.at, text: n.text, url: n.url, status, codes };
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
@@ -1354,8 +1373,13 @@ async function cadAdd(env, notes) {
     let item = null;
     if (n.mp != null) item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600);
     else if (status || !type) item = open[0];   // "302 on scene" / "302, clear" → that zone's open call
+    if (!item) {   // same conversation: a location or vehicle given right after a unit called in (within 90 s)
+      const last = cad.items.find(x => x.no === cad.lastNo);
+      if (last && n.at - last.upd <= 90 && n.at >= last.upd - 5 && !(last.mp != null && n.mp != null && (last.road !== n.road || Math.abs(last.mp - n.mp) > 1))
+          && (!type || !n.units.length || n.units.some(u => (last.units || []).includes(u)))) item = last;   // a new call type for another unit = a new call
+    }
     if (item) {
-      item.log.push(entry); item.upd = n.at;
+      item.log.push(entry); item.upd = n.at; cad.lastNo = item.no;
       if (status) item.status = status;
       // A more specific reason replaces a generic one ("Call" → "Disabled motorist"; "Disabled motorist" → "Crash").
       const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
@@ -1368,6 +1392,7 @@ async function cadAdd(env, notes) {
     } else {
       if (!type && !codes.length && n.mp == null && !n.veh) continue;   // chatter with no call in it
       cad.seq++;
+      cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
       cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: type || "Call", codes,
         road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry] });
     }

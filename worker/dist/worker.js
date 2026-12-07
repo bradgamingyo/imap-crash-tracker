@@ -790,8 +790,8 @@ export default {
         return new Response(JSON.stringify({ removed: list.length - keep.length, kept: keep.length }));
       }
       // Test runs never save: they only report what the model saw.
-      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0), url.searchParams.get("model") || null, true).catch(e => ({ status: "error " + (e?.message || e) }));
-      return new Response(JSON.stringify({ status: r.status, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0), url.searchParams.get("model") || null, true, url.searchParams.get("cam") || "").catch(e => ({ status: "error " + (e?.message || e) }));
+      return new Response(JSON.stringify({ status: r.status, found: r.found, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/transcribe-file") {
       // Setup: word timings for a voice file in this app's own site (signed with path "txf:<url>").
@@ -1291,20 +1291,21 @@ function patrolCams(list) {
     return ok;
   }).sort((a, b) => a.id - b.id);
 }
-async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = false) {
+async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = false, onlyCam = "") {
   // Saved sightings; "pending" ones (a vehicle stopped IN a lane, seen once) wait for the next sweep to confirm.
   const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < (e.pending ? 45 : PATROL_TTL_MIN) * 60000);
   const shown = () => saved.filter(e => !e.pending);
   if (!env.GEMINI_KEY) return { events: shown(), status: "off (GEMINI_KEY not set)" };
   if (!bcfyOnShift() && forceSlot == null) return { events: shown(), status: "off shift" };
-  // In the dark, headlights and taillights look like emergency lights to the AI: patrol only in daylight.
-  if (sunElevation(36.1, -80.25) < 4 && forceSlot == null) return { events: shown(), status: "paused: too dark for cameras" };
+  // Dusk and night: headlights and taillights fool the AI, so only blue emergency light bars count,
+  // and a sighting must still be there on the next sweep (a real scene stays lit; glare comes and goes).
+  const night = sunElevation(36.1, -80.25) < 4;
   // Second opinion: the stronger model looks at each waiting sighting's camera (2 a minute).
   if (!dry) {
     let changed = false, n = 0;
     for (const e of [...saved].filter(e => e.pending && !e.verified)) {
       if (n++ >= 2) break;
-      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description }).catch(() => ({ seen: "unclear" }));
+      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description, night: e.night }).catch(() => ({ seen: "unclear" }));
       // A plain backup isn't an incident for the patrol (congestion alerts cover that).
       if (r.seen === "yes" && !/backup/i.test(r.where || "")) { e.verified = true; if (r.where) e.spot = r.where; }
       else saved.splice(saved.indexOf(e), 1);   // the stronger model doesn't see it: drop
@@ -1314,7 +1315,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     const t = Math.floor(Date.now() / 1000);
     for (const e of saved) if (e.pending && e.verified && e.seen2) {
       e.pending = false; e.Reported = t; e.LastUpdated = t; e.ID = `cam-${e.camId}-${t}`;
-      if (e.inLane) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
+      if (e.inLane || e.night) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
       changed = true;
     }
     if (changed) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
@@ -1330,7 +1331,8 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   if (slot >= batches) return { events: shown(), status: `${cams.length} cameras, next sweep in ${PATROL_EVERY_MIN - slot} min` };
   // Skip cameras right next to an incident we already know about.
   const near = cam => known.some(c => Number.isFinite(c.lat) && km(c.lat, c.lon, cam.lat, cam.lon) < 1.5);
-  const batch = cams.slice(slot * PATROL_PER_REQ, (slot + 1) * PATROL_PER_REQ).filter(cam => !near(cam));
+  const batch = onlyCam ? cams.filter(c => c.name.toUpperCase().includes(onlyCam.toUpperCase())).slice(0, PATROL_PER_REQ)
+    : cams.slice(slot * PATROL_PER_REQ, (slot + 1) * PATROL_PER_REQ).filter(cam => !near(cam));
   if (!batch.length) return { events: shown(), status: `batch ${slot + 1}/${batches}: all near known incidents` };
   const pics = (await Promise.all(batch.map(async cam => {
     try {
@@ -1355,7 +1357,10 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     `For a "yes", also say where it is: "where" = right shoulder, left shoulder, median, right lane, middle lane, left lane, two or more lanes, all lanes, on-ramp, off-ramp or gore area — ` +
     `right/left as a driver in that direction of traffic sees it, not as the camera sees it; and "side" = which traffic it's in if you can tell ("traffic moving away from camera" or "traffic coming toward camera"), else "". ` +
     `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words", "where": "...", "side": "..."}. ` +
-    `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.`;
+    `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.` +
+    (night ? ` IT IS DUSK OR NIGHT: these pictures are dark and full of headlights. At night say "yes" ONLY for clearly BLUE (or blue and red) ` +
+      `emergency light bars on a vehicle on or beside the road, usually seen as a bright blue glow or blue strobe. White or yellow headlights, ` +
+      `red taillights and brake lights, street lights, glare and lens flare are normal traffic: answer "no". Put "blue lights" in "what" when you see them.` : "");
   const parts = [{ text: prompt }];
   pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
   const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 1000 } });
@@ -1386,10 +1391,11 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     // Nothing alerts on the patrol model's word alone (it's the quick, cheap one and sometimes imagines
     // flashing lights). Every sighting waits for a second opinion from the stronger model, and one
     // stopped IN a lane must also still be there on the next sweep.
+    if (night && !/blue/i.test(a.what || "")) continue;   // at night only blue lights count
     const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
     const wait = saved.find(e => e.pending && e.camId === x.cam.id);
     if (wait) { if (!wait.seen2) { wait.seen2 = true; added++; } continue; }
-    saved.push({ pending: true, verified: false, inLane, seen2: !inLane, camImg: x.cam.img, camName: x.cam.name,
+    saved.push({ pending: true, verified: false, inLane, night, seen2: !inLane && !night, camImg: x.cam.img, camName: x.cam.name,
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
       Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
@@ -1401,7 +1407,8 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     added++;
   }
   if (added && !dry) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
-  return { events: shown(), status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
+  return { events: shown(), night, found: hits.map(h => `${h.x.cam.name}: ${h.a.what} — ${h.a.where}`),
+    status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}${night ? ", night rules" : ""}): ${hits.length} sighting(s)` };
 }
 
 // ---------- Camera confirmation (Gemini) ----------
@@ -1425,7 +1432,8 @@ async function camConfirm(env, cam, c) {
     ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
       `Your job is to check that claim strictly. Say "yes" ONLY if you can clearly see it yourself in this picture. Headlights, taillights, ` +
       `brake lights, street lights, sun glare and reflections at dusk or night are NOT emergency lights; normal or heavy moving traffic is NOT an incident. ` +
-      `If it's dark, blurry or you are not sure, answer "no". ` +
+      (c.night ? `It is dusk or night: say "yes" only if you clearly see BLUE (or blue and red) emergency lights on a vehicle on or beside the road. ` +
+        `A bright blue glow or blue strobe counts; white, yellow or red lights alone do not. ` : `If it's dark, blurry or you are not sure, answer "no". `) +
       `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | \"\""}.`
     : `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
     `IMPORTANT: these are single still snapshots, not live video. Each camera only sends a new picture every few minutes, ` +

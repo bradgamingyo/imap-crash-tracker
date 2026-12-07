@@ -161,6 +161,15 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/camzones") {
+      // Setup: how many working cameras sit on each zone (signed with path "camzones").
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "camzones")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const list = await loadCameras(env), out = {};
+      for (const r of ALL_ROUTES) out[`${zoneName(r) || r.id}`] = list.filter(c => camOnRoute(c, r)).map(c => c.name);
+      return new Response(JSON.stringify({ total: list.length, perZone: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length])), names: out }, null, 1),
+        { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/camcheck") {
       // Setup/debug: run the camera check on one camera image (signed with path "cam:<img url>").
       const u = String(url.searchParams.get("u") || "");
@@ -842,6 +851,18 @@ async function loadCameras(env) {
   } catch {
     return cached?.list || [];
   }
+}
+
+// Road + mile marker from an NCDOT camera name, e.g. "CCTV09-US421-233.5S_NC150" → US-421 MM 233.5.
+function camRoadMp(cam) {
+  const m = /-(I|US|NC)[\s-]?(\d{1,3})[\s-]+(\d{1,3}(?:\.\d+)?)/i.exec(cam.name || "");
+  if (!m) return null;
+  const road = ALIASES[`${m[1].toUpperCase()}-${m[2]}`] || `${m[1].toUpperCase()}-${m[2]}`;
+  return { road, mp: parseFloat(m[3]) };
+}
+function camOnRoute(cam, r) {
+  const at = camRoadMp(cam);
+  return !!at && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) && at.mp <= Math.max(a, b));
 }
 
 // Up to 2 cameras within 3 km of the crash, cameras on the crash's own road first.

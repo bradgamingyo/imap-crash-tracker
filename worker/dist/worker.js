@@ -615,7 +615,6 @@ async function bcfyProxy(url, env) {
 // Fire/EMS dispatch channels only (no police). Group IDs are "{system}-{talkgroup}".
 const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD)
-  "12693-1202",   // Forsyth County EMS Dispatch
 ];
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute

@@ -834,7 +834,7 @@ async function poll(env) {
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
     Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status,
-    CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""}` };
+    CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""} · ${Object.entries(camv).map(([k, v]) => `${k}:${v.seen}/${v.n}`).join(" ") || "none"}` };
   const notes = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
   const next = { crashes, alerted, locs, sources, notes, camv, camn, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,

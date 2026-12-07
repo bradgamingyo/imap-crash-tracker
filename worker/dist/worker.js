@@ -178,7 +178,7 @@ const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle
 const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
 
 // What kind of incident is this? "crash", "fire", "disabled", "debris", or null (not one we track).
-const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris" };
+const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera" };
 // Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
 const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
 const isVehicleFire = t => FIRE_RE.test(String(t || ""));
@@ -365,6 +365,7 @@ const CLIPS = [
   ["what_fire", "Vehicle fire on your route"],
   ["what_crash", "Crash on your route"],
   ["what_maybe", "Possible crash on your road"],
+  ["what_camera", "Possible incident seen on camera"],
   ["what_disabled", "Disabled vehicle"],
   ["what_debris", "Debris in the road"],
   // Roads
@@ -565,15 +566,15 @@ export default {
       const route = ALL_ROUTES.find(r => r.id === String(ph.r || "").split(",")[0]);
       const label = route ? `${zoneName(route)} · ${route.label}` : "your area (supervisor)";
       // Optional: preview a specific alert type exactly as drivers would get it (marked TEST).
-      const T = { crash: 1, maybe: 1, closure: 1, fire: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1 };
+      const T = { crash: 1, maybe: 1, closure: 1, fire: 1, disabled: 1, debris: 1, scanner: 1, entrap: 1, fatal: 1, camera: 1 };
       let msg = { title: "✅ Test alert – IMAP Crash Tracker", body: `Phone alerts are working for ${label}.`, url: APP_URL, tag: "test-" + Date.now() };
       if (T[b.type]) {
         const seg = route?.seg[0] || ["I-40", 190, 200];
         const c = {
           id: "test-" + Date.now(), road: seg[0], dir: NS_ROADS.has(seg[0]) ? "Northbound" : "Westbound", mp: b.type === "maybe" ? null : Math.round((seg[1] + Math.min(seg[2], seg[1] + 30)) / 2),
-          kind: ["disabled", "debris", "fire"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
+          kind: ["disabled", "debris", "fire", "camera"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
           lanes: b.type === "closure" ? "All lanes closed" : "Right lane closed",
-          source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : "DriveNC",
+          source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : b.type === "camera" ? "Camera – AI, unconfirmed" : "DriveNC",
           desc: "TEST – this is not a real incident.",
         };
         const rid = route ? route.id : ph.r;
@@ -665,7 +666,8 @@ async function poll(env) {
   const locs = structuredClone(prev.locs || {});
   const scannerStatus = await bcfyPoll(env).catch(e => `error ${e.message}`);
   const scanner = await scannerEvents(env);
-  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner];
+  const patrol = await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
+  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events];
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     // Scanner calls already carry the spoken mile marker, so no lookup is needed.
@@ -741,7 +743,7 @@ async function poll(env) {
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
-    Scanner: scannerStatus };
+    Scanner: scannerStatus, Cameras: patrol.status };
   const next = { crashes, alerted, locs, sources, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
@@ -753,6 +755,101 @@ async function poll(env) {
   return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
 }
 
+// ---------- Camera patrol (Google Gemini, free tier) ----------
+// Every 20 minutes during the scanner shift, every Triad-zone camera is shown to Gemini,
+// 10 pictures per request, one request per minute (about 430 requests a day; free tier ≈ 500).
+// Nothing is saved unless a camera shows something, so it costs no extra KV writes.
+const PATROL_GROUP = "g1";            // Triad zones
+const PATROL_EVERY_MIN = 20;
+const PATROL_PER_REQ = 10;
+const PATROL_TTL_MIN = 30;            // a camera sighting stays on the board this long
+const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"];
+let geminiModel = null;               // the first model name that works, remembered while the worker stays warm
+
+// Road + mile marker from an NCDOT camera name, e.g. "CCTV09-US421-233.5S_NC150" → US-421 MM 233.5.
+function camRoadMp(cam) {
+  const m = /-(I|US|NC)[\s-]?(\d{1,3})[\s-]+(\d{1,3}(?:\.\d+)?)/i.exec(cam.name || "");
+  if (!m) return null;
+  const road = `${m[1].toUpperCase()}-${m[2]}`;
+  return { road: ALIASES[road] || road, mp: parseFloat(m[3]) };
+}
+function patrolCams(list) {
+  const zones = GROUPS.find(g => g.id === PATROL_GROUP)?.routes || [];
+  const seen = new Set();
+  return list.filter(cam => {
+    const at = camRoadMp(cam);
+    if (!at || seen.has(cam.id)) return false;
+    const ok = zones.some(r => r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) && at.mp <= Math.max(a, b)));
+    if (ok) seen.add(cam.id);
+    return ok;
+  }).sort((a, b) => a.id - b.id);
+}
+async function camPatrol(env, known) {
+  const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < PATROL_TTL_MIN * 60000);
+  if (!env.GEMINI_KEY) return { events: saved, status: "off (GEMINI_KEY not set)" };
+  if (!bcfyOnShift()) return { events: saved, status: "off shift" };
+  const cams = patrolCams(await loadCameras(env));
+  const batches = Math.ceil(cams.length / PATROL_PER_REQ);
+  // Which batch this minute is: minutes 0..batches-1 of each 20-minute block (no saved cursor needed).
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date()).map(x => [x.type, x.value]));
+  const slot = (Number(p.hour) * 60 + Number(p.minute)) % PATROL_EVERY_MIN;
+  if (slot >= batches) return { events: saved, status: `${cams.length} cameras, next sweep in ${PATROL_EVERY_MIN - slot} min` };
+  // Skip cameras right next to an incident we already know about.
+  const near = cam => known.some(c => Number.isFinite(c.lat) && km(c.lat, c.lon, cam.lat, cam.lon) < 1.5);
+  const batch = cams.slice(slot * PATROL_PER_REQ, (slot + 1) * PATROL_PER_REQ).filter(cam => !near(cam));
+  if (!batch.length) return { events: saved, status: `batch ${slot + 1}/${batches}: all near known incidents` };
+  const pics = (await Promise.all(batch.map(async cam => {
+    try {
+      const r = await fetch(cam.img, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
+      if (!r.ok) return null;
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      if (bytes.length < 3000 || bytes.length > 1.5e6) return null;   // tiny = "camera unavailable" picture
+      return { cam, bytes, type: bytes[0] === 0x89 ? "image/png" : "image/jpeg" };
+    } catch { return null; }
+  }))).filter(Boolean);
+  if (!pics.length) return { events: saved, status: `batch ${slot + 1}/${batches}: no pictures` };
+  const prompt = `You will see ${pics.length} still images from NCDOT highway traffic cameras, numbered 1 to ${pics.length}. ` +
+    `For each image decide whether it shows a likely traffic incident: a vehicle stopped on the shoulder or in a travel lane, ` +
+    `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights. ` +
+    `Normal moving traffic, slow or heavy traffic, cars in parking lots, and empty work zones do NOT count. ` +
+    `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words"}. ` +
+    `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.`;
+  const parts = [{ text: prompt }];
+  pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
+  const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 600 } });
+  let out = null, err = "";
+  for (const model of geminiModel ? [geminiModel] : GEMINI_MODELS) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
+    if (r.status === 404) { err = `${model} not found`; continue; }
+    if (!r.ok) { err = `Gemini ${r.status} ${(await r.text()).slice(0, 120)}`; break; }
+    geminiModel = model;
+    out = await r.json();
+    break;
+  }
+  if (!out) return { events: saved, status: `batch ${slot + 1}/${batches}: ${err}` };
+  let answers = [];
+  try { answers = JSON.parse(out.candidates?.[0]?.content?.parts?.map(x => x.text || "").join("") || "[]"); } catch {}
+  const hits = (Array.isArray(answers) ? answers : []).filter(a => String(a?.seen).toLowerCase() === "yes").map(a => ({ a, x: pics[Number(a.i) - 1] })).filter(h => h.x);
+  let added = 0;
+  for (const { a, x } of hits) {
+    const at = camRoadMp(x.cam);
+    if (!at || saved.some(e => e.camId === x.cam.id)) continue;   // already on the board
+    const now = Math.floor(Date.now() / 1000);
+    saved.push({
+      ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
+      EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
+      Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
+      Description: `AI spotted on camera ${x.cam.name}: ${String(a.what || "possible incident").slice(0, 80)}. Check the camera before rolling.`,
+      area: PATROL_GROUP,
+    });
+    added++;
+  }
+  if (added) await env.KV.put("camhits", JSON.stringify(saved.slice(-30)));
+  return { events: saved, status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
+}
+
 function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
   const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
@@ -760,6 +857,7 @@ function message(rid, c, maybe, closure) {
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
+    : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
@@ -794,7 +892,7 @@ async function deliver(env, sends) {
   let sent = 0, removed = 0;
   const done = new Set();   // a phone watching several zones gets each alert once
   for (const { rid, msg } of sends) {
-    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (["crash", "fire"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
+    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (["crash", "fire", "camera"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
       const once = `${ph.key}|${msg.tag || msg.title}`;
       if (done.has(once)) continue;
       done.add(once);

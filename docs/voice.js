@@ -11,6 +11,7 @@ export const CLIPS = [
   ["what_fire", "Vehicle fire on your route"],
   ["what_crash", "Crash on your route"],
   ["what_maybe", "Possible crash on your road"],
+  ["what_camera", "Possible incident seen on camera"],
   ["what_disabled", "Disabled vehicle"],
   ["what_debris", "Debris in the road"],
   // Roads

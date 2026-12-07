@@ -1236,20 +1236,22 @@ function patrolCams(list) {
   }).sort((a, b) => a.id - b.id);
 }
 async function camPatrol(env, known, forceSlot = null) {
-  const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < PATROL_TTL_MIN * 60000);
-  if (!env.GEMINI_KEY) return { events: saved, status: "off (GEMINI_KEY not set)" };
-  if (!bcfyOnShift() && forceSlot == null) return { events: saved, status: "off shift" };
+  // Saved sightings; "pending" ones (a vehicle stopped IN a lane, seen once) wait for the next sweep to confirm.
+  const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < (e.pending ? 45 : PATROL_TTL_MIN) * 60000);
+  const shown = () => saved.filter(e => !e.pending);
+  if (!env.GEMINI_KEY) return { events: shown(), status: "off (GEMINI_KEY not set)" };
+  if (!bcfyOnShift() && forceSlot == null) return { events: shown(), status: "off shift" };
   const cams = patrolCams(await loadCameras(env));
   const batches = Math.ceil(cams.length / PATROL_PER_REQ);
   // Which batch this minute is: minutes 0..batches-1 of each 20-minute block (no saved cursor needed).
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date()).map(x => [x.type, x.value]));
   const slot = forceSlot != null ? forceSlot : (Number(p.hour) * 60 + Number(p.minute)) % PATROL_EVERY_MIN;
-  if (slot >= batches) return { events: saved, status: `${cams.length} cameras, next sweep in ${PATROL_EVERY_MIN - slot} min` };
+  if (slot >= batches) return { events: shown(), status: `${cams.length} cameras, next sweep in ${PATROL_EVERY_MIN - slot} min` };
   // Skip cameras right next to an incident we already know about.
   const near = cam => known.some(c => Number.isFinite(c.lat) && km(c.lat, c.lon, cam.lat, cam.lon) < 1.5);
   const batch = cams.slice(slot * PATROL_PER_REQ, (slot + 1) * PATROL_PER_REQ).filter(cam => !near(cam));
-  if (!batch.length) return { events: saved, status: `batch ${slot + 1}/${batches}: all near known incidents` };
+  if (!batch.length) return { events: shown(), status: `batch ${slot + 1}/${batches}: all near known incidents` };
   const pics = (await Promise.all(batch.map(async cam => {
     try {
       const r = await fetch(cam.img, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
@@ -1259,7 +1261,7 @@ async function camPatrol(env, known, forceSlot = null) {
       return { cam, bytes, type: bytes[0] === 0x89 ? "image/png" : "image/jpeg" };
     } catch { return null; }
   }))).filter(Boolean);
-  if (!pics.length) return { events: saved, status: `batch ${slot + 1}/${batches}: no pictures` };
+  if (!pics.length) return { events: shown(), status: `batch ${slot + 1}/${batches}: no pictures` };
   const prompt = `You will see ${pics.length} still images from NCDOT highway traffic cameras, numbered 1 to ${pics.length}. ` +
     `For each image decide whether it shows a likely traffic incident: a vehicle stopped on the shoulder or in a travel lane, ` +
     `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights. ` +
@@ -1281,16 +1283,27 @@ async function camPatrol(env, known, forceSlot = null) {
     out = await r.json();
     break;
   }
-  if (!out) return { events: saved, status: `batch ${slot + 1}/${batches}: ${err}` };
+  if (!out) return { events: shown(), status: `batch ${slot + 1}/${batches}: ${err}` };
   let answers = [];
   try { answers = JSON.parse(out.candidates?.[0]?.content?.parts?.map(x => x.text || "").join("") || "[]"); } catch {}
   const hits = (Array.isArray(answers) ? answers : []).filter(a => String(a?.seen).toLowerCase() === "yes").map(a => ({ a, x: pics[Number(a.i) - 1] })).filter(h => h.x);
   let added = 0;
+  const now = Math.floor(Date.now() / 1000);
+  // A camera that had a pending in-lane sighting and shows nothing now: it moved on, drop it.
+  for (const x of pics) {
+    const i = saved.findIndex(e => e.pending && e.camId === x.cam.id);
+    if (i >= 0 && !hits.some(h => h.x === x)) { saved.splice(i, 1); added++; }
+  }
   for (const { a, x } of hits) {
     const at = camRoadMp(x.cam);
-    if (!at || saved.some(e => e.camId === x.cam.id)) continue;   // already on the board
-    const now = Math.floor(Date.now() / 1000);
-    saved.push({
+    if (!at || saved.some(e => e.camId === x.cam.id && !e.pending)) continue;   // already on the board
+    // Stopped IN a lane must still be there on the next sweep (20 min later) before it alerts:
+    // one picture can't tell a stopped vehicle from slow traffic. Shoulders, ramps etc. alert right away.
+    const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
+    const wait = saved.find(e => e.pending && e.camId === x.cam.id);
+    if (wait) { wait.pending = false; wait.Reported = now; wait.LastUpdated = now; wait.ID = `cam-${x.cam.id}-${now}`;
+      wait.Description = wait.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling."; added++; continue; }
+    saved.push({ pending: inLane,
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
       Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
@@ -1301,8 +1314,8 @@ async function camPatrol(env, known, forceSlot = null) {
     });
     added++;
   }
-  if (added) await env.KV.put("camhits", JSON.stringify(saved.slice(-30)));
-  return { events: saved, status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
+  if (added) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
+  return { events: shown(), status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
 }
 
 // ---------- Camera confirmation (Gemini) ----------

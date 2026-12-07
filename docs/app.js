@@ -265,7 +265,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const k = c.kind || "crash";
     const typePill = k === "crash" ? "" : `<span class="pill ${k}">${esc(KINDS[k] || k)}</span>`;
     return `<article class="card ${kind} k-${k}">
-      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${esc(where)}</h4>
+      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? '<span class="pill scan">📻 Scanner – unconfirmed</span>' : ""}${c.cam?.seen === "yes" ? '<span class="pill cam">📷 Seen on camera</span>' : c.cam?.seen === "no" ? '<span class="pill camno">📷 Not seen on camera</span>' : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
@@ -538,7 +538,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
   function announcement(c, snd) {
     const heard = /^Scanner/.test(c.source || "") ? " Heard on scanner, unconfirmed." : "";
-    return `${c.test ? "Test. " : ""}${WHAT[snd]}. ${spokenPlace(c)}${heard}`;
+    const cam = c.cam?.seen === "yes" ? " Camera shows vehicles stopped." : c.cam?.seen === "no" ? " Nothing seen on camera yet." : "";
+    return `${c.test ? "Test. " : ""}${WHAT[snd]}. ${spokenPlace(c)}${heard}${cam}`;
   }
   // Recorded voice (record.html): download once, play the clips back to back.
   // Falls back to the phone's own voice if a clip is missing.

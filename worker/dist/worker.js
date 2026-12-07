@@ -390,6 +390,8 @@ const CLIPS = [
   ["no_mm", "no mile marker yet"],
   ["no_location", "location not heard yet"],
   ["scanner", "heard on scanner, unconfirmed"],
+  ["cam_yes", "camera shows vehicles stopped"],
+  ["cam_no", "nothing seen on camera yet"],
   ["test", "Test"],
   // Numbers (mile markers are read like "one ninety-two", "one oh five", "two hundred")
   ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -427,6 +429,8 @@ function alertKeys(c, level) {
     else keys.push("no_mm");
   }
   if (/^Scanner/.test(c.source || "")) keys.push("scanner");
+  if (c.cam?.seen === "yes") keys.push("cam_yes");
+  else if (c.cam?.seen === "no") keys.push("cam_no");
   return keys;
 }
 
@@ -590,6 +594,15 @@ export default {
       return new Response(JSON.stringify({ onShift: bcfyOnShift(), groups: BCFY_GROUPS, state: await env.KV.get("bcfy", "json"), incidents: await env.KV.get("scanner", "json") }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/camcheck") {
+      // Setup/debug: run the camera check on one camera image (signed with path "cam:<img url>").
+      const u = String(url.searchParams.get("u") || "");
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "cam:" + u)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      let seen, err;
+      try { seen = await camLooks(env, { img: u, name: "test" }, {}); } catch (e) { err = String(e?.message || e); }
+      return new Response(JSON.stringify({ seen, err }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/transcribe") {
       // Setup/debug: transcribe one Broadcastify call clip (signed with path "tx:<url>").
       const u = String(url.searchParams.get("u") || "");
@@ -679,6 +692,29 @@ async function poll(env) {
   // Attach the nearest working NCDOT traffic cameras to each crash.
   const cams = await loadCameras(env);
   for (const c of crashes) c.cams = nearestCameras(cams, c);
+  // Camera confirmation: look at the nearest camera once for each new incident on our zones.
+  const camv = structuredClone(prev.camv || {});
+  const today = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+  const camn = prev.camn?.day === today ? { ...prev.camn } : { day: today, count: 0 };
+  let camRun = 0;
+  for (const c of crashes) {
+    const ours = c.routes.length || c.possible.length || (c.nearby || []).length;
+    const v = camv[c.id];
+    const due = !v || (v.seen !== "yes" && (v.n || 1) < 2 && Date.now() - v.at > 5 * 60000);   // one re-look 5 min later
+    if (!ours || !c.cams?.length || !due || camRun >= CAM_PER_RUN || camn.count >= CAM_DAILY_MAX || !env.AI) continue;
+    camRun++;
+    let best = null;
+    for (const cam of c.cams.slice(0, 2)) {
+      camn.count++;
+      const seen = await camLooks(env, cam, c).catch(() => "unclear");
+      if (seen === "yes") { best = { seen, name: cam.name }; break; }
+      if (seen === "no" && !best) best = { seen, name: cam.name };
+      if (camn.count >= CAM_DAILY_MAX) break;
+    }
+    camv[c.id] = { ...(best || { seen: "unclear" }), at: Date.now(), n: (v?.n || 0) + 1 };
+  }
+  for (const k of Object.keys(camv)) if (!crashes.some(c => c.id === k)) delete camv[k];
+  for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name };
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
@@ -741,15 +777,46 @@ async function poll(env) {
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
     Scanner: scannerStatus };
-  const next = { crashes, alerted, locs, sources, checked: Date.now() };
+  const next = { crashes, alerted, locs, sources, camv, camn, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
   const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
                   JSON.stringify(prev.alerted) !== JSON.stringify(alerted) ||
                   JSON.stringify(prev.locs || {}) !== JSON.stringify(locs) ||
+                  JSON.stringify(prev.camv || {}) !== JSON.stringify(camv) ||
                   Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
   if (changed) await env.KV.put("state", JSON.stringify(next));
   return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
+}
+
+const camLine = c => c.cam?.seen === "yes" ? "\n📷 Camera shows stopped vehicles / emergency lights"
+  : c.cam?.seen === "no" ? "\n📷 Nothing visible on the nearest camera" : "";
+
+// ---------- Camera confirmation (Workers AI vision, free allowance) ----------
+const CAM_PER_RUN = 3;          // incidents checked per minute
+const CAM_DAILY_MAX = 120;      // camera looks per day (keeps the free AI allowance for the scanner)
+const VISION = "@cf/meta/llama-3.2-11b-vision-instruct";
+async function camLooks(env, cam, c) {
+  const r = await fetch(cam.img, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
+  if (!r.ok) return "unclear";
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length < 3000 || bytes.length > 1.5e6) return "unclear";   // tiny = "camera unavailable" placeholder
+  const prompt = `This is a still image from an NCDOT highway traffic camera (${cam.name}). ` +
+    `Look for signs of a crash or incident: vehicles stopped on the shoulder or in a travel lane, vehicles at odd angles, ` +
+    `tow trucks, emergency vehicles, or flashing police, fire or ambulance lights. Normal moving traffic does not count. ` +
+    `Answer with exactly one word: YES if you can see any of those, NO if traffic looks normal, or UNCLEAR if the image is dark, blurry, blocked, or not a live road view.`;
+  const out = await vision(env, bytes, prompt);
+  const a = String(out?.response || out?.description || "").trim().toUpperCase();
+  return /^YES/.test(a) ? "yes" : /^NO/.test(a) ? "no" : "unclear";
+}
+async function vision(env, bytes, prompt) {
+  const input = { messages: [{ role: "user", content: prompt }], image: [...bytes], max_tokens: 6, temperature: 0 };
+  try { return await env.AI.run(VISION, input); }
+  catch (e) {
+    // Meta's model asks for a one-time license agreement on the account.
+    if (/agree|licen[cs]e|5016/i.test(String(e?.message || e))) { await env.AI.run(VISION, { prompt: "agree" }).catch(() => {}); return await env.AI.run(VISION, input); }
+    throw e;
+  }
 }
 
 function message(rid, c, maybe, closure) {
@@ -761,7 +828,7 @@ function message(rid, c, maybe, closure) {
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
-    .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
+    .filter(Boolean).join(" · ") + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
   return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
 }
@@ -773,7 +840,7 @@ function urgentMessage(rid, c, level) {
   const title = level === "fatal" ? `☠️ FATALITY REPORTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
   return {
     title,
-    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${c.desc ? `\n${c.desc}` : ""}`,
+    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${camLine(c)}${c.desc ? `\n${c.desc}` : ""}`,
     url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal",
   };
 }

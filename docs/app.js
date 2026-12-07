@@ -388,7 +388,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
   // Entrapment is one step lower: shorter siren bursts, voice "Entrapment reported", 30 seconds.
   const LEVELS = {
-    fatal:  { words: "Fatality detected.",   burst: 2700, total: 60000 },
+    fatal:  { words: "Fatality reported.",   burst: 2700, total: 60000 },
     entrap: { words: "Entrapment reported.", burst: 1800, total: 30000 },
   };
   function fatalAlarm(level = "fatal") {
@@ -422,7 +422,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     showAlarm(c, sure, level);
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {
-        new Notification(fatal ? "☠️ FATALITY DETECTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? "Crash on your route" : "Possible crash on your road",
+        new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? "Crash on your route" : "Possible crash on your road",
           { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: true });
       }
     } catch {}
@@ -434,7 +434,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("alarmTest").hidden = !c.test;
     $("alarm").classList.toggle("fatal", fatal);
     $("alarm").classList.toggle("entrap", level === "entrap");
-    $("alarmTitle").textContent = fatal ? "☠️ FATALITY DETECTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
+    $("alarmTitle").textContent = fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
     $("alarmNav").innerHTML = audioHtml(c) + navLinks(c);
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.desc || "";

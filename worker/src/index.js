@@ -247,7 +247,7 @@ function urgentMessage(rid, c, level) {
   const where = [c.road !== "Unknown road" ? c.road : null, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ") || "location not heard yet";
   const route = ALL_ROUTES.find(r => r.id === rid);
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed). " : "";
-  const title = level === "fatal" ? `☠️ FATALITY DETECTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
+  const title = level === "fatal" ? `☠️ FATALITY REPORTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
   return {
     title,
     body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${c.desc ? `\n${c.desc}` : ""}`,

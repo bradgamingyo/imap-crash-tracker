@@ -186,12 +186,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) ding();
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
     $("notesWrap").hidden = !notes.length;
-    $("notes").innerHTML = notes.map(n => {
-      const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      const where = [n.road, n.dir, n.mp != null ? `MM ${n.mp}` : null].filter(Boolean).join(" · ");
-      const url = /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(n.url || "") ? n.url : "";
-      return `<div class="note"><div class="nh">${esc(when)}${where ? ` · ${esc(where)}` : ""}</div>${n.veh ? `<div class="nv">🚗 ${esc(n.veh)}</div>` : ""}<div class="nt">“${esc(n.text)}”</div>${url ? `<audio controls preload="none" src="${url}"></audio>` : ""}</div>`;
-    }).join("");
+    $("notes").innerHTML = notes.map(noteHtml).join("");
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));
@@ -450,6 +445,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (voiceBlocked && fatalOn) { primeVoice(); voiceBlocked = false; }   // voice resumes on the next announcement
   }, { capture: true, passive: true });
 
+  function noteHtml(n) {
+    const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const where = [n.road, n.dir, n.mp != null ? `MM ${n.mp}` : null].filter(Boolean).join(" · ");
+    const url = /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(n.url || "") ? n.url : "";
+    return `<div class="note"><div class="nh">${n.test ? "🧪 TEST · " : ""}${esc(when)}${where ? ` · ${esc(where)}` : ""}</div>${n.veh ? `<div class="nv">🚗 ${esc(n.veh)}</div>` : ""}<div class="nt">“${esc(n.text)}”</div>${url ? `<audio controls preload="none" src="${url}"></audio>` : ""}</div>`;
+  }
   // Soft single ding (IMAP dispatch call notes).
   let seenNotes = null;
   function ding() {
@@ -901,11 +902,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     ["debris", "Debris in the road"],
     ["scanner", "📻 Scanner crash (unconfirmed)"],
     ["camera", "📷 Seen on camera (AI)"],
+    ["note", "📻 IMAP dispatch note (ding)"],
     ["entrap", "🚑 Entrapment nearby"],
     ["fatal", "☠️ Fatality nearby"],
   ];
   $("tgrid").innerHTML = TESTS.map(([t, name]) =>
-    `<div class="trow"><span>${name}</span><button type="button" data-ts="${t}">Screen</button><button type="button" data-tp="${t}">Phone</button></div>`).join("");
+    `<div class="trow"><span>${name}</span><button type="button" data-ts="${t}">Screen</button>${t === "note" ? "" : `<button type="button" data-tp="${t}">Phone</button>`}</div>`).join("");
   function testIncident(t) {
     const route = ALL_ROUTES.find(r => r.id === me.route) || GROUPS.find(g => g.id === me.group).routes[0];
     const [road, a, b] = route.seg[0];
@@ -924,6 +926,16 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
   $("tgrid").addEventListener("click", async e => {
     const s = e.target.closest("[data-ts]"), p = e.target.closest("[data-tp]");
+    if (s && s.dataset.ts === "note") {
+      // Call notes have no alarm or phone alert: just the soft ding and the note on the board.
+      unlockAudio(true); ding();
+      const route = ALL_ROUTES.find(r => r.id === me.route) || GROUPS.find(g => g.id === me.group).routes[0];
+      const [road, a, b] = route.seg[0], mp = Math.round((a + Math.min(b, a + 30)) / 2), dir = NS_ROADS.has(road) ? "Southbound" : "Westbound";
+      const n = { test: true, at: Math.floor(Date.now() / 1000), road, dir, mp, veh: "White Chevrolet Silverado",
+        text: `${zoneName(route) ? zoneName(route).replace(/^Zone\s*/i, "") + ", " : ""}respond to ${road.replace(/^US-/, "US ")} ${dir.toLowerCase()} mile marker ${mp}, white Chevy Silverado disabled on the right shoulder.` };
+      $("testPreview").innerHTML = `<p class="small" style="margin:8px 2px 0">How it shows in your zone tab (above “On your route”):</p>` + noteHtml(n);
+      return;
+    }
     if (s) {
       const t = s.dataset.ts, c = testIncident(t);
       // Put the test on the map like a real alert: look up the NCDOT mile-marker sign for that spot.

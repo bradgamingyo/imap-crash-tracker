@@ -1073,11 +1073,11 @@ async function geminiTranscribe(env, clips) {
   clips.forEach((x, i) => parts.push({ text: `Clip ${i + 1}:` }, { inline_data: { mime_type: "audio/aac", data: toBase64(x.bytes) } }));
   const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json" } });
   let err = "";
-  for (const model of geminiTxModel ? [geminiTxModel] : GEMINI_TX_MODELS) {
+  for (const model of geminiTxModel ? [geminiTxModel, ...GEMINI_TX_MODELS.filter(m => m !== geminiTxModel)] : GEMINI_TX_MODELS) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
     if (r.status === 404) { err = `${model} not found`; continue; }
-    if (!r.ok) { err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`; if (r.status === 429) continue; break; }
+    if (!r.ok) { err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`; if ([429, 500, 503].includes(r.status)) continue; break; }
     geminiTxModel = model;
     const j = await r.json();
     const arr = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "[]");

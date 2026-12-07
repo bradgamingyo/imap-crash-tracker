@@ -287,7 +287,8 @@ function mpFits(road, mp) {
 }
 
 // Fatality words: "10-50 F", "10-50 Frank", "ten-fifty frank", "fatality", "fatal" (not "non-fatal").
-const FATAL_RE = /\b(?:10[\s-]?50|1050|ten[\s-]?fifty)[\s-]*(?:f|frank|fatal(?:ity)?)\b|(?<!non[\s-]?)\bfatal(?:ity|ities)?\b/i;
+// Also "one confirmed", "2 confirmed" (number of confirmed deaths) — but not "10-4 confirmed" or "unit 534 confirmed".
+const FATAL_RE = /\b(?:10[\s-]?50|1050|ten[\s-]?fifty)[\s-]*(?:f|frank|fatal(?:ity)?)\b|(?<!non[\s-]?)\bfatal(?:ity|ities)?\b|(?<![\d-]|\d[\s-]|\d\s-\s)\b(?:[1-9]|one|two|three|four|five|six|seven|eight|nine)\s+confirmed\b/i;
 export function isFatal(text) { return FATAL_RE.test(String(text || "")); }
 // Entrapment words: "entrapment", "entrapped", "trapped", "pinned", "pin-in", "extrication".
 const ENTRAP_RE = /\b(?:entrap(?:ment|ped)?|trapped|pinned(?:[\s-]?in)?|pin[\s-]?in|extricat(?:e|ion|ing))\b/i;

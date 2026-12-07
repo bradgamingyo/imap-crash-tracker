@@ -395,7 +395,8 @@ async function poll(env) {
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
-    Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status };
+    Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status,
+    CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""}` };
   const notes = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
   const next = { crashes, alerted, locs, sources, notes, camv, camn, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
@@ -987,7 +988,7 @@ async function groqSummaries(env, items) {
   const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
     "For each incident write ONE line, at most 90 characters, with only what the calls actually say: what happened, number and type of vehicles, lanes or shoulder affected, injuries/entrapment/fire, and who is on scene or responding (trooper, fire, EMS, wrecker). " +
     "Do NOT include the road or mile marker (shown separately). Do not guess. If the calls say almost nothing useful, write the incident type only, like \"Crash reported, details not given\". " +
-    "10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
+    "10-50 = crash, PI = personal injury, PD = property damage only, 10-50 F = fatality, \"one confirmed\" / \"2 confirmed\" = that many people confirmed dead. Answer only with JSON: {\"<id>\": \"<summary>\", ...}.";
   const body = m => JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 900, response_format: { type: "json_object" },
     ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
     messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify(items) }] });

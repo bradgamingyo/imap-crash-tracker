@@ -944,11 +944,11 @@ async function poll(env) {
       if (r.err) camn.err = r.err;
       const fresh = c.kind === "slow" && v?.q !== 2;   // the congestion question replaces older answers
       camv[c.id] = { seen: fresh || c.kind === "slow" || r.seen === "yes" || v?.seen !== "no" ? (r.seen === "unclear" && !fresh && v ? v.seen : r.seen) : v.seen,
-        where: r.where || "", name: cam.name, at: Date.now(), n: fresh ? 1 : (v?.n || 0) + 1, ...(c.kind === "slow" ? { q: 2 } : {}) };
+        where: r.where || "", cause: r.seen === "yes" ? (r.cause || (fresh ? "" : v?.cause) || "") : (r.seen === "unclear" ? v?.cause || "" : ""), name: cam.name, at: Date.now(), n: fresh ? 1 : (v?.n || 0) + 1, ...(c.kind === "slow" ? { q: 2 } : {}) };
     }
   }
   for (const k of Object.keys(camv)) if (!crashes.some(c => c.id === k)) delete camv[k];
-  for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name, where: camv[c.id].where };
+  for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name, where: camv[c.id].where, ...(camv[c.id].seen === "yes" && camv[c.id].cause ? { cause: camv[c.id].cause } : {}) };
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
@@ -1416,6 +1416,10 @@ const CONFIRM_PER_RUN = 2;        // incidents looked at per minute
 const CONFIRM_DAILY_MAX = 150;
 const CONFIRM_MODELS = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"];
 let confirmModel = null;
+// What the camera shows is causing it — only when clearly visible (the app shows nothing otherwise).
+const CAM_CAUSE = `Also, ONLY if the picture clearly shows what is causing it, put that in "cause" in at most 8 words, e.g. "disabled vehicle on right shoulder", ` +
+  `"two-car crash in left lane", "police stop on shoulder", "tow truck loading a car", "debris in lane", "work zone lane closure". ` +
+  `If you cannot clearly see a cause, "cause" must be "" (never guess). `;
 async function camConfirm(env, cam, c) {
   const r = await fetch(cam.img, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
   if (!r.ok) return { seen: "unclear" };
@@ -1426,7 +1430,8 @@ async function camConfirm(env, cam, c) {
     ? `This is a still image from NCDOT traffic camera ${cam.name}, near a report of slow traffic on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
       `It is a single snapshot (the camera only sends a new picture every few minutes), so judge the backup by how closely vehicles are bunched, not by motion. ` +
       `Is traffic backed up in either direction: a long line of vehicles bunched close together, stopped or crawling, on the highway or its ramps? ` +
-      `A few cars spread out and moving freely does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "which side or lanes are backed up, e.g. \"traffic moving away from camera, all lanes\", or \"\""}. ` +
+      `A few cars spread out and moving freely does not count. ` + CAM_CAUSE +
+      `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "which side or lanes are backed up, e.g. \"traffic moving away from camera, all lanes\", or \"\"", "cause": "..."}. ` +
       `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`
     : c.claim
     ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
@@ -1443,7 +1448,8 @@ async function camConfirm(env, cam, c) {
     `unless red/blue or amber light bars are clearly lit on an emergency or tow vehicle. ` +
 
     `Is there visible sign of an incident: vehicles stopped on the shoulder or in a lane, damaged or crossways vehicles, a tow truck working, emergency vehicles, flashing lights, or a traffic backup? ` +
-    `Normal moving traffic does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | backup only | \"\""}. ` +
+    `Normal moving traffic does not count. ` + CAM_CAUSE +
+    `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | backup only | \"\"", "cause": "..."}. ` +
     `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`;
   const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: bytes[0] === 0x89 ? "image/png" : "image/jpeg", data: toBase64(bytes) } }] }],
     generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 200 } });
@@ -1456,12 +1462,13 @@ async function camConfirm(env, cam, c) {
     const j = await g.json();
     const a = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "{}");
     const seen = String(a.seen || "").toLowerCase();
-    return { seen: ["yes", "no"].includes(seen) ? seen : "unclear", where: seen === "yes" ? String(a.where || "").slice(0, 30) : "" };
+    const cause = seen === "yes" ? String(a.cause || "").replace(/^(none|unknown|n\/?a|unclear|not visible)\.?$/i, "").slice(0, 60) : "";
+    return { seen: ["yes", "no"].includes(seen) ? seen : "unclear", where: seen === "yes" ? String(a.where || "").slice(0, 30) : "", cause };
   }
   throw new Error(err || "no Gemini model");
 }
 const camLane = w => (String(w || "").match(/\b(?:right|left|middle|center)\s+(?:shoulder|lane)s?|\bmedian\b|\b(?:two or more|multiple|all)\s+lanes\b|\b(?:on-|off-)?ramp\b|\bgore(?: area)?\b/i) || [""])[0];
-const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with cameras${camLane(c.cam.where) ? ` – ${camLane(c.cam.where)}` : ""}`
+const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with cameras${camLane(c.cam.where) ? ` – ${camLane(c.cam.where)}` : ""}${c.cam.cause ? `\n🔎 Camera shows: ${c.cam.cause}` : ""}`
   : c.cam?.seen === "no" ? (c.kind === "slow" ? "\n📷 Traffic looks normal on the nearest camera" : "\n📷 Not visible on the nearest camera") : "";
 
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).

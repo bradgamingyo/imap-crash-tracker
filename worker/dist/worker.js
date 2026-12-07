@@ -767,8 +767,6 @@ async function poll(env) {
       road: c.road,
     };
   }
-  const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
-
   // Forget crashes that cleared.
   const live = new Set(crashes.map(c => c.id));
   for (const k of Object.keys(alerted)) if (!live.has(k)) delete alerted[k];
@@ -786,6 +784,9 @@ async function poll(env) {
                   JSON.stringify(prev.notes || []) !== JSON.stringify(notes) ||
                   Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
   if (changed) await env.KV.put("state", JSON.stringify(next));
+  // Phone alerts go out after the board is saved, and carry the incident itself, so the app can
+  // show it the instant the alert lands instead of waiting for its next check.
+  const delivered = sends.length ? await deliver(env, sends) : { phones: 0, sent: 0, removed: 0 };
   return { crashes: crashes.length, alerts: sends.length, ...delivered, wrote: changed };
 }
 
@@ -884,6 +885,15 @@ async function camPatrol(env, known, forceSlot = null) {
   return { events: saved, status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
 }
 
+// The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).
+function pushCrash(c) {
+  if (!c || String(c.id || "").startsWith("test-")) return undefined;
+  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), county: c.county, lat: c.lat, lon: c.lon,
+    lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap,
+    nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
+    audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
+}
+
 function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
   const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
@@ -896,7 +906,7 @@ function message(rid, c, maybe, closure) {
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
-  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash" };
+  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", c: pushCrash(c) };
 }
 
 function urgentMessage(rid, c, level) {
@@ -907,7 +917,7 @@ function urgentMessage(rid, c, level) {
   return {
     title,
     body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${c.desc ? `\n${c.desc}` : ""}`,
-    url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal",
+    url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal", c: pushCrash(c),
   };
 }
 
@@ -987,7 +997,9 @@ async function vapidHeader(env, endpoint) {
   return `vapid t=${head}.${claims}.${b64u.enc(sig)}, k=${VAPID_PUBLIC}`;
 }
 async function sendPush(env, sub, msg) {
-  const payload = JSON.stringify({ ...msg, body: String(msg.body || "").slice(0, 300) });
+  let payload = JSON.stringify({ ...msg, body: String(msg.body || "").slice(0, 300) });
+  if (payload.length > 3600 && msg.c) payload = JSON.stringify({ ...msg, body: String(msg.body || "").slice(0, 300), c: { ...msg.c, desc: "", cams: [], audio: [], nearby: [] } });
+  if (payload.length > 3600) payload = JSON.stringify({ ...msg, body: String(msg.body || "").slice(0, 300), c: undefined });
   const body = await encryptPayload(sub, payload);
   const r = await fetch(sub.endpoint, {
     method: "POST",

@@ -15,11 +15,20 @@ self.addEventListener("push", (e) => {
     data: { url: d.url || "./" },
   };
   e.waitUntil((async () => {
+    // Keep the incident that came with the alert, so the app can show it immediately (even if it opens later).
+    if (d.c && d.c.id) {
+      try {
+        const cache = await caches.open("pushed");
+        const old = await cache.match("crashes").then(r => r ? r.json() : []).catch(() => []);
+        const list = [{ ...d.c, at: Date.now() }, ...old.filter(x => x.id !== d.c.id && Date.now() - x.at < 15 * 60000)].slice(0, 20);
+        await cache.put("crashes", new Response(JSON.stringify(list), { headers: { "Content-Type": "application/json" } }));
+      } catch (_) {}
+    }
     // App open on screen? Then the app's own alarm handles it: tell it to check now, and skip the phone alert.
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const open = wins.filter(c => c.visibilityState === "visible");
     if (open.length && !/^test-/.test(d.tag || "")) {
-      open.forEach(c => c.postMessage({ type: "push", tag: d.tag }));
+      open.forEach(c => c.postMessage({ type: "push", tag: d.tag, crash: d.c || null }));
       // iPhones require every push to show something, or they turn phone alerts off.
       // So there: show it silently and remove it right away.
       if (/iPhone|iPad|Macintosh/.test(self.navigator.userAgent)) {

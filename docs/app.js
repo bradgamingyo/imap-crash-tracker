@@ -163,12 +163,26 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     timer = setInterval(refresh, POLL_MS);
   }
 
+  // Incidents that arrived inside a phone alert: shown right away, until the regular list has them.
+  let pushed = [];
+  async function pushedCrashes() {
+    try {
+      const cache = await caches.open("pushed");
+      const list = await cache.match("crashes").then(r => r ? r.json() : []);
+      for (const c of list) if (!pushed.some(x => x.id === c.id)) pushed.push(c);
+    } catch {}
+    pushed = pushed.filter(c => Date.now() - (c.at || 0) < 15 * 60000);
+    return pushed;
+  }
   async function getCrashes() {
     if (!API_BASE) return { demo: true, ...sample() };
     try {
-      const r = await fetch(`${API_BASE}/api/crashes`, { cache: "no-store" });
+      const [r, extra] = await Promise.all([fetch(`${API_BASE}/api/crashes`, { cache: "no-store" }), pushedCrashes()]);
       if (!r.ok) throw new Error(r.status);
-      return await r.json();
+      const data = await r.json();
+      const have = new Set((data.crashes || []).map(c => String(c.id)));
+      for (const c of extra) if (!have.has(String(c.id)) && Date.now() - (c.at || 0) < 5 * 60000) data.crashes = [...(data.crashes || []), { cams: [], nearby: [], routes: [], possible: [], ...c }];
+      return data;
     } catch {
       return { demo: true, ...sample() };
     }
@@ -434,7 +448,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   window.addEventListener("focus", refreshNow);
   // A phone alert arrived while the app is open: the alarm comes from the app instead, right now.
   navigator.serviceWorker?.addEventListener("message", ev => {
-    if (ev.data?.type === "push" && me) { lastRefresh = Date.now(); refresh(); }
+    if (ev.data?.type === "push" && me) {
+      if (ev.data.crash?.id && !pushed.some(x => x.id === ev.data.crash.id)) pushed.push({ ...ev.data.crash, at: Date.now() });
+      lastRefresh = Date.now(); refresh();
+    }
   });
   window.addEventListener("hashchange", () => { if (me && location.hash.includes("alert=")) { lastRefresh = Date.now(); refresh(); } });
   window.addEventListener("pageshow", wakeAudio);

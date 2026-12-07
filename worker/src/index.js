@@ -638,6 +638,8 @@ const BCFY_GROUPS = [
 // shown on that zone's board (single zones only, not supervisors).
 const IMAP_DISPATCH = new Set(["7118-51830"]);
 const NOTE_TTL_MIN = 120;
+// IMAP status callouts that aren't call notes: 10-41 (on duty) and 10-42 (off duty).
+const IMAP_SKIP_RE = /\b(?:10[\s-]?4[12]|104[12]|ten[\s-]?forty[\s-]?(?:one|two))\b/i;
 // Which county / zone group each channel covers (for cross-street look-ups and the fatality fallback area).
 const BCFY_COUNTY = { "7118-52170": "Guilford" };
 const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90" };
@@ -761,7 +763,7 @@ async function bcfyPoll(env) {
     const text = texts.get(c) || "";
     if (!text) continue;
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
-    if (IMAP_DISPATCH.has(c.groupId)) { notes.push(imapNote(c, text)); continue; }
+    if (IMAP_DISPATCH.has(c.groupId)) { if (!IMAP_SKIP_RE.test(text)) notes.push(imapNote(c, text)); continue; }
     const hit = parseScanner(text);
     if (hit) found.push({ c, hit, text });
     else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"

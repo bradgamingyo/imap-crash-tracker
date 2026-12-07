@@ -9,7 +9,7 @@
 //   VAPID_PRIVATE_JWK  (Secret)  private push key (matches VAPID_PUBLIC below)
 //   VAPID_SUBJECT      (Text)    optional, e.g. mailto:you@incidentclear.com
 
-import { GROUPS, ALL_ROUTES, ALIASES, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
@@ -72,7 +72,7 @@ export default {
       if (T[b.type]) {
         const seg = route?.seg[0] || ["I-40", 190, 200];
         const c = {
-          id: "test-" + Date.now(), road: seg[0], dir: "Westbound", mp: b.type === "maybe" ? null : Math.round((seg[1] + Math.min(seg[2], seg[1] + 30)) / 2),
+          id: "test-" + Date.now(), road: seg[0], dir: NS_ROADS.has(seg[0]) ? "Northbound" : "Westbound", mp: b.type === "maybe" ? null : Math.round((seg[1] + Math.min(seg[2], seg[1] + 30)) / 2),
           kind: ["disabled", "debris", "fire"].includes(b.type) ? b.type : "crash", county: "", closed: b.type === "closure",
           lanes: b.type === "closure" ? "All lanes closed" : "Right lane closed",
           source: ["scanner", "entrap", "fatal"].includes(b.type) ? "Scanner – unconfirmed" : "DriveNC",
@@ -392,7 +392,7 @@ const BCFY_GROUPS = [
 const BCFY_DAILY_MAX = 1500;    // hard stop: calls read per day (≈ $0.90)
 const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
-const SCAN_PROMPT = "Fire and EMS dispatch, North Carolina. MVA, motor vehicle accident, rollover, entrapment, I-40, I-85, I-77, I-74, I-73, I-485, I-277, I-285, US 421, US 52, US 74, mile marker, exit, eastbound, westbound, northbound, southbound.";
+const SCAN_PROMPT = "Fire and EMS dispatch, North Carolina. MVA, motor vehicle accident, rollover, entrapment, I-40, I-85, I-77, I-74, I-73, I-485, I-277, I-285, US 421, US 52, Highway 52, US 74, mile marker, exit, eastbound, westbound, northbound, southbound.";
 
 async function bcfyPoll(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";

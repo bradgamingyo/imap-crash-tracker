@@ -1,5 +1,5 @@
 // IMAP Crash Tracker — driver app
-import { GROUPS, ALL_ROUTES, zoneName, KINDS } from "./routes.js";
+import { GROUPS, ALL_ROUTES, zoneName, KINDS, NS_ROADS } from "./routes.js";
 
 // Address of your alert worker, e.g. "https://imap-crash-tracker.yourname.workers.dev".
 // Leave empty to run with sample crashes.
@@ -574,12 +574,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const [road, a, b] = route.seg[0];
     const mp = t === "maybe" ? null : Math.round((a + Math.min(b, a + 30)) / 2);
     return {
-      id: "test-" + t, test: true, road, dir: "Westbound", mp, county: "",
+      id: "test-" + t, test: true, road, dir: NS_ROADS.has(road) ? "Northbound" : "Westbound", mp, county: "",
       kind: ["disabled", "debris", "fire"].includes(t) ? t : "crash",
       closed: t === "closure", lanes: t === "closure" ? "All lanes closed" : "Right lane closed",
       source: ["scanner", "entrap", "fatal"].includes(t) ? "Scanner – unconfirmed" : "DriveNC",
       desc: ["scanner", "entrap", "fatal"].includes(t)
-        ? `TEST – Radio dispatch (Forsyth FD Alarm): "Engine 7, ${t === "fatal" ? "10-50 F" : t === "entrap" ? "MVA with entrapment" : "MVA with injuries"}, ${road} westbound mile marker ${mp}."`
+        ? `TEST – Radio dispatch (Forsyth FD Alarm): "Engine 7, ${t === "fatal" ? "10-50 F" : t === "entrap" ? "MVA with entrapment" : "MVA with injuries"}, ${road} ${NS_ROADS.has(road) ? "northbound" : "westbound"} mile marker ${mp}."`
         : "TEST – this is not a real incident.",
       fatal: t === "fatal", entrap: t === "entrap", reported: Date.now(),
       routes: t === "maybe" ? [] : [me.route], possible: t === "maybe" ? [me.route] : [], cams: [],

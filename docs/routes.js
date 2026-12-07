@@ -11,10 +11,10 @@ export const GROUPS = [
     // Rough box used only when a crash report has no mile marker.
     box: { minLat: 35.4, maxLat: 36.7, minLon: -81.4, maxLon: -78.7 },
     routes: [
-      { id: "g1-r1", zone: "301", label: "I-85 MM 84–87 & I-285 (US 52) MM 85–103",
-        seg: [["I-85", 84, 87], ["I-285", 85, 103]] },
-      { id: "g1-r2", zone: "302", label: "I-285 (US 52) MM 103–129",
-        seg: [["I-285", 103, 129]] },
+      { id: "g1-r1", zone: "301", label: "I-85 MM 84–87 & US 52 (I-285) MM 85–103",
+        seg: [["I-85", 84, 87], ["US-52", 85, 103]] },
+      { id: "g1-r2", zone: "302", label: "US 52 MM 103–129",
+        seg: [["US-52", 103, 129]] },
       { id: "g1-r3", zone: "303", label: "I-40 MM 162–189",
         seg: [["I-40", 162, 189]] },
       { id: "g1-r4", zone: "304", label: "I-40 MM 189–208 & I-74 MM 55–63",
@@ -116,11 +116,16 @@ export const GROUPS = [
 
 // Other names a road shows up under in DriveNC reports.
 export const ALIASES = {
-  "US-52": "I-285",
+  // I-285 is US 52 south of Winston-Salem (same mile markers), so both count as US 52.
+  "I-285": "US-52",
+  "US-52": "US-52",
   "I-277": "I-277",
   "US-74": "US-74",
   "I-74": "I-74",
 };
+
+// Which way a road is signed: north/south or east/west (inner/outer for loops).
+export const NS_ROADS = new Set(["US-52", "I-85", "I-77", "I-73", "I-74", "US-421", "I-485"]);
 
 export const ALL_ROUTES = GROUPS.flatMap(g => g.routes.map(r => ({ ...r, group: g.id, weekend: !!g.weekend })));
 

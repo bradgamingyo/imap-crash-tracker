@@ -655,6 +655,17 @@ export default {
       // Locked: the request must be signed with BCFY_SECRET, so only someone holding the key can use it.
       return bcfyProxy(url, env);
     }
+    if (url.pathname === "/api/clear" && req.method === "POST") {
+      // A driver checked an unconfirmed report (scanner or camera) and found nothing: clear it for everyone.
+      const b = await req.json().catch(() => ({}));
+      const id = String(b.id || "");
+      if (!/^(scan|cam)-[\w.-]{1,80}$/.test(id)) return new Response(JSON.stringify({ error: "Only scanner and camera reports can be cleared." }), { status: 400, headers: cors });
+      const by = String(b.by || "").slice(0, 40);
+      const cleared = ((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000 && x.id !== id);
+      cleared.push({ id, at: Date.now(), by });
+      await env.KV.put("cleared", JSON.stringify(cleared.slice(-200)));
+      return new Response(JSON.stringify({ ok: true }), { headers: cors });
+    }
     if (url.pathname === "/api/unsubscribe" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
       if (b.endpoint) await env.KV.delete(await subKey(b.endpoint));
@@ -699,7 +710,9 @@ async function poll(env) {
   const scannerStatus = await bcfyPoll(env).catch(e => `error ${e.message}`);
   const scanner = await scannerEvents(env);
   const patrol = await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
-  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events];
+  // Reports a driver cleared ("No incident found") stay off the board.
+  const cleared = new Set(((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
+  const raw = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events].filter(ev => !cleared.has(String(ev.ID)));
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
   await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     // Scanner calls already carry the spoken mile marker, so no lookup is needed.

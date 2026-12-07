@@ -204,7 +204,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));
-    const crashes = (data.crashes || []).sort((a, b) => b.reported - a.reported);
+    const crashes = (data.crashes || []).filter(c => !clearedIds.has(String(c.id))).sort((a, b) => b.reported - a.reported);
 
     // Fatalities warn every nearby zone, so they show at the top even when they're on another zone.
     const near = c => (c.fatal || c.entrap) && (c.nearby || []).some(r => mineSet.has(r));
@@ -295,8 +295,35 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${audioHtml(c)}
       ${camsHtml(c)}
       ${navLinks(c)}
+      ${clearHtml(c)}
     </article>`;
   }
+  // "All clear – no incident found": for unconfirmed scanner / camera reports, after a driver checks.
+  const CLEARED_KEY = "imapct.cleared";
+  let clearedIds = new Set((store.get(CLEARED_KEY) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
+  const clearable = c => !c.test && /^(scan|cam)-/.test(String(c.id || ""));
+  function clearHtml(c) {
+    if (!clearable(c)) return "";
+    return `<button type="button" class="clearbtn" data-clear="${esc(String(c.id))}">✓ All clear – no incident found</button>`;
+  }
+  document.addEventListener("click", async e => {
+    const b = e.target.closest?.("[data-clear]"); if (!b) return;
+    const id = b.dataset.clear;
+    if (!b.classList.contains("confirm")) {   // first tap asks to confirm
+      b.classList.add("confirm"); b.textContent = "Tap again to clear this for everyone";
+      setTimeout(() => { if (b.isConnected && b.classList.contains("confirm")) { b.classList.remove("confirm"); b.textContent = "✓ All clear – no incident found"; } }, 4000);
+      return;
+    }
+    b.disabled = true; b.textContent = "Clearing…";
+    clearedIds.add(id);
+    store.set(CLEARED_KEY, [...clearedIds].map(x => ({ id: x, at: Date.now() })));
+    if (lastAlarm?.c?.id === id) { stopSiren(); $("alarm").hidden = true; }
+    try {
+      await fetch(`${API_BASE}/api/clear`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, by: me ? routeInfo().label : "" }) });
+    } catch {}
+    refresh();
+  });
 
   // ---------- Dispatch audio (scanner reports) ----------
   // Playing a dispatch clip silences the siren so it can be heard.
@@ -700,7 +727,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("alarm").classList.toggle("fatal", fatal);
     $("alarm").classList.toggle("entrap", level === "entrap");
     $("alarmTitle").textContent = fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
-    $("alarmNav").innerHTML = audioHtml(c) + navLinks(c);
+    $("alarmNav").innerHTML = audioHtml(c) + navLinks(c) + clearHtml(c);
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.desc || "";
     const cam = (c.cams || []).find(k => safeUrl(k.img));

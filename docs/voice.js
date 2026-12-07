@@ -12,6 +12,7 @@ export const CLIPS = [
   ["what_crash", "Crash on your route"],
   ["what_maybe", "Possible crash on your road"],
   ["what_camera", "Possible incident seen on camera"],
+  ["what_slow", "Congestion detected, please investigate"],
   ["what_disabled", "Disabled vehicle"],
   ["what_debris", "Debris in the road"],
   // Roads
@@ -66,7 +67,7 @@ export function numberKeys(n) {
 export function alertKeys(c, level) {
   const keys = [];
   if (c.test) keys.push("test");
-  keys.push(`what_${level === "slow" ? "maybe" : level}`);   // slowdown: "Possible crash on your road"
+  keys.push(`what_${level}`);
   const road = !c.road || c.road === "Unknown road" ? null : c.road;
   if (!road) keys.push("no_location");
   else {

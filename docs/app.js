@@ -603,7 +603,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     fatal:    { burst: 2700, total: 60000, pause: 300 },
   };
   const WHAT = {
-    debris: "Debris in the road", disabled: "Disabled vehicle", maybe: "Possible crash on your road", camera: "Possible incident seen on camera", slow: "Traffic slowdown",
+    debris: "Debris in the road", disabled: "Disabled vehicle", maybe: "Possible crash on your road", camera: "Possible incident seen on camera", slow: "Congestion detected, please investigate",
     crash: "Crash on your route", fire: "Vehicle fire on your route", closure: "All lanes closed", entrap: "Entrapment reported", fatal: "Fatality reported",
   };
   // "I-40 · Westbound · MM 192" → "Interstate 40 westbound, mile marker 192"
@@ -719,7 +719,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     setTimeout(() => { $("alarmSound").hidden = !!(audio && audio.state === "running") && !voiceBlocked && !audioStale; }, 500);
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {
-        new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : c.kind === "slow" ? "🐢 TRAFFIC SLOWDOWN" : sure ? "Crash on your route" : "Possible crash on your road",
+        new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : c.kind === "slow" ? "🐢 CONGESTION DETECTED" : sure ? "Crash on your route" : "Possible crash on your road",
           { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: true });
       }
     } catch {}
@@ -731,7 +731,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("alarmTest").hidden = !c.test;
     $("alarm").classList.toggle("fatal", fatal);
     $("alarm").classList.toggle("entrap", level === "entrap");
-    $("alarmTitle").textContent = fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : c.kind === "slow" ? "🐢 TRAFFIC SLOWDOWN" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
+    $("alarmTitle").textContent = fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : c.kind === "slow" ? "🐢 CONGESTION DETECTED" : sure ? `${what} ON YOUR ROUTE` : `POSSIBLE ${what} ON YOUR ROAD`;
     $("alarmNav").innerHTML = audioHtml(c) + navLinks(c) + clearHtml(c);
     $("alarmWhere").textContent = where;
     $("alarmDesc").textContent = c.summary ? `📝 ${c.summary}\n\n${c.desc || ""}` : (c.desc || "");
@@ -951,7 +951,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     ["debris", "Debris in the road"],
     ["scanner", "📻 Scanner crash (unconfirmed)"],
     ["camera", "📷 Seen on camera (AI)"],
-    ["slow", "🐢 Traffic slowdown (TomTom)"],
+    ["slow", "🐢 Congestion detected (TomTom)"],
     ["note", "📻 IMAP dispatch note (ding)"],
     ["entrap", "🚑 Entrapment nearby"],
     ["fatal", "☠️ Fatality nearby"],

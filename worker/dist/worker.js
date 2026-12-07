@@ -178,7 +178,7 @@ const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle
 const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
 
 // What kind of incident is this? "crash", "fire", "disabled", "debris", or null (not one we track).
-const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Slow traffic" };
+const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Congestion" };
 // Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
 const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
 const isVehicleFire = t => FIRE_RE.test(String(t || ""));
@@ -369,6 +369,7 @@ const CLIPS = [
   ["what_crash", "Crash on your route"],
   ["what_maybe", "Possible crash on your road"],
   ["what_camera", "Possible incident seen on camera"],
+  ["what_slow", "Congestion detected, please investigate"],
   ["what_disabled", "Disabled vehicle"],
   ["what_debris", "Debris in the road"],
   // Roads
@@ -423,7 +424,7 @@ function numberKeys(n) {
 function alertKeys(c, level) {
   const keys = [];
   if (c.test) keys.push("test");
-  keys.push(`what_${level === "slow" ? "maybe" : level}`);   // slowdown: "Possible crash on your road"
+  keys.push(`what_${level}`);
   const road = !c.road || c.road === "Unknown road" ? null : c.road;
   if (!road) keys.push("no_location");
   else {
@@ -1219,7 +1220,7 @@ function message(rid, c, maybe, closure) {
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
-    : c.kind === "slow" ? `🐢 Traffic slowdown – ${where}`
+    : c.kind === "slow" ? `🐢 Congestion detected – ${where}`
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]

@@ -781,7 +781,7 @@ function message(rid, c, maybe, closure) {
   const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
-    : c.kind === "slow" ? `🐢 Traffic slowdown – ${where}`
+    : c.kind === "slow" ? `🐢 Congestion detected – ${where}`
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]

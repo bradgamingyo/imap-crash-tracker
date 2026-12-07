@@ -175,7 +175,7 @@ const DISABLED_RE = /disabled|stalled|broken[\s-]*down|abandoned vehicle|vehicle
 const DEBRIS_RE = /debris|object in (?:the )?road|obstruction|tire in|ladder|spill|load (?:loss|shift)|fallen (?:tree|limb)|tree (?:down|in road)/i;
 
 // What kind of incident is this? "crash", "fire", "disabled", "debris", or null (not one we track).
-export const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Slow traffic" };
+export const KINDS = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris", camera: "Seen on camera", slow: "Congestion" };
 // Vehicle fires: cars, trucks, tractor-trailers, buses, RVs (not house/brush fires).
 const FIRE_RE = /\b(?:vehicle|car|auto|truck|tractor[\s-]?trailer|semi|bus|rv|camper|motorcycle|van|suv|pickup)[\s-]+fire\b|\bfire\b[^.]{0,20}\b(?:vehicle|car|truck|tractor[\s-]?trailer)\b|\bvehicle (?:is )?(?:on fire|engulfed|fully involved)\b/i;
 export const isVehicleFire = t => FIRE_RE.test(String(t || ""));

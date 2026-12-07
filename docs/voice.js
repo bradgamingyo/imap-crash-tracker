@@ -39,6 +39,8 @@ export const CLIPS = [
   ["no_location", "location not heard yet"],
   ["scanner", "heard on scanner, unconfirmed"],
   ["test", "Test"],
+  ["cam_yes", "confirmed on camera"],
+  ["cam_no", "not visible on camera"],
   // Numbers (mile markers are read like "one ninety-two", "one oh five", "two hundred")
   ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
     "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
@@ -75,5 +77,7 @@ export function alertKeys(c, level) {
     else keys.push("no_mm");
   }
   if (/^Scanner/.test(c.source || "")) keys.push("scanner");
+  if (c.cam?.seen === "yes") keys.push("cam_yes");          // optional clips: skipped if not recorded yet
+  else if (c.cam?.seen === "no") keys.push("cam_no");
   return keys;
 }

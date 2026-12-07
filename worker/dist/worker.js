@@ -395,6 +395,8 @@ const CLIPS = [
   ["no_location", "location not heard yet"],
   ["scanner", "heard on scanner, unconfirmed"],
   ["test", "Test"],
+  ["cam_yes", "confirmed on camera"],
+  ["cam_no", "not visible on camera"],
   // Numbers (mile markers are read like "one ninety-two", "one oh five", "two hundred")
   ...["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
     "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
@@ -431,6 +433,8 @@ function alertKeys(c, level) {
     else keys.push("no_mm");
   }
   if (/^Scanner/.test(c.source || "")) keys.push("scanner");
+  if (c.cam?.seen === "yes") keys.push("cam_yes");          // optional clips: skipped if not recorded yet
+  else if (c.cam?.seen === "no") keys.push("cam_no");
   return keys;
 }
 
@@ -748,6 +752,27 @@ async function poll(env) {
   // Attach the nearest working NCDOT traffic cameras to each crash.
   const cams = await loadCameras(env);
   for (const c of crashes) c.cams = nearestCameras(cams, c);
+  // Camera confirmation (Gemini): look at the nearest camera once for each new incident on our zones,
+  // and once more 5 minutes later if nothing showed. Shown on the alert, the card and in the voice.
+  const camv = structuredClone(prev.camv || {});
+  const today = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+  const camn = prev.camn?.day === today ? { ...prev.camn } : { day: today, count: 0 };
+  if (env.GEMINI_KEY) {
+    let runs = 0;
+    for (const c of crashes) {
+      const ours = c.routes.length || c.possible.length || (c.nearby || []).length;
+      const v = camv[c.id];
+      const due = !v || (v.seen !== "yes" && (v.n || 1) < 2 && Date.now() - v.at > 5 * 60000);
+      if (!ours || c.kind === "camera" || !c.cams?.length || !due || runs >= CONFIRM_PER_RUN || camn.count >= CONFIRM_DAILY_MAX) continue;
+      runs++; camn.count++;
+      const cam = c.cams[Math.min((v?.n || 0), c.cams.length - 1)];   // nearest first, the next one on the re-look
+      const r = await camConfirm(env, cam, c).catch(e => ({ seen: "unclear", err: String(e?.message || e).slice(0, 100) }));
+      if (r.err) camn.err = r.err;
+      camv[c.id] = { seen: r.seen === "yes" || v?.seen !== "no" ? r.seen : v.seen, where: r.where || "", name: cam.name, at: Date.now(), n: (v?.n || 0) + 1 };
+    }
+  }
+  for (const k of Object.keys(camv)) if (!crashes.some(c => c.id === k)) delete camv[k];
+  for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name, where: camv[c.id].where };
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
@@ -809,13 +834,14 @@ async function poll(env) {
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
     Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status };
   const notes = ((await env.KV.get("imapnotes", "json")) || []).filter(n => Date.now() - n.at * 1000 < NOTE_TTL_MIN * 60000);
-  const next = { crashes, alerted, locs, sources, notes, checked: Date.now() };
+  const next = { crashes, alerted, locs, sources, notes, camv, camn, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
   const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
                   JSON.stringify(prev.alerted) !== JSON.stringify(alerted) ||
                   JSON.stringify(prev.locs || {}) !== JSON.stringify(locs) ||
                   JSON.stringify(prev.notes || []) !== JSON.stringify(notes) ||
+                  JSON.stringify(prev.camv || {}) !== JSON.stringify(camv) ||
                   Date.now() - (prev.checked || 0) > 10 * 60 * 1000;
   if (changed) await env.KV.put("state", JSON.stringify(next));
   // Phone alerts go out after the board is saved, and carry the incident itself, so the app can
@@ -1142,10 +1168,42 @@ async function camPatrol(env, known, forceSlot = null) {
   return { events: saved, status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}): ${hits.length} sighting(s)` };
 }
 
+// ---------- Camera confirmation (Gemini) ----------
+const CONFIRM_PER_RUN = 2;        // incidents looked at per minute
+const CONFIRM_DAILY_MAX = 150;
+const CONFIRM_MODELS = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"];
+let confirmModel = null;
+async function camConfirm(env, cam, c) {
+  const r = await fetch(cam.img, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
+  if (!r.ok) return { seen: "unclear" };
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length < 3000 || bytes.length > 1.5e6) return { seen: "unclear" };
+  const prompt = `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
+    `Is there visible sign of an incident: vehicles stopped on the shoulder or in a lane, damaged or crossways vehicles, a tow truck working, emergency vehicles, flashing lights, or a traffic backup? ` +
+    `Normal moving traffic does not count. Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | backup only | \"\""}. ` +
+    `Use "unclear" if the image is dark, blurry, frozen, blocked, pointed away from the highway, or a "camera unavailable" image.`;
+  const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: bytes[0] === 0x89 ? "image/png" : "image/jpeg", data: toBase64(bytes) } }] }],
+    generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 200 } });
+  let err = "";
+  for (const m of confirmModel ? [confirmModel, ...CONFIRM_MODELS.filter(x => x !== confirmModel)] : CONFIRM_MODELS) {
+    const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
+    if (!g.ok) { err = `${m} ${g.status}`; if ([404, 429, 500, 503].includes(g.status)) continue; break; }
+    confirmModel = m;
+    const j = await g.json();
+    const a = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "{}");
+    const seen = String(a.seen || "").toLowerCase();
+    return { seen: ["yes", "no"].includes(seen) ? seen : "unclear", where: seen === "yes" ? String(a.where || "").slice(0, 30) : "" };
+  }
+  throw new Error(err || "no Gemini model");
+}
+const camLine = c => c.cam?.seen === "yes" ? `\n📷 Confirmed on camera${c.cam.where ? ` – ${c.cam.where}` : ""}`
+  : c.cam?.seen === "no" ? "\n📷 Not visible on the nearest camera" : "";
+
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).
 function pushCrash(c) {
   if (!c || String(c.id || "").startsWith("test-")) return undefined;
-  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, county: c.county, lat: c.lat, lon: c.lon,
+  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, cam: c.cam, county: c.county, lat: c.lat, lon: c.lon,
     lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap,
     nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
@@ -1162,7 +1220,7 @@ function message(rid, c, maybe, closure) {
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
-    .filter(Boolean).join(" · ") + (c.desc ? `\n${c.desc}` : "");
+    .filter(Boolean).join(" · ") + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
   return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", c: pushCrash(c) };
 }
@@ -1174,7 +1232,7 @@ function urgentMessage(rid, c, level) {
   const title = level === "fatal" ? `☠️ FATALITY REPORTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
   return {
     title,
-    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${c.desc ? `\n${c.desc}` : ""}`,
+    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${camLine(c)}${c.desc ? `\n${c.desc}` : ""}`,
     url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal", c: pushCrash(c),
   };
 }

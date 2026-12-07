@@ -191,6 +191,10 @@ export default {
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "tx:" + u)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
       if (!want || url.searchParams.get("sig") !== want || !/^https:\/\/calls\.broadcastify\.com\//.test(u)) return new Response("not signed");
       const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
+      if (url.searchParams.get("groq") === "1") {
+        const r = await groqTranscribe(env, bytes, u).then(text => ({ text })).catch(e => ({ error: String(e?.message || e) }));
+        return new Response(JSON.stringify({ ...r, parsed: r.text ? parseScanner(r.text) : null }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      }
       if (url.searchParams.get("gemini") === "1") {
         const r = await geminiTranscribe(env, [{ bytes }]).then(t => ({ text: t[0], model: geminiTxModel })).catch(e => ({ error: String(e?.message || e) }));
         return new Response(JSON.stringify({ ...r, parsed: r.text ? parseScanner(r.text) : null }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
@@ -632,6 +636,21 @@ const BCFY_MAX_PER_RUN = 10;    // transcriptions per minute
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
+// Groq Whisper (OpenAI-style API, free plan: 20 a minute, 2,000 a day).
+async function groqTranscribe(env, bytes, name) {
+  const fd = new FormData();
+  const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
+  fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
+  fd.append("model", "whisper-large-v3-turbo");
+  fd.append("language", "en");
+  fd.append("prompt", SCAN_PROMPT.slice(0, 800));
+  fd.append("response_format", "json");
+  const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+    method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });
+  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 140)}`);
+  return String((await r.json()).text || "").trim();
+}
+
 // Gemini fallback transcription: many radio clips in one request (free tier counts requests, not clips).
 const GEMINI_TX_MODELS = ["gemini-flash-latest", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-flash-lite-latest"];
 let geminiTxModel = null;
@@ -665,7 +684,7 @@ async function bcfyPoll(env) {
   if (st.count >= BCFY_DAILY_MAX) return `paused: daily limit ${BCFY_DAILY_MAX} reached`;
   // Cloudflare's free AI allowance used up for today (it resets 7 PM Eastern): transcribe with Gemini
   // instead, in batches every 3 minutes so it stays inside Gemini's free requests (the calls wait at Broadcastify meanwhile).
-  const aiOut = st.aiOut && Date.now() - st.aiOut < 12 * 3600000 && new Date(st.aiOut).getUTCDate() === new Date().getUTCDate();
+  const aiOut = !env.GROQ_KEY && st.aiOut && Date.now() - st.aiOut < 12 * 3600000 && new Date(st.aiOut).getUTCDate() === new Date().getUTCDate();
   if (aiOut && !env.GEMINI_KEY) return "paused: Cloudflare AI allowance used up until 7 PM";
   if (aiOut && new Date().getUTCMinutes() % 3 !== 0) return "Gemini mode: next batch within 3 min";
   const now = Math.floor(Date.now() / 1000);
@@ -693,8 +712,18 @@ async function bcfyPoll(env) {
     } catch {}
   }
   const texts = new Map();
+  // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
+  if (env.GROQ_KEY && !aiOut) {
+    for (const { c, bytes } of clips) {
+      try { texts.set(c, await groqTranscribe(env, bytes, c.url)); }
+      catch (e) {
+        st.log = [`${new Date().toISOString()} groq ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true;
+        if (/429|rate limit/i.test(String(e?.message || e))) break;   // out of Groq for now: Cloudflare / Gemini take the rest
+      }
+    }
+  }
   let useGemini = aiOut;
-  for (const { c, bytes } of useGemini ? [] : clips) {
+  for (const { c, bytes } of useGemini ? [] : clips.filter(x => !texts.has(x.c))) {
     try {
       let out;
       try { out = await env.AI.run("@cf/openai/whisper-large-v3-turbo", { audio: toBase64(bytes), language: "en", initial_prompt: SCAN_PROMPT }); }

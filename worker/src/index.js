@@ -273,7 +273,9 @@ async function poll(env) {
     let best = null;
     for (const cam of c.cams.slice(0, 2)) {
       camn.count++;
-      const seen = await camLooks(env, cam, c).catch(() => "unclear");
+      let err = null;
+      const seen = await camLooks(env, cam, c).catch(e => { err = String(e?.message || e).slice(0, 120); return "unclear"; });
+      if (err) camn.err = err;
       if (seen === "yes") { best = { seen, name: cam.name }; break; }
       if (seen === "no" && !best) best = { seen, name: cam.name };
       if (camn.count >= CAM_DAILY_MAX) break;

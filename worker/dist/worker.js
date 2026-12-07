@@ -538,7 +538,7 @@ export default {
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
       // Public list: just the crashes and when we last checked.
-      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources }), { headers: cors });
+      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, cameraLooks: { today: state.camn || null, results: state.camv || {} } }), { headers: cors });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.

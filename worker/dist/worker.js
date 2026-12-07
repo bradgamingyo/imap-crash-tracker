@@ -749,7 +749,7 @@ export default {
       // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
       if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
-      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0)).catch(e => ({ status: "error " + (e?.message || e) }));
+      const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0), url.searchParams.get("model") || null).catch(e => ({ status: "error " + (e?.message || e) }));
       return new Response(JSON.stringify({ status: r.status, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/transcribe-file") {
@@ -1211,7 +1211,10 @@ async function flowEvents(env, known) {
 // 10 pictures per request, one request per minute (about 430 requests a day; free tier ≈ 500).
 // Nothing is saved unless a camera shows something, so it costs no extra KV writes.
 const PATROL_GROUP = "g1";            // Triad zones
-const PATROL_EVERY_MIN = 20;
+const PATROL_EVERY_MIN = 10;
+// Two Flash-Lite versions, each with its own free daily allowance: sweeps alternate between them
+// (each ~430 requests a day), so every camera is checked every 10 minutes.
+const PATROL_MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite"];
 const PATROL_PER_REQ = 10;
 const PATROL_TTL_MIN = 30;            // a camera sighting stays on the board this long
 const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"];
@@ -1235,7 +1238,7 @@ function patrolCams(list) {
     return ok;
   }).sort((a, b) => a.id - b.id);
 }
-async function camPatrol(env, known, forceSlot = null) {
+async function camPatrol(env, known, forceSlot = null, forceModel = null) {
   // Saved sightings; "pending" ones (a vehicle stopped IN a lane, seen once) wait for the next sweep to confirm.
   const saved = ((await env.KV.get("camhits", "json")) || []).filter(e => Date.now() - e.Reported * 1000 < (e.pending ? 45 : PATROL_TTL_MIN) * 60000);
   const shown = () => saved.filter(e => !e.pending);
@@ -1246,7 +1249,9 @@ async function camPatrol(env, known, forceSlot = null) {
   // Which batch this minute is: minutes 0..batches-1 of each 20-minute block (no saved cursor needed).
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date()).map(x => [x.type, x.value]));
-  const slot = forceSlot != null ? forceSlot : (Number(p.hour) * 60 + Number(p.minute)) % PATROL_EVERY_MIN;
+  const mins = Number(p.hour) * 60 + Number(p.minute);
+  const slot = forceSlot != null ? forceSlot : mins % PATROL_EVERY_MIN;
+  const sweepModel = forceModel || PATROL_MODELS[Math.floor(mins / PATROL_EVERY_MIN) % PATROL_MODELS.length];
   if (slot >= batches) return { events: shown(), status: `${cams.length} cameras, next sweep in ${PATROL_EVERY_MIN - slot} min` };
   // Skip cameras right next to an incident we already know about.
   const near = cam => known.some(c => Number.isFinite(c.lat) && km(c.lat, c.lon, cam.lat, cam.lon) < 1.5);
@@ -1274,11 +1279,11 @@ async function camPatrol(env, known, forceSlot = null) {
   pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
   const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 1000 } });
   let out = null, err = "";
-  for (const model of geminiModel ? [geminiModel] : GEMINI_MODELS) {
+  for (const model of [sweepModel]) {   // this sweep's model only, so neither allowance is overspent
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
     if (r.status === 404) { err = `${model} not found`; continue; }
-    if (!r.ok) { err = `Gemini ${r.status} ${(await r.text()).slice(0, 120)}`; break; }
+    if (!r.ok) { err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`; break; }
     geminiModel = model;
     out = await r.json();
     break;
@@ -1297,7 +1302,7 @@ async function camPatrol(env, known, forceSlot = null) {
   for (const { a, x } of hits) {
     const at = camRoadMp(x.cam);
     if (!at || saved.some(e => e.camId === x.cam.id && !e.pending)) continue;   // already on the board
-    // Stopped IN a lane must still be there on the next sweep (20 min later) before it alerts:
+    // Stopped IN a lane must still be there on the next sweep (10 min later) before it alerts:
     // one picture can't tell a stopped vehicle from slow traffic. Shoulders, ramps etc. alert right away.
     const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
     const wait = saved.find(e => e.pending && e.camId === x.cam.id);

@@ -145,7 +145,34 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .cad summary{list-style:none;cursor:pointer;padding:9px 10px}.cad summary::-webkit-details-marker{display:none}
 .cad .r1{display:flex;justify-content:space-between;gap:6px;font-size:12px;color:#7fa3c7}.cad .r2{font-size:16px;font-weight:800;color:#fff;margin:3px 0}.cad .r3{font-size:14px;color:#fcd34d}.cad .r4{font-size:13px;color:#b6c6db;margin-top:3px}
 .cst{padding:1px 7px;border-radius:5px;font-weight:800;font-size:11px;background:#f59e0b;color:#111}.st-onscene .cst{background:#22c55e}.st-enroute .cst{background:#38bdf8}.st-clear .cst{background:#475569;color:#fff}
-.clog{border-top:1px solid #22324a;padding:6px 10px 10px}.clog .le{padding:6px 0;border-bottom:1px dashed #22324a;font-size:13px}.clog .le:last-child{border-bottom:0}.clog .lt{color:#7fa3c7;font-size:11px}.clog audio{width:100%;height:32px;margin-top:4px}.cadi{margin:8px 0}.cadi .cad{margin:0}.cplay{background:#111c2e;border:1px solid #22324a;border-top:0;border-radius:0 0 8px 8px;padding:6px 10px 8px;margin-top:-4px}.cplay span{display:block;font-size:11px;color:#7fa3c7;margin-bottom:3px}.cplay audio{width:100%;height:34px}details.cad{margin-top:0;border-top:1px solid #22324a}details.cad>summary{display:block;font-size:inherit;font-weight:inherit;min-height:0;align-items:initial}.cad .r1 span:first-child{min-width:0;overflow-wrap:anywhere}.cad .cst{flex:none;align-self:flex-start;white-space:nowrap}.cad .r2,.cad .r3,.cad .r4{display:block;overflow-wrap:anywhere}.cad .r5{font-size:12px;color:#93c5fd;margin-top:4px}.cad .r5 b{color:#fcd34d}.st-cancelled .cst{background:#7f1d1d;color:#fff}.cad.st-cancelled{border-left-color:#7f1d1d;opacity:.7}.cadclear{display:block;width:100%;margin:0;padding:10px;background:#0f2a1c;color:#86efac;border:1px solid #22324a;border-top:0;font-weight:800;font-size:14px;font-family:inherit;border-radius:0}.cadclear.confirm{background:#15803d;color:#fff}.cadi .cplay{margin-top:0}.cadempty{padding:18px 6px;text-align:center;color:#7fa3c7;font-size:14px}.pill.camyes{background:#15803d}.pill.camyes,.pill.camno{white-space:normal;max-width:100%;line-height:1.25;overflow-wrap:anywhere}.pill.camno{background:#64748b}.pill.fatal{background:#000;color:#fff}
+.clog{border-top:1px solid #22324a;padding:6px 10px 10px}.clog .le{padding:6px 0;border-bottom:1px dashed #22324a;font-size:13px}.clog .le:last-child{border-bottom:0}.clog .lt{color:#7fa3c7;font-size:11px}.clog audio{width:100%;height:32px;margin-top:4px}.cadi{margin:8px 0}.cadi .cad{margin:0}.cplay{background:#111c2e;border:1px solid #22324a;border-top:0;border-radius:0 0 8px 8px;padding:6px 10px 8px;margin-top:-4px}.cplay span{display:block;font-size:11px;color:#7fa3c7;margin-bottom:3px}.cplay audio{width:100%;height:34px}details.cad{margin-top:0;border-top:1px solid #22324a}details.cad>summary{display:block;font-size:inherit;font-weight:inherit;min-height:0;align-items:initial}.cad .r1 span:first-child{min-width:0;overflow-wrap:anywhere}.cad .cst{flex:none;align-self:flex-start;white-space:nowrap}.cad .r2,.cad .r3,.cad .r4{display:block;overflow-wrap:anywhere}.cad .r5{font-size:12px;color:#93c5fd;margin-top:4px}.cad .r5 b{color:#fcd34d}.st-cancelled .cst{background:#7f1d1d;color:#fff}.cad.st-cancelled{border-left-color:#7f1d1d;opacity:.7}.cadclear{display:block;width:100%;margin:0;padding:10px;background:#0f2a1c;color:#86efac;border:1px solid #22324a;border-top:0;font-weight:800;font-size:14px;font-family:inherit;border-radius:0}.cadclear.confirm{background:#15803d;color:#fff}.cadi .cplay{margin-top:0}#cadView{max-width:980px;margin:0 auto;padding:8px 10px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d7e3f4}
+.cdash{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:4px 0 6px}
+.cdash div{background:#111c2e;border:1px solid #22324a;border-radius:8px;padding:6px 4px;text-align:center}
+.cdash b{display:block;font-size:22px;color:#fff;line-height:1.1}
+.cdash span{font-size:10px;color:#7fa3c7;text-transform:uppercase;letter-spacing:.04em}
+.cdash .hot b{color:#fcd34d}
+.cradio{font-size:12px;color:#9fb6d0;padding:4px 2px 8px;display:flex;flex-wrap:wrap;gap:4px 12px}
+.cradio .ok{color:#4ade80}.cradio .warn{color:#fbbf24}.cradio .bad{color:#f87171}
+.ctabs{position:sticky;top:52px;z-index:1;display:flex;gap:6px;overflow-x:auto;background:#0b1320;padding:6px 0 8px;scrollbar-width:none;border-bottom:1px solid #22324a;margin-bottom:6px}
+.ctabs::-webkit-scrollbar{display:none}
+.ctabs button{flex:none;border:1px solid #2d4a6e;background:#111c2e;color:#b6c6db;border-radius:999px;padding:7px 12px;font:700 13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-transform:uppercase;letter-spacing:.03em}
+.ctabs button.on{background:#f59e0b;border-color:#f59e0b;color:#0b1320}
+.ctabs i{font-style:normal;opacity:.8;margin-left:3px}
+.ctabs i:empty{display:none}
+#cadList{display:grid;grid-template-columns:1fr;gap:8px}
+@media (min-width:900px){#cadList{grid-template-columns:1fr 1fr}.ctabs{top:56px}}
+.cadi{margin:0}
+.cad .chips{display:flex;flex-wrap:wrap;gap:5px;margin:2px 0 4px}
+.chip{font-size:11px;font-weight:800;padding:2px 7px;border-radius:5px;letter-spacing:.04em;text-transform:uppercase}
+.chip.self{background:#4c1d95;color:#ddd6fe}.chip.disp{background:#1e3a5f;color:#bfdbfe}.chip.unas{background:#3f2d0a;color:#fcd34d}.chip.mine{background:#14532d;color:#bbf7d0}
+.cst{font-size:11px;font-weight:800;padding:3px 8px;border-radius:5px;letter-spacing:.05em}
+.st-new .cst{background:#f59e0b;color:#0b1320}.st-dispatched .cst{background:#b45309;color:#fff}.st-enroute .cst{background:#0369a1;color:#fff}
+.st-onscene .cst{background:#15803d;color:#fff}.st-completed .cst{background:#0f766e;color:#fff}.st-clear .cst{background:#475569;color:#e2e8f0}.st-cancelled .cst{background:#7f1d1d;color:#fecaca}
+.cad.st-new{border-left-color:#fcd34d}.cad.st-dispatched{border-left-color:#f59e0b}.cad.st-completed{border-left-color:#14b8a6;opacity:.85}
+.cad .meta{display:flex;flex-wrap:wrap;gap:3px 12px;font-size:13px;color:#b6c6db;margin-top:4px}
+.cad .lastup{font-size:12px;color:#7fa3c7;margin-top:5px;border-top:1px dashed #22324a;padding-top:5px}
+.cad .lastup q{color:#d7e3f4;quotes:"“" "”"}
+.cadempty{padding:18px 6px;text-align:center;color:#7fa3c7;font-size:14px}.pill.camyes{background:#15803d}.pill.camyes,.pill.camno{white-space:normal;max-width:100%;line-height:1.25;overflow-wrap:anywhere}.pill.camno{background:#64748b}.pill.fatal{background:#000;color:#fff}
 .myloc{margin:12px 0 4px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid #cfdcea;box-shadow:inset 4px 0 0 var(--sky)}
 .locbtn{background:var(--deep);color:#fff;border:0;border-radius:10px;font-weight:800;padding:10px 14px;font-size:15px;width:100%}
 .locoff{background:transparent;color:var(--deep);border:1px solid #cfdcea;border-radius:8px;font-weight:700;padding:5px 10px;font-size:13px;margin-top:8px}
@@ -250,8 +277,17 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   <div class="cadbar"><button id="cadBack" type="button">‹ Back</button><b>📟 IMAP CAD</b><span id="cadDay"></span></div>
   <div id="cadView">
     <div class="cadhead"><span id="cadZones">IMAP CAD</span><span id="cadUpd"></span></div>
+    <div id="cadDash" class="cdash"></div>
+    <div id="cadRadio" class="cradio"></div>
+    <nav id="cadTabs" class="ctabs" aria-label="CAD views">
+      <button type="button" data-ct="all" class="on">All calls <i></i></button>
+      <button type="button" data-ct="mine">Assigned <i></i></button>
+      <button type="button" data-ct="self">Self-dispatched <i></i></button>
+      <button type="button" data-ct="unas">Unassigned <i></i></button>
+      <button type="button" data-ct="hist">History <i></i></button>
+    </nav>
     <div id="cadList"></div>
-    <p class="cadfoot">Calls IMAP dispatch sends to your zone today, newest first. ▶ plays the latest radio call; tap a call to open its full radio log.</p>
+    <p class="cadfoot">Today's IMAP calls for your zones and unit, plus calls with no zone heard. Tap a call for its full radio log. ▶ plays the latest transmission.</p>
   </div>
 </section>
 <div id="alarm" role="alertdialog" aria-labelledby="alarmTitle" hidden>
@@ -275,6 +311,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261208b"></script>
+<script type="module" src="app.js?v=20261208c"></script>
 </body>
 </html>

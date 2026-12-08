@@ -728,7 +728,11 @@ export default {
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
       const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
       const cad = cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json"));
-      return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+      const bst = (await env.KV.get("bcfy", "json")) || {};
+      const rl = (await env.KV.get(`radiolog:${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`, "json")) || [];
+      const radio = { onShift: bcfyOnShift(), lastCheck: bst.health?.lastCheck || null, lastText: bst.health?.lastText || null, waiting: (bst.queue || []).length,
+        review: rl.filter(r => r.status === "review").length, heard: rl.length };
+      return new Response(JSON.stringify({ day: cad.day, radio, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
@@ -2207,12 +2211,15 @@ function imapNote(c, text) {
 // a call with just a zone and a status ("302 on scene", "302 clear") updates that zone's open incident.
 const CAD_STATUS = [
   ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],
-  ["Clear", /\b(?:clear(?:ed|ing)?|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?|assignment completed?)\b/i],
+  ["Clear", /\b(?:clear(?:ed|ing)?|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?)\b/i],
+  ["Completed", /\bassignment complete(?:d)?\b/i],
   ["On scene", /\b(?:on scene|on location|arrived|out with)\b/i],
   ["En route", /\b(?:en route|enroute|responding|headed|on the way|copy (?:that|the call))\b/i],
 ];
 // From the IMAP 10-code card: codes that set a call's status, and codes that say what the call is for.
-const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Clear", 7: "Clear", 23: "On scene", 17: "En route" };
+// 10-24 = assignment completed (still on the road), 10-8 = in service / clear.
+const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Completed", 7: "Clear", 23: "On scene", 17: "En route" };
+const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled"]);
 const CODE_TYPE = [[79, "Vehicle fire"], [67, "Report of death"], [50, "Crash"], [54, "Hit and run"], [53, "Road blocked"], [77, "Assist fire with traffic"],
   [63, "Debris"], [68, "Livestock on highway"], [82, "Disabled motorist"], [78, "Abandoned vehicle"], [70, "Improperly parked vehicle"],
   [58, "Traffic control"], [55, "Intoxicated driver"], [80, "Reckless driver"], [81, "High-speed driver"], [56, "Intoxicated pedestrian"],
@@ -2227,7 +2234,7 @@ const CAD_TYPES = [
 ];
 const cadStatus = t => {
   const codes = tenCodesIn(t);
-  for (const st of ["Cancelled", "Clear", "On scene", "En route"]) if (codes.some(n => CODE_STATUS[n] === st)) return st;
+  for (const st of ["Cancelled", "Clear", "Completed", "On scene", "En route"]) if (codes.some(n => CODE_STATUS[n] === st)) return st;
   return (CAD_STATUS.find(([, re]) => re.test(t)) || [null])[0];
 };
 // What the call is for: the 10-code first, else plain speech.
@@ -2285,7 +2292,7 @@ async function imapAi(env, notes) {
     "kind: 'dispatch' (Triad sends a unit to a call), 'self_report' (a unit reports something it found itself, without being sent), 'status' (en route / on scene / clear / cancelled for a call), " +
     "'info' (more details for a call: vehicle, plate, lanes, location, what was done), 'chatter' (radio checks, mileage, on/off duty, greetings, plain acknowledgements, other talk); " +
     `unit: 3-digit unit number 350-400 or null; road: one of ${AI_ROADS.join(", ")} or null; dir: Eastbound/Westbound/Northbound/Southbound or ''; mp: mile marker number or null; ` +
-    `type: one of ${AI_TYPES.join(", ")} or ''; status: 'En route', 'On scene', 'Clear', 'Cancelled' or ''; vehicle: color/make/model if said, or ''; ` +
+    `type: one of ${AI_TYPES.join(", ")} or ''; status: 'En route' (10-17), 'On scene' (10-23), 'Completed' (10-24), 'Clear' (10-8), 'Cancelled' (10-22) or ''; vehicle: color/make/model if said, or ''; ` +
     "call: the 'no' of the open call this transmission is about (same unit, same place, or the conversation that's going on), or null if it's a new call or none; " +
     "confidence: 0 to 1, how sure you are of this reading. Only use what was actually said; use null or '' when it wasn't said. Don't guess mile markers or units. " +
     "Answer only with JSON: {\"items\": [{\"i\": 0, \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"confidence\": 0.0}, ...]}";
@@ -2312,7 +2319,7 @@ async function imapAi(env, notes) {
     const mp = road && Number.isFinite(Number(a.mp)) && a.mp !== null && mpFitsAny(road, Number(a.mp)) ? Number(a.mp) : null;
     const dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(a.dir) ? a.dir : "";
     n.ai = { kind: ["dispatch", "self_report", "status", "info", "chatter"].includes(a.kind) ? a.kind : "chatter", unit, road, dir, mp,
-      type: AI_TYPES.includes(a.type) ? a.type : "", status: ["En route", "On scene", "Clear", "Cancelled"].includes(a.status) ? a.status : "",
+      type: AI_TYPES.includes(a.type) ? a.type : "", status: ["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(a.status) ? a.status : "",
       vehicle: String(a.vehicle || "").slice(0, 40), call: openNos.has(a.call) ? a.call : null, confidence: Math.round(conf * 100) / 100 };
     n.kind = n.ai.kind;
     if (conf < 0.4) continue;   // too unsure to fill anything in (still shown in Radio Activity)
@@ -2391,7 +2398,7 @@ async function cadAdd(env, notes) {
     }
     // 3. Same unit or zone, open call: same spot, or a status / detail for it.
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
-    const open = cad.items.filter(x => x.status !== "Clear" && x.status !== "Cancelled" && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
+    const open = cad.items.filter(x => !CAD_CLOSED.has(x.status) && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
     let item = null, why = "";
     if (n.mp != null) { item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600); why = "same unit/zone and location"; }
     else if (status || !n.type || n.kind === "status" || n.kind === "info") { item = open[0]; why = n.units.length ? `unit ${n.units[0]}'s open call` : "this zone's open call"; }

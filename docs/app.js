@@ -512,22 +512,57 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   $("cadBtn").addEventListener("click", () => showTab("cad"));
   $("cadBack").addEventListener("click", () => showTab("inc"));
   window.addEventListener("popstate", () => { if (cadTab === "cad" && location.hash !== "#cad") { cadTab = "inc"; $("cadPage").hidden = true; document.body.style.overflow = ""; } });
+  let cadView = "all", cadData = null;
+  document.addEventListener("click", e => {
+    const b = e.target.closest?.("[data-ct]"); if (!b) return;
+    cadView = b.dataset.ct;
+    document.querySelectorAll("#cadTabs [data-ct]").forEach(x => x.classList.toggle("on", x === b));
+    cadRender();
+  });
+  const cadClosed = x => /^(clear|completed|cancelled)$/i.test(x.status || "");
   async function loadCad() {
     if (!me) return;
     const { rs } = routeInfo();
     const zs = rs.map(r => r.id);
     const u = me.unit || "";
     $("cadZones").textContent = "IMAP CAD · " + [u ? `Unit ${u}` : "", ...rs.map(r => zoneName(r) || r.label)].filter(Boolean).join(" · ");
-    if (!zs.length && !u) { $("cadList").innerHTML = `<div class="cadempty">Add your unit number (Change zone) or pick single zones to see IMAP CAD calls.</div>`; return; }
     try {
       const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}`, { cache: "no-store" })).json();
       $("cadDay").textContent = j.day || "";
       $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      cadData = j;
       // Don't redraw (and cut off) a radio call that's playing.
       if ([...$("cadList").querySelectorAll("audio")].some(x => !x.paused && !x.ended)) return;
-      const items = (j.items || []).sort((a, b) => b.upd - a.upd);
-      $("cadList").innerHTML = items.length ? items.map(cadHtml).join("") : `<div class="cadempty">No IMAP calls for your zone yet today.</div>`;
-    } catch { $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
+      cadRender();
+    } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
+  }
+  function cadRender() {
+    const j = cadData || { items: [] };
+    const myU = String(me?.unit || "").match(/\d{3}/)?.[0] || "";
+    const items = (j.items || []).slice().sort((a, b) => b.upd - a.upd);
+    const open = items.filter(x => !cadClosed(x));
+    const sets = {
+      all: open,
+      mine: open.filter(x => myU && (x.units || []).includes(myU)),
+      self: items.filter(x => x.origin === "self"),
+      unas: open.filter(x => !(x.units || []).length),
+      hist: items.filter(cadClosed),
+    };
+    // Dashboard
+    const tile = (n, label, hot) => `<div class="${hot && n ? "hot" : ""}"><b>${n}</b><span>${label}</span></div>`;
+    $("cadDash").innerHTML = tile(open.length, "Active", 1) + tile(myU ? sets.mine.length : "–", "Assigned", 1) + tile(items.filter(x => x.origin === "self" && !cadClosed(x)).length, "Self") +
+      tile(sets.unas.length, "Unassigned", 1) + tile(sets.hist.length, "Completed");
+    const r = j.radio || {};
+    const ago = s => { if (!s) return "never"; const m = Math.round((Date.now() / 1000 - s) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`; };
+    const fresh = r.lastCheck && Date.now() / 1000 - r.lastCheck < 120;
+    $("cadRadio").innerHTML = !r.onShift ? `<span class="warn">● Radio off shift (weekdays 5:30 AM–9:30 PM)</span>`
+      : `<span class="${fresh ? "ok" : "bad"}">● Radio ${fresh ? "connected" : "not checking"}</span><span>Last transcription ${esc(ago(r.lastText))}</span>`
+        + `<span${r.waiting ? ' class="warn"' : ""}>${r.waiting || 0} waiting</span><span${r.review ? ' class="warn"' : ""}>${r.review || 0} to review</span>`;
+    document.querySelectorAll("#cadTabs [data-ct]").forEach(b => { const n = sets[b.dataset.ct]?.length; b.querySelector("i").textContent = b.dataset.ct === "mine" && !myU ? "" : n ? `(${n})` : ""; });
+    const list = sets[cadView] || open;
+    const empty = { all: "No active IMAP calls right now.", mine: myU ? `No open calls for unit ${myU}.` : "Add your unit number (Change zone) to see calls assigned to you.",
+      self: "No self-dispatched calls today.", unas: "No unassigned calls.", hist: "No completed calls yet today." }[cadView];
+    $("cadList").innerHTML = list.length ? list.map(x => cadHtml(x, myU)).join("") : `<div class="cadempty">${empty}</div>`;
   }
   // "Clear call": tap once to arm, again to mark the call clear for everyone.
   document.addEventListener("click", async e => {
@@ -546,24 +581,30 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     loadCad();
   });
   document.addEventListener("toggle", e => { const d = e.target; if (d.classList?.contains("cad")) { if (d.open) cadOpen.add(d.dataset.no); else cadOpen.delete(d.dataset.no); } }, true);
-  function cadHtml(x) {
+  function cadHtml(x, myU = "") {
     const t = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    const zn = [...(x.units || []).map(u => `Unit ${u}`), ...(x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z)].join(", ");
-    const where = [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : null].filter(Boolean).join(" · ") || "Location not given";
-    const st = String(x.status || "Dispatched");
+    const zones = (x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z);
+    const dir = { Eastbound: "EB", Westbound: "WB", Northbound: "NB", Southbound: "SB" }[x.dir] || x.dir || "";
+    const where = x.road ? [x.road, dir, x.mp != null ? `MM ${x.mp}` : "MM not given"].filter(Boolean).join(" · ") : x.mp != null ? `MM ${x.mp} · road not given` : "Location not given";
+    let st = String(x.status || "Dispatched");
+    if (st === "Dispatched" && Date.now() / 1000 - x.at < 120 && (x.log || []).length <= 2) st = "New";
     const cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
+    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED" }[st] || st.toUpperCase();
     const last = (x.log || [])[x.log.length - 1] || {};
     const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
-    // The latest radio call plays right on the entry (outside the tap-to-open area); every call is in the log below it.
     const main = okUrl(last.url);
+    const units = (x.units || []);
+    const chips = [x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : "",
+      myU && units.includes(myU) ? `<span class="chip mine">Assigned to you</span>` : "", !units.length ? `<span class="chip unas">Unassigned</span>` : ""].join("");
     return `<div class="cadi ${cls}"><details class="cad ${cls}" data-no="${esc(x.no)}"${cadOpen.has(x.no) ? " open" : ""}><summary>
-      <div class="r1"><span>#${esc(x.no)} · ${esc(t(x.at))} · ${esc(zn)}</span><span class="cst">${esc(st.toUpperCase())}</span></div>
+      <div class="r1"><span>#${esc(x.no)} · ${esc(t(x.at))}</span><span class="cst">${esc(label)}</span></div>
       <div class="r2">${esc(String(x.type || "Call").toUpperCase())}</div>
+      ${chips ? `<div class="chips">${chips}</div>` : ""}
       <div class="r3">📍 ${esc(where)}</div>
-      ${x.veh ? `<div class="r4">🚗 ${esc(x.veh)}</div>` : ""}
+      <div class="meta"><span>🚚 ${units.length ? units.map(u => `P-${esc(u)}`).join(", ") : "No unit yet"}</span><span>🗺 ${zones.length ? esc(zones.join(", ")) : "Zone unknown"}</span>${x.veh ? `<span>🚗 ${esc(x.veh)}</span>` : ""}</div>
       ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
-      <div class="r4">“${esc(last.text || "")}”${x.log.length > 1 ? ` <span class="lt">(${x.log.length} transmissions)</span>` : ""}</div>
-    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|cancelled)$/i.test(st) && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
+      <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>
+    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|completed|cancelled)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
   }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

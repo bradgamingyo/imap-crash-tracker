@@ -2586,21 +2586,26 @@ const NUMWORD = { zero: "0", oh: "0", one: "1", two: "2", three: "3", four: "4",
 const STATES = { "north carolina": "NC", "south carolina": "SC", virginia: "VA", "west virginia": "WV", tennessee: "TN", georgia: "GA", florida: "FL", texas: "TX", "new york": "NY", ohio: "OH", pennsylvania: "PA", maryland: "MD" };
 function plateIn(text) {
   const t = String(text || "");
-  const m = /\b(?:(north carolina|south carolina|west virginia|virginia|tennessee|georgia|florida|texas|new york|ohio|pennsylvania|maryland|nc)\b[\s,]*)?(?:10[\s-]?28|1028|ten[\s-]?twenty[\s-]?eight)\b[\s,:]*(?:is\s+|on\s+)?(?:(north carolina|south carolina|west virginia|virginia|tennessee|georgia|florida|texas|new york|ohio|pennsylvania|maryland)\b[\s,]*)?/i.exec(t);
+  const ST = "north carolina|south carolina|west virginia|virginia|tennessee|georgia|florida|texas|new york|ohio|pennsylvania|maryland";
+  // "North Carolina 10-28, Adam Boy…", "10-28, North Carolina, Adam Boy…", and "North Carolina 28, Lincoln Boy Robert 6-3-7-5"
+  // (a state named, then phonetic letters and numbers, is a plate readout even when "10-28" comes through as "28" or not at all).
+  const m = new RegExp(`\\b(?:(${ST}|nc)\\b[\\s,]*)?(?:10[\\s-]?28|1028|ten[\\s-]?twenty[\\s-]?eight)\\b[\\s,:]*(?:is\\s+|on\\s+)?(?:(${ST})\\b[\\s,]*)?`, "i").exec(t)
+    || new RegExp(`\\b(${ST})\\b[\\s,]*(?:(?:10[\\s-]?)?28\\b[\\s,:]*)?(?:is\\s+)?(?=(?:${Object.keys(PHONETIC).join("|")})\\b)`, "i").exec(t);
   if (!m) return null;
-  let out = "";
+  let out = "", letters = 0, digits = 0;
   for (const tok of t.slice(m.index + m[0].length).split(/[\s,.;:]+/)) {
     const w = tok.toLowerCase().replace(/[^a-z0-9-]/g, "");
     if (!w) continue;
     if (/^10-\d{1,2}$/.test(w)) break;   // the next 10-code, not the plate
-    if (PHONETIC[w] || PHONETIC[w.replace("-", "")]) out += PHONETIC[w] || PHONETIC[w.replace("-", "")];
-    else if (NUMWORD[w]) out += NUMWORD[w];
-    else if (/^\d(?:-?\d)*$/.test(w)) out += w.replace(/-/g, "");
-    else if (/^[a-z]$/.test(w)) out += w.toUpperCase();
+    const ph = PHONETIC[w] || PHONETIC[w.replace("-", "")];
+    if (ph) { out += ph; letters++; }
+    else if (NUMWORD[w]) { out += NUMWORD[w]; digits++; }
+    else if (/^\d(?:-?\d)*$/.test(w)) { const d = w.replace(/-/g, ""); out += d; digits += d.length; }
+    else if (/^[a-z]$/.test(w)) { out += w.toUpperCase(); letters++; }
     else break;
     if (out.length >= 8) break;
   }
-  if (out.length < 3) return null;
+  if (out.length < 3 || (!/(?:10[\s-]?28|1028|twenty[\s-]?eight)/i.test(m[0]) && !(letters && digits))) return null;
   const st = (m[1] || m[2] || "").toLowerCase();
   return { state: st === "nc" ? "NC" : STATES[st] || "", plate: out };
 }

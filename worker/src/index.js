@@ -242,6 +242,21 @@ export default {
         .catch(e => ({ error: String(e?.stack || e).slice(0, 400) }));
       return new Response(JSON.stringify(r, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/ask-test") {
+      // Setup: try the assistant with a typed question (signed like the patrol test).
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const q = Object.fromEntries(url.searchParams);
+      const r = await askAssistant(env, { text: q.q, zones: String(q.z || "").split(",").filter(Boolean), unit: q.u, lat: q.lat, lon: q.lon, road: q.road, mp: q.mp, dir: q.dir })
+        .catch(e => ({ error: String(e?.message || e) }));
+      return new Response(JSON.stringify(r, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/api/ask" && req.method === "POST") {
+      // Hands-free assistant: a driver's spoken (or typed) question, answered from the live board.
+      const b = await req.json().catch(() => ({}));
+      const r = await askAssistant(env, b).catch(e => ({ error: String(e?.message || e).slice(0, 160) }));
+      return new Response(JSON.stringify(r), { headers: cors });
+    }
     if (url.pathname === "/api/cam-video-check") {
       // Setup: does the DriveNC developer API include a video link for cameras? (signed like the patrol test)
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
@@ -1210,6 +1225,120 @@ async function summarizeScanner(env) {
   }
   if (changed) await env.KV.put("scanner", JSON.stringify(now));
 }
+// ---------- Hands-free assistant ----------
+const ASK_PROMPT = "IMAP driver asking the app a question. I-40, I-74, I-77, I-85, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, " +
+  "eastbound, westbound, northbound, southbound, right lane, left lane, shoulder, backup, camera, dispatch, CAD, zone, 10-50, Kernersville, Winston-Salem, Greensboro, Clemmons.";
+const ASK_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
+const ahead = (dir, from, to) => {   // is mile marker "to" ahead of a driver going "dir" at "from"?
+  if (!dir || from == null || to == null) return null;
+  return /^(north|east)/i.test(dir) ? to >= from : to <= from;
+};
+async function askAssistant(env, b) {
+  let heard = String(b.text || "").trim().slice(0, 300);
+  if (!heard && b.audio) {
+    if (!env.GROQ_KEY) return { error: "voice needs the Groq key" };
+    const bytes = Uint8Array.from(atob(String(b.audio)), ch => ch.charCodeAt(0));
+    if (bytes.length > 2e6) return { error: "recording too long" };
+    heard = await groqTranscribe(env, bytes, `ask.${String(b.ext || "m4a").replace(/[^a-z0-9]/gi, "")}`, ASK_PROMPT);
+  }
+  if (!heard) return { heard: "", say: "I didn't catch that. Try again." };
+  const lat = Number(b.lat), lon = Number(b.lon), hasPos = Number.isFinite(lat) && Number.isFinite(lon);
+  const zones = new Set((Array.isArray(b.zones) ? b.zones : []).map(String).slice(0, 6));
+  const unit = (String(b.unit || "").match(/\d{2,4}/) || [""])[0];
+  const me = { unit: unit || null, road: b.road || null, mp: Number.isFinite(Number(b.mp)) ? Number(b.mp) : null, dir: b.dir || "",
+    zones: [...zones].map(id => { const r = ALL_ROUTES.find(x => x.id === id); return r ? `${zoneName(r)} (${r.label})` : id; }) };
+  const state = (await env.KV.get("state", "json")) || { crashes: [] };
+  const cad = cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json"));
+  const mins = t => t ? Math.max(0, Math.round((Date.now() / 1000 - t) / 60)) : null;
+  // Incidents: on the driver's zones or within 25 miles, nearest first.
+  const inc = (state.crashes || []).map(c => {
+    const mi = hasPos && Number.isFinite(c.lat) ? km(lat, lon, c.lat, c.lon) / 1.609 : null;
+    const sameRoad = me.road && (ALIASES[c.road] || c.road) === (ALIASES[me.road] || me.road) && c.mp != null && me.mp != null;
+    return { c, mi, sameRoad };
+  }).filter(x => [...(x.c.routes || []), ...(x.c.possible || [])].some(r => zones.has(r)) || (x.mi != null && x.mi < 25) || !hasPos && !zones.size)
+    .sort((a, b) => (a.mi ?? 99) - (b.mi ?? 99)).slice(0, 12)
+    .map(({ c, mi, sameRoad }) => ({
+      id: c.id, type: KINDS[c.kind] || c.kind, road: c.road, dir: c.dir || "", mp: c.mp,
+      straight_line_miles: mi != null ? Math.round(mi * 10) / 10 : null,
+      along_road: sameRoad ? `${Math.abs(Math.round((c.mp - me.mp) * 10) / 10)} mi by mile markers, ${ahead(me.dir, me.mp, c.mp) == null ? "direction unknown" : ahead(me.dir, me.mp, c.mp) ? "ahead of the driver" : "behind the driver"}` : undefined,
+      reported_min_ago: mins(c.reported), lanes: c.lanes || "", all_lanes_closed: !!c.closed, fatal: !!c.fatal, entrapment: !!c.entrap,
+      source: c.source, confirmed_by: c.verify || undefined, summary: c.summary || undefined, details: String(c.desc || "").slice(0, 220),
+      camera: c.cam ? { seen: c.cam.seen, where: c.cam.where || undefined, cause: c.cam.cause || undefined, name: c.cam.name } : undefined,
+      on_my_zones: [...(c.routes || []), ...(c.possible || [])].some(r => zones.has(r)),
+    }));
+  // IMAP CAD: the driver's own calls first, then the zones'.
+  const calls = (cad.items || []).filter(x => (unit && (x.units || []).includes(unit)) || x.zones.some(z => zones.has(z)))
+    .sort((a, b) => ((unit && b.units?.includes(unit)) - (unit && a.units?.includes(unit))) || (b.upd || b.at) - (a.upd || a.at)).slice(0, 6)
+    .map(x => ({ no: x.no, mine: !!(unit && x.units?.includes(unit)), type: x.type || "", status: x.status || "", units: x.units, road: x.road, dir: x.dir, mp: x.mp,
+      vehicle: x.veh || undefined, min_ago: mins(Math.floor((x.upd || x.at) / (x.upd > 1e12 || x.at > 1e12 ? 1000 : 1))),
+      latest_radio: (x.log || []).slice(-2).map(l => l.text).join(" / ").slice(0, 300) }));
+  const assignment = calls.find(x => x.mine && !/clear|cancel/i.test(x.status));
+  // Cameras nearest the driver.
+  const cams = hasPos ? (await loadCameras(env)).map(k => ({ k, mi: km(lat, lon, k.lat, k.lon) / 1.609 })).sort((a, b) => a.mi - b.mi).slice(0, 3) : [];
+  // A live look when the question is about what a scene looks like right now.
+  let live;
+  if (env.GEMINI_KEY && /reopen|re-open|open|clear|lane|backup|back up|backed|still|look|see|camera show|blocked|moving/i.test(heard)) {
+    const tgt = (assignment && (state.crashes || []).find(c => c.road && assignment.road && (ALIASES[c.road] || c.road) === (ALIASES[assignment.road] || assignment.road) && c.mp != null && assignment.mp != null && Math.abs(c.mp - assignment.mp) < 1.5))
+      || (inc[0] && (state.crashes || []).find(c => c.id === inc[0].id));
+    const cam = tgt?.cams?.[0];
+    if (cam) live = await camAsk(env, cam, heard).then(a => ({ incident: tgt.id, camera: cam.name, answer: a })).catch(() => undefined);
+  }
+  const ctx = { now: new Date().toLocaleString("en-US", { timeZone: "America/New_York" }), driver: me, my_assignment: assignment || null,
+    incidents: inc, imap_cad_calls: calls, nearest_cameras: cams.map(({ k, mi }) => ({ id: k.id, name: k.name, road: k.road, dir: k.dir, miles: Math.round(mi * 10) / 10 })),
+    live_camera_look_just_now: live };
+  const sys = "You are the hands-free voice assistant in the IMAP Crash Tracker app, used by NCDOT IMAP (Incident Management Assistance Patrol) drivers in North Carolina while driving. " +
+    "Answer the driver's question in 1 to 3 short spoken sentences: plain words, no markdown, no lists, no emojis; say 'mile marker' (not MM), 'I 40' style road names, and round distances to tenths. " +
+    "Use ONLY the JSON context. Never invent incidents, lanes, units, exits or times. If the context doesn't have the answer, say so briefly and say what you do know. " +
+    "'My assignment' / 'my call' = my_assignment (the IMAP CAD call that lists the driver's unit); if none, say no open call lists their unit and mention the newest CAD call for their zones. " +
+    "'How far' = prefer along_road (mile-marker distance, ahead/behind) over straight_line_miles. 'Backup' = Congestion incidents and camera info. " +
+    "'Has the lane reopened' / 'what does it look like' = live_camera_look_just_now if present (say it's from a camera snapshot just now), else the incident's camera field. " +
+    "Exits: you have no exit list. On NC interstates exit numbers are based on mile markers, so you may say the nearest exit is likely numbered close to the driver's mile marker, and say you can't confirm the exit. " +
+    "'Read my latest dispatch' = read the newest CAD call for the driver (type, location, status, latest radio). 'Which zone am I in' / 'what mile marker am I at' = driver fields. " +
+    "If the question isn't about the app, the road or the job, say you can only help with incidents, the CAD, cameras and traffic. If asked what you can do, give a few example questions. " +
+    "Also pick ONE optional action for the app: open a camera (camera id from nearest_cameras, or an incident id to show that incident's camera), navigate to an incident (incident id), or open the CAD page. " +
+    "Answer only with JSON: {\"say\": \"...\", \"action\": {\"type\": \"none\" | \"camera\" | \"incident_camera\" | \"navigate\" | \"cad\", \"id\": \"...\"}}.";
+  let out = null, err = "";
+  for (const m of ASK_MODELS) {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` },
+      body: JSON.stringify({ model: m, temperature: 0.2, max_completion_tokens: 700, response_format: { type: "json_object" },
+        ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
+        messages: [{ role: "system", content: sys }, { role: "user", content: `Context: ${JSON.stringify(ctx)}\n\nDriver asked: "${heard}"` }] }) });
+    if (!r.ok) { err = `${m} ${r.status}`; continue; }
+    try { out = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}"); break; } catch { err = `${m} bad JSON`; }
+  }
+  if (!out?.say) return { heard, say: "Sorry, I couldn't get an answer right now. Try again in a moment.", err };
+  // Turn the action into something the app can do directly.
+  const a = out.action || {};
+  let action = null;
+  const findInc = id => (state.crashes || []).find(c => String(c.id) === String(id));
+  if (a.type === "camera") { const k = cams.find(x => String(x.k.id) === String(a.id))?.k || cams[0]?.k; if (k) action = { type: "camera", img: k.img, name: k.name }; }
+  if (a.type === "incident_camera") { const k = findInc(a.id)?.cams?.[0]; if (k) action = { type: "camera", img: k.img, name: k.name }; }
+  if (a.type === "navigate") { const c = findInc(a.id); if (c && Number.isFinite(c.lat)) action = { type: "navigate", lat: c.lat, lon: c.lon, label: `${c.road} ${c.dir || ""} MM ${c.mp ?? ""}`.trim() }; }
+  if (a.type === "cad") action = { type: "cad" };
+  return { heard, say: String(out.say).slice(0, 600), action };
+}
+// A free-form question about one camera picture (the assistant's "has the lane reopened?").
+async function camAsk(env, cam, question) {
+  const r = await fetch(cam.img, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
+  if (!r.ok) throw new Error("camera " + r.status);
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  if (bytes.length < 3000) throw new Error("camera unavailable");
+  const prompt = `This is a single still snapshot (not live video) from NCDOT traffic camera ${cam.name}, near a highway incident. ` +
+    `An IMAP driver asked: "${question}". Answer in one or two short sentences using only what you can actually see: which lanes or shoulders are blocked or open, ` +
+    `stopped or damaged vehicles, emergency or tow vehicles, and how backed up traffic is in each direction. If the picture is dark, blurry or doesn't show the scene, say so. Don't guess.`;
+  const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: bytes[0] === 0x89 ? "image/png" : "image/jpeg", data: toBase64(bytes) } }] }],
+    generationConfig: { temperature: 0, maxOutputTokens: 200 } });
+  for (const m of CONFIRM_MODELS) {
+    const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
+    if (!g.ok) { if ([404, 429, 500, 502, 503, 504].includes(g.status)) continue; throw new Error(`${m} ${g.status}`); }
+    const j = await g.json();
+    return (j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("").trim().slice(0, 300);
+  }
+  throw new Error("no camera model");
+}
+
 let summaryErr = "";
 async function groqSummaries(env, items) {
   const sys = "You summarize highway incident radio traffic for NCDOT IMAP drivers in North Carolina. The calls are rough machine transcripts of fire, EMS and Highway Patrol radio and may contain garbled words; ignore anything that doesn't make sense. " +
@@ -1232,15 +1361,16 @@ async function groqSummaries(env, items) {
 // Full large-v3 first (more accurate on radio); Turbo has its own separate limit, so it takes over
 // when large-v3 runs out or is busy.
 const GROQ_TX_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
-async function groqTranscribe(env, bytes, name) {
-  const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
+async function groqTranscribe(env, bytes, name, prompt = SCAN_PROMPT) {
+  const ext = (String(name || "").match(/\.(mp3|m4a|mp4|webm|ogg|wav)$/i)?.[1] || "m4a").toLowerCase();
+  const MIME = { mp3: "audio/mpeg", m4a: "audio/mp4", mp4: "audio/mp4", webm: "audio/webm", ogg: "audio/ogg", wav: "audio/wav" };
   let err = "";
   for (const model of GROQ_TX_MODELS) {
     const fd = new FormData();
-    fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
+    fd.append("file", new Blob([bytes], { type: MIME[ext] }), `call.${ext}`);
     fd.append("model", model);
     fd.append("language", "en");
-    fd.append("prompt", SCAN_PROMPT.slice(0, 800));
+    fd.append("prompt", String(prompt).slice(0, 800));
     fd.append("response_format", "json");
     const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });

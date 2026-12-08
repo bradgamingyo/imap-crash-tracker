@@ -1007,7 +1007,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   async function playClips(keys) {
     if (keys) keys = keys.filter(k => !/^cam_/.test(k) || (voicePack && voicePack[k]));   // camera phrases are optional
     // "Unit 378, please respond to" is optional until those two clips are recorded.
-    if (keys && keys[0] !== undefined && keys.includes("unit") && !(voicePack?.unit && voicePack?.respond)) keys = keys.slice(0, keys.indexOf("unit")).concat(keys.slice(keys.indexOf("respond") + 1));
+    // "Unit 378, please respond to" is skipped if that unit's clip (or "please respond to") isn't recorded.
+    if (keys) { const i = keys.findIndex(k => /^unit\d+$/.test(k)); if (i >= 0 && !(voicePack?.[keys[i]] && voicePack?.respond)) keys.splice(i, 2); }
     if (!audio || !voicePack || !keys || !keys.every(k => voicePack[k])) return false;
     try {
       await audio.resume();

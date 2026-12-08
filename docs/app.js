@@ -691,6 +691,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch (err) { $("cadEditMsg").textContent = `Couldn't save: ${String(err?.message || "no connection").slice(0, 60)} — try again.`; }
   });
 
+  let cadUnitPick = "";
+  $("cadUnit").addEventListener("change", e => { cadUnitPick = e.target.value; cadRender(); });
   function cadRender() {
     const j = cadData || { items: [] };
     const myU = String(me?.unit || "").match(/\d{3}/)?.[0] || "";
@@ -715,6 +717,21 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         + `<span${r.waiting ? ' class="warn"' : ""}>${r.waiting || 0} waiting</span><span${r.review ? ' class="warn"' : ""}>${r.review || 0} to review</span>`;
     document.querySelectorAll("#cadTabs [data-ct]").forEach(b => { const n = sets[b.dataset.ct]?.length; b.querySelector("i").textContent = b.dataset.ct === "mine" && !myU ? "" : n ? `(${n})` : ""; });
     const list = sets[cadView] || open;
+    $("cadUnitBar").hidden = cadView !== "hist";
+    if (cadView === "hist") {
+      // History by unit: each unit's finished calls together (a call with two units shows under both).
+      const by = new Map();
+      for (const x of list) for (const u of (x.units || []).length ? x.units : [""]) { if (!by.has(u)) by.set(u, []); by.get(u).push(x); }
+      const order = [...by.keys()].sort((a, b) => (a === "") - (b === "") || +a - +b);   // by unit number, "no unit" last
+      const sel = $("cadUnit"), keep = cadUnitPick;
+      sel.innerHTML = `<option value="">All units (${list.length})</option>` + order.map(u => `<option value="${esc(u || "none")}">${u ? `P-${esc(u)}${u === myU ? " (you)" : ""}` : "No unit heard"} — ${by.get(u).length}</option>`).join("");
+      sel.value = order.some(u => (u || "none") === keep) ? keep : "";
+      cadUnitPick = sel.value;
+      const show = cadUnitPick ? order.filter(u => (u || "none") === cadUnitPick) : order;
+      $("cadList").innerHTML = list.length ? show.map(u => `<div class="cgroup">${u ? `P-${esc(u)}${u === myU ? " · you" : ""}` : "No unit heard"} <i>${by.get(u).length} call${by.get(u).length === 1 ? "" : "s"}</i></div>` +
+        by.get(u).map(x => cadHtml(x, myU)).join("")).join("") : `<div class="cadempty">No completed calls yet today.</div>`;
+      return;
+    }
     const empty = { all: "No active IMAP calls right now.", mine: myU ? `No open calls for unit ${myU}.` : "Add your unit number (Change zone) to see calls assigned to you.",
       self: "No self-dispatched calls today.", unas: "No unassigned calls.", hist: "No completed calls yet today." }[cadView];
     $("cadList").innerHTML = list.length ? list.map(x => cadHtml(x, myU)).join("") : `<div class="cadempty">${empty}</div>`;

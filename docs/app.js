@@ -835,9 +835,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const j = cadData || { items: [] };
     const myU = String(me?.unit || "").match(/\d{3}/)?.[0] || "";
     const items = (j.items || []).slice().sort((a, b) => b.upd - a.upd);
-    // A call that just closed stays in the active list for 10 minutes (marked cleared) so it doesn't vanish mid-glance.
-    const nowS = Date.now() / 1000;
-    const open = items.filter(x => !cadClosed(x) || nowS - (x.upd || x.at) < 600);
+    const open = items.filter(x => !cadClosed(x));   // active calls only; cleared ones are in History
     const sets = {
       all: open,
       mine: open.filter(x => myU && (x.units || []).includes(myU)),

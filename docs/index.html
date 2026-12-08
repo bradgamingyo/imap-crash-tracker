@@ -96,6 +96,9 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
       <p id="pickNote" class="small" style="margin:8px 2px 0;color:var(--mute)"></p>
       <div class="lbl" style="margin-top:14px">Unit number <span style="font-weight:600;text-transform:none;letter-spacing:0">– required, remembered on this phone</span></div>
       <input id="unit" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="e.g. 378" required style="width:100%;padding:12px;font-size:17px;border:2px solid #c9d3df;border-radius:10px">
+      <details style="margin-top:10px"><summary class="small" style="color:var(--mute)">Supervisor access</summary>
+        <input id="supCode" autocomplete="off" autocapitalize="off" placeholder="Supervisor code" style="width:100%;margin-top:6px;padding:10px;font-size:16px;border:2px solid #c9d3df;border-radius:10px">
+      </details>
       <p id="err" class="err"></p>
       <button class="pri go" type="submit">Continue</button>
     </form>
@@ -214,6 +217,16 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .cunit select{flex:1;padding:9px;border-radius:8px;border:1px solid #2d4a6e;background:#111c2e;color:#eaf1f9;font:15px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .cgroup{grid-column:1/-1;margin:10px 0 0;padding:6px 10px;border-radius:6px;background:#13253d;color:#fcd34d;font:800 15px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em}
 .cgroup i{font-style:normal;font-weight:400;font-size:12px;color:#9fb6d0;margin-left:6px}
+.sendbtn{display:block;width:100%;margin-top:8px;padding:11px;border-radius:10px;border:1px solid #9a3412;background:#7c2d12;color:#ffedd5;font-weight:800;font-size:15px}
+#sendSheet{position:fixed;inset:0;z-index:55;background:rgba(0,0,0,.6);display:flex;align-items:flex-end;justify-content:center}
+#sendSheet[hidden]{display:none}
+#sendSheet .sbox{width:100%;max-width:640px;max-height:85vh;overflow:auto;background:#0f1b2d;color:#eaf1f9;border-radius:16px 16px 0 0;padding:14px 14px calc(14px + env(safe-area-inset-bottom))}
+#sendZones .sgrp{margin:6px 0 10px}#sendZones .sgrp>b{display:block;color:#fcd34d;margin-bottom:4px}
+#sendZones label{display:flex;gap:8px;align-items:center;padding:7px 4px;border-bottom:1px solid #1e3350;font-size:15px}
+#sendZones label small{color:#7fa3c7;font-size:12px}
+#sendNote{width:100%;padding:10px;border-radius:8px;border:1px solid #2d4a6e;background:#0b1320;color:#eaf1f9;font-size:16px;margin-top:6px}
+#sendSheet .srow{display:flex;gap:8px;margin-top:10px}#sendSheet .srow button{flex:1;padding:12px;border-radius:10px;border:0;font-weight:800;font-size:16px}
+#sendCancel{background:#334155;color:#e2e8f0}#sendGo{background:#ea580c;color:#fff}
 .cadempty{padding:18px 6px;text-align:center;color:#7fa3c7;font-size:14px}.pill.camyes{background:#15803d}.pill.camyes,.pill.camno{white-space:normal;max-width:100%;line-height:1.25;overflow-wrap:anywhere}.pill.camno{background:#64748b}.pill.fatal{background:#000;color:#fff}
 .myloc{margin:12px 0 4px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid #cfdcea;box-shadow:inset 4px 0 0 var(--sky)}
 .locbtn{background:var(--deep);color:#fff;border:0;border-radius:10px;font-weight:800;padding:10px 14px;font-size:15px;width:100%}
@@ -342,6 +355,16 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     <div id="cadDetBody" class="cdet"></div>
   </div>
 </section>
+<div id="sendSheet" hidden>
+  <div class="sbox">
+    <b>📣 Send to zones</b>
+    <p class="small" style="margin:4px 0 8px;color:#9fb6d0">Every phone on the zones you pick gets this as an alert.</p>
+    <div id="sendZones"></div>
+    <input id="sendNote" maxlength="140" placeholder="Note (optional), e.g. Need a truck for lane closure">
+    <div class="srow"><button type="button" id="sendCancel">Cancel</button><button type="button" id="sendGo">Send alert</button></div>
+    <p id="sendMsg" class="small" style="margin:6px 0 0;color:#fcd34d"></p>
+  </div>
+</div>
 <div id="alarm" role="alertdialog" aria-labelledby="alarmTitle" hidden>
   <div id="alarmTest" hidden style="background:#fff;color:#000;font-weight:800;padding:4px 12px;border-radius:999px;letter-spacing:.06em">🧪 TEST – NOT A REAL INCIDENT</div>
   <h2 id="alarmTitle">CRASH ON YOUR ROUTE</h2>
@@ -363,6 +386,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261208i"></script>
+<script type="module" src="app.js?v=20261208j"></script>
 </body>
 </html>

@@ -20,9 +20,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   };
 
   let me = store.get("imapct.me");
+  let supKey = store.get("imapct.supkey") || "";   // supervisor only: unlocks "Send to zones"
   // Incident types this phone alerts for. Crashes always; disabled vehicles and debris are optional.
   let kinds = store.get("imapct.kinds") || ["crash"];
-  const wants = c => ["crash", "fire", "camera", "slow"].includes(c.kind || "crash") || kinds.includes(c.kind);   // crashes and vehicle fires always
+  const wants = c => !!c.sent || ["crash", "fire", "camera", "slow"].includes(c.kind || "crash") || kinds.includes(c.kind);   // crashes and vehicle fires always
   if (me && !me.routes && me.route) me.routes = [me.route];   // older sign-ins had one zone
   let pickGroup = me?.group || GROUPS[0].id;
   let pickRoutes = new Set(me?.routes || []);
@@ -99,6 +100,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const unit = ($("unit").value.match(/\d{3,4}/) || [""])[0];   // "P378" or "378" → 378
     if (!unit) { $("unit").focus(); return $("err").textContent = "Enter your unit number (for example 378) to start your shift."; }
     store.set("imapct.unit", unit);
+    const code = ($("supCode")?.value || "").trim();
+    if (code) {
+      fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) })
+        .then(r => { if (r.ok) { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); } else alert("Supervisor code not accepted."); })
+        .catch(() => {});
+    }
     me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit };
     store.set("imapct.me", me);
     justSignedIn = true;
@@ -302,17 +309,19 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? `<span class="pill scan">📻 Scanner${c.verify ? "" : " – unconfirmed"}</span>` : ""}${c.verify ? `<span class="pill verified">✅ Confirmed by ${c.verify.length} sources: ${esc(c.verify.join(" + "))}</span>` : ""}${c.cam?.seen === "yes" ? `<span class="pill camyes">📷 Incident verified with cameras${camLane(c.cam.where) ? " – " + esc(camLane(c.cam.where)) : ""}</span>` : c.cam?.seen === "no" ? `<span class="pill camno">📷 ${c.kind === "slow" ? "Traffic looks normal on camera" : "Not visible on camera"}</span>` : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       ${c.summary ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.summary)}</div>` : ""}${c.spot ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📍 ${esc(c.spot.replace(/^\w/, x => x.toUpperCase()))}</div>` : ""}${c.cam?.seen === "yes" && c.cam.cause ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">🔎 Camera shows: ${esc(c.cam.cause)}</div>` : ""}
+      ${c.sent ? `<div class="sum" style="color:#fff7ed;-webkit-text-fill-color:#fff7ed;background:#7c2d12">📣 Sent by supervisor${c.sent.by ? ` (${esc(c.sent.by)})` : ""}${c.sent.note ? `: ${esc(c.sent.note)}` : ""}</div>` : ""}
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
       ${camsHtml(c)}
       ${navLinks(c)}
       ${clearHtml(c)}
+      ${supKey && !c.test && !c.sent ? `<button type="button" class="sendbtn" data-send-id="${esc(String(c.id))}">📣 Send to zones</button>` : ""}
     </article>`;
   }
   // "All clear – no incident found": for unconfirmed scanner / camera reports, after a driver checks.
   const CLEARED_KEY = "imapct.cleared";
   let clearedIds = new Set((store.get(CLEARED_KEY) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
-  const clearable = c => !c.test && /^(scan|cam)-/.test(String(c.id || ""));
+  const clearable = c => !c.test && /^(scan|cam|sent)-/.test(String(c.id || ""));
   function clearHtml(c) {
     if (!clearable(c)) return "";
     return `<button type="button" class="clearbtn" data-clear="${esc(String(c.id))}">✓ All clear – no incident found</button>`;
@@ -542,6 +551,33 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       cadRender();
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
+  // ---------- Supervisor: send an incident to chosen zones ----------
+  let sendTarget = null;
+  document.addEventListener("click", e => {
+    const b = e.target.closest?.("[data-send-id],[data-send-cad]"); if (!b) return;
+    e.preventDefault();
+    sendTarget = b.dataset.sendId ? { id: b.dataset.sendId } : { cad: b.dataset.sendCad };
+    $("sendZones").innerHTML = GROUPS.filter(g => g.routes.some(r => !r.id.startsWith("wk-"))).map(g => `<div class="sgrp"><b>${esc(g.name)}</b>${g.routes.filter(r => !r.id.startsWith("wk-")).map(r =>
+      `<label><input type="checkbox" value="${esc(r.id)}"> ${esc(zoneName(r) || r.id)} <small>${esc(r.label)}</small></label>`).join("")}</div>`).join("");
+    $("sendNote").value = ""; $("sendMsg").textContent = "";
+    $("sendSheet").hidden = false;
+  });
+  $("sendCancel").addEventListener("click", () => { $("sendSheet").hidden = true; });
+  $("sendGo").addEventListener("click", async () => {
+    const zones = [...$("sendZones").querySelectorAll("input:checked")].map(x => x.value);
+    if (!zones.length) { $("sendMsg").textContent = "Pick at least one zone."; return; }
+    $("sendMsg").textContent = "Sending…";
+    try {
+      const by = me?.unit ? `Unit ${me.unit}` : "Supervisor";
+      const r = await fetch(`${API_BASE}/api/send-zones`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key: supKey, ...sendTarget, zones, note: $("sendNote").value.trim(), by }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `error ${r.status}`);
+      $("sendMsg").textContent = `Sent to ${zones.length} zone${zones.length === 1 ? "" : "s"} — they'll be alerted within about a minute.`;
+      setTimeout(() => { $("sendSheet").hidden = true; }, 2200);
+    } catch (err) { $("sendMsg").textContent = `Couldn't send: ${String(err?.message || "no connection").slice(0, 80)}`; }
+  });
+
   // ---------- Search ----------
   let cadQ = "", cadQT = null;
   async function cadSearch() {
@@ -645,7 +681,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <div class="r1" style="display:flex;justify-content:space-between;font-size:12px;color:#7fa3c7"><span>#${esc(x.no)} · dispatched ${esc(tm(x.at))}</span><span class="cad ${cls}" style="border:0;background:none;margin:0"><span class="cst">${esc(label)}</span></span></div>
       <div class="dtype">${esc(String(x.type || "Call").toUpperCase())}${edited("type")}</div>
       <div class="chips" style="display:flex;gap:5px;flex-wrap:wrap">${x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : ""}${!(x.units || []).length ? `<span class="chip unas">Unassigned</span>` : ""}</div>
-      ${today ? `<div class="btnrow"><button type="button" id="cadEditBtn">${c.editing ? "Cancel editing" : "✎ Correct this call"}</button></div>` : ""}
+      ${today ? `<div class="btnrow"><button type="button" id="cadEditBtn">${c.editing ? "Cancel editing" : "✎ Correct this call"}</button>${supKey ? `<button type="button" class="sendbtn" data-send-cad="${esc(x.no)}">📣 Send to zones</button>` : ""}</div>` : ""}
       ${edit}
       <h3>Location</h3>
       <div class="dloc">📍 ${esc(where)}${edited("loc")}${src.loc && !L.loc ? from(src.loc) : ""}</div>

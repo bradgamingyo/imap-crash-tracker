@@ -1065,11 +1065,41 @@ export default {
       // Locked: the request must be signed with BCFY_SECRET, so only someone holding the key can use it.
       return bcfyProxy(url, env);
     }
+    if ((url.pathname === "/api/sup-check" || url.pathname === "/api/send-zones") && req.method === "POST") {
+      // Supervisor only: the supervisor code (kept on the supervisor's phone) unlocks "Send to zones".
+      const b = await req.json().catch(() => ({}));
+      const ok = env.BCFY_SECRET && String(b.key || "").trim().toLowerCase() === await supKey(env);
+      if (!ok) return new Response(JSON.stringify({ error: "Supervisor code not accepted." }), { status: 403, headers: cors });
+      if (url.pathname === "/api/sup-check") return new Response(JSON.stringify({ ok: true }), { headers: cors });
+      const zones = [...new Set((Array.isArray(b.zones) ? b.zones : []).map(String))].filter(id => ALL_ROUTES.some(r => r.id === id)).slice(0, 40);
+      if (!zones.length) return new Response(JSON.stringify({ error: "Pick at least one zone." }), { status: 400, headers: cors });
+      const state = (await env.KV.get("state", "json")) || { crashes: [] };
+      let crash = null;
+      if (b.id) crash = (state.crashes || []).find(c => String(c.id) === String(b.id));
+      if (!crash && b.cad) {
+        const x = ((await cadLoad(env)).items || []).find(i => i.no === String(b.cad));
+        if (x) {
+          const pt = x.road && x.mp != null ? await markerPoint(x.road, x.mp).catch(() => null) : null;
+          const kind = /crash|hit and run/i.test(x.type) ? "crash" : /fire/i.test(x.type) ? "fire" : /debris|livestock/i.test(x.type) ? "debris" : "disabled";
+          crash = { id: `cad-${x.no}`, road: x.road || "Location not given", dir: x.dir || "", mp: x.mp, kind, county: "", lat: pt?.lat ?? null, lon: pt?.lon ?? null,
+            desc: `IMAP CAD #${x.no}: ${x.type}${x.units?.length ? ` · P-${x.units.join(", P-")}` : ""}${x.veh ? ` · ${x.veh}` : ""}. ${(x.log || []).slice(-1)[0]?.text || ""}`.slice(0, 300),
+            lanes: "", closed: false, fatal: false, entrap: false, source: "IMAP CAD" };
+        }
+      }
+      if (!crash) return new Response(JSON.stringify({ error: "That incident isn't on the board any more." }), { status: 404, headers: cors });
+      const at = Date.now(), id = `sent-${String(crash.id).replace(/[^\w.-]/g, "").slice(0, 40)}-${Math.floor(at / 1000)}`;
+      const keep = { id: crash.id, road: crash.road, dir: crash.dir, mp: crash.mp, kind: crash.kind, county: crash.county, lat: crash.lat, lon: crash.lon, desc: crash.desc,
+        summary: crash.summary, spot: crash.spot, lanes: crash.lanes, closed: crash.closed, fatal: crash.fatal, entrap: crash.entrap, mpFrom: crash.mpFrom, audio: crash.audio, cam: crash.cam };
+      const list = ((await env.KV.get("sent", "json")) || []).filter(x => at - x.at < SENT_TTL_MIN * 60000);
+      list.push({ id, at, zones, by: String(b.by || "").replace(/[<>]/g, "").slice(0, 40), note: String(b.note || "").replace(/[<>]/g, "").slice(0, 140), crash: keep });
+      await env.KV.put("sent", JSON.stringify(list.slice(-50)));
+      return new Response(JSON.stringify({ ok: true, id, zones: zones.length }), { headers: cors });
+    }
     if (url.pathname === "/api/clear" && req.method === "POST") {
       // A driver checked an unconfirmed report (scanner or camera) and found nothing: clear it for everyone.
       const b = await req.json().catch(() => ({}));
       const id = String(b.id || "");
-      if (!/^(scan|cam)-[\w.-]{1,80}$/.test(id)) return new Response(JSON.stringify({ error: "Only scanner and camera reports can be cleared." }), { status: 400, headers: cors });
+      if (!/^(scan|cam|sent)-[\w.-]{1,80}$/.test(id)) return new Response(JSON.stringify({ error: "Only scanner and camera reports can be cleared." }), { status: 400, headers: cors });
       const by = String(b.by || "").slice(0, 40);
       const cleared = ((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000 && x.id !== id);
       cleared.push({ id, at: Date.now(), by });
@@ -1153,6 +1183,12 @@ async function poll(env, opt = {}) {
     if (c.fatal) c.entrap = false;   // fatality is the higher level
     if (c.fatal || c.entrap) c.nearby = nearbyRoutes(c, raw[i].area);
   });
+  // Incidents a supervisor sent to chosen zones: a copy of the incident, alerting exactly those zones.
+  for (const x of (await env.KV.get("sent", "json")) || []) {
+    if (Date.now() - x.at > SENT_TTL_MIN * 60000 || cleared.has(x.id)) continue;
+    crashes.push({ ...x.crash, id: x.id, routes: x.zones, possible: [], nearby: [], reported: x.at, updated: x.at,
+      source: `📣 Sent by supervisor${x.by ? ` (${x.by})` : ""}`, sent: { by: x.by, note: x.note, at: x.at, from: x.crash.id }, verify: undefined });
+  }
   // Attach the nearest working NCDOT traffic cameras to each crash.
   const cams = await loadCameras(env);
   for (const c of crashes) c.cams = nearestCameras(cams, c);
@@ -1736,7 +1772,7 @@ const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with came
 function pushCrash(c) {
   if (!c || String(c.id || "").startsWith("test-")) return undefined;
   return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, cam: c.cam, verify: c.verify, county: c.county, lat: c.lat, lon: c.lon,
-    lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap,
+    lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap, sent: c.sent,
     nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
 }
@@ -1745,16 +1781,17 @@ function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
   const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
   const what = KINDS[c.kind] || "Crash";
-  const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
+  const title = c.sent ? `📣 Sent by supervisor – ${what} – ${where}`
+    : closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
     : c.kind === "slow" ? `🐢 Congestion detected – ${where}`
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
-    .filter(Boolean).join(" · ") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
+    .filter(Boolean).join(" · ") + (c.sent?.note ? `\n📣 ${c.sent.note}` : "") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
-  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", c: pushCrash(c) };
+  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", sent: !!c.sent, c: pushCrash(c) };
 }
 
 function urgentMessage(rid, c, level) {
@@ -1784,7 +1821,7 @@ async function deliver(env, sends) {
   let sent = 0, removed = 0;
   const done = new Set();   // a phone watching several zones gets each alert once
   for (const { rid, msg } of sends) {
-    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (["crash", "fire", "camera", "slow"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
+    for (const ph of phones.filter(p => String(p.r || "").split(",").includes(rid) && (msg.sent || ["crash", "fire", "camera", "slow"].includes(msg.kind || "crash") || (p.k || "crash").split(",").includes(msg.kind)))) {   // crashes and vehicle fires always
       const once = `${ph.key}|${msg.tag || msg.title}`;
       if (done.has(once)) continue;
       done.add(once);
@@ -2493,6 +2530,11 @@ function imapLoc(text) {
     if (m && mpFitsAny(at.road, parseFloat(m[1]))) at.mp = parseFloat(m[1]);
   }
   return at;
+}
+// Supervisor "Send to zones": the code is derived from the worker's secret (never stored in the app's code).
+const SENT_TTL_MIN = 120;
+async function supKey(env) {
+  return [...await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v1")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 }
 // IMAP Dispatch Forsyth (Triad) covers the Triad and Greensboro zones; the same road and mile marker exists in other regions.
 const IMAP_GROUPS = new Set(["g1", "g2"]);

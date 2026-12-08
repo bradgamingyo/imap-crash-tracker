@@ -250,6 +250,14 @@ export default {
       const st = (await env.KV.get("bcfy", "json")) || {};
       const t = s => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit" });
       const fmt = url.searchParams.get("fmt");
+      if (fmt === "radio") {
+        const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+        const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];
+        const by = list.reduce((m, r) => (m[r.status] = (m[r.status] || 0) + 1, m), {});
+        const lines = [`Radio activity ${d}: ${list.length} transmissions ${JSON.stringify(by)} | health ${JSON.stringify(st.health || {})} | waiting ${(st.queue || []).length}`];
+        for (const r of list) lines.push(`${t(r.at)} ${r.status}${r.cad ? " #" + r.cad : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
+        return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (fmt === "text") {
         const lines = [`CAD ${cad.day} seq ${cad.seq} items ${(cad.items || []).length} | radio count ${st.count} day ${st.day}`];
         for (const x of cad.items || []) {
@@ -1207,6 +1215,12 @@ const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 8;     // transcriptions per 15-second check (Groq: 20 a minute per model, large-v3 then Turbo)
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
+// IMAP dispatch speaks differently from fire: callsigns to "Triad", "at the 191" locations, 10-codes, plates read phonetically.
+const IMAP_PROMPT = "NCDOT IMAP radio, Triad dispatch, North Carolina. P-368 to Triad. Triad, P-368. P-382, 10-82, 40 eastbound at the 191, right shoulder. " +
+  "Show me 10-23. Show me 10-8. 10-24. 10-17. 10-50 PD. 10-28, North Carolina, Adam Boy Charles 1234. Tan Honda Accord on the left shoulder. " +
+  "85 northbound at the 87. 52 southbound at the 110. 421 south at the 234. I-74, I-77, I-285, Business 40, Salem Parkway. Switch to Ops 1. 10-4.";
+// IMAP operator unit numbers (P-350 to P-400).
+const IMAP_UNIT_MIN = 350, IMAP_UNIT_MAX = 400;
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
 // ---------- One-line incident summaries (Groq text model, free tier) ----------
@@ -1253,7 +1267,7 @@ async function groqSummaries(env, items) {
 // Full large-v3 first (more accurate on radio); Turbo has its own separate limit, so it takes over
 // when large-v3 runs out or is busy.
 const GROQ_TX_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
-async function groqTranscribe(env, bytes, name) {
+async function groqTranscribe(env, bytes, name, prompt = SCAN_PROMPT) {
   const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
   let err = "";
   for (const model of GROQ_TX_MODELS) {
@@ -1261,7 +1275,7 @@ async function groqTranscribe(env, bytes, name) {
     fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
     fd.append("model", model);
     fd.append("language", "en");
-    fd.append("prompt", SCAN_PROMPT.slice(0, 800));
+    fd.append("prompt", String(prompt).slice(0, 800));
     fd.append("response_format", "json");
     const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });
@@ -1325,7 +1339,11 @@ async function bcfyPollOnce(env) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   const st = (await env.KV.get("bcfy", "json")) || {};
   let dirty = false;   // free KV plan allows ~1,000 saves a day, so only save when something changed
-  if (st.day !== day) { st.day = day; st.count = 0; st.pos = {}; st.log = []; dirty = true; }
+  if (st.day !== day) {
+    st.day = day; st.count = 0; st.pos = {}; st.log = []; dirty = true;
+    // Radio activity is kept 7 days, then deleted.
+    for (let d = 8; d <= 12; d++) await env.KV.delete(`radiolog:${new Date(Date.now() - d * 86400000).toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`).catch(() => {});
+  }
   if (st.count >= BCFY_DAILY_MAX) return `paused: daily limit ${BCFY_DAILY_MAX} reached`;
   // Cloudflare's free AI allowance used up for today (it resets 7 PM Eastern): transcribe with Gemini
   // instead, in batches every 3 minutes so it stays inside Gemini's free requests (the calls wait at Broadcastify meanwhile).
@@ -1345,26 +1363,52 @@ async function bcfyPollOnce(env) {
   const calls = (body.calls || []).filter(c => !st.pos.last || c.ts > st.pos.last);
   st.count += calls.length;
   if (body.lastPos && body.lastPos !== st.pos.last) { st.pos = { last: body.lastPos }; dirty = true; }
-  const found = [], followups = [], notes = [];
-  // Skip tiny clips (tones, key-ups); dispatch calls with a location are longer.
+  const found = [], followups = [], notes = [], rlog = [];
+  // Every clip goes into a saved queue first and leaves only once it's transcribed (or after 4 failed
+  // tries / too long a wait, which is recorded). Clips over this check's limit wait for the next check.
+  const cid = c => `${c.groupId}-${c.ts}-${c.src ?? c.id ?? ""}`;
+  const isImap = c => IMAP_DISPATCH.has(c.groupId);
+  const base = c => ({ id: c.id, at: c.ts, dur: c.duration, url: c.url });
+  st.queue = st.queue || []; st.done = st.done || [];
+  if (!st.health || st.health.day !== day) st.health = { day, checks: 0, clips: 0, short: 0, ok: 0, failed: 0, retries: 0 };
+  const H = st.health; H.checks++; H.lastCheck = now; dirty = true;
+  for (const c of calls) {
+    if (!c.url) continue;
+    const id = cid(c);
+    if (st.done.includes(id) || st.queue.some(q => q.id === id)) continue;   // the same clip twice: only once
+    // Tiny clips (tones, key-ups) aren't transcribed; IMAP ones are still listed in Radio Activity.
+    if ((c.duration || 0) < (isImap(c) ? 2 : 3)) { H.short++; if (isImap(c)) rlog.push({ ...base({ ...c, id }), status: "short", note: "under 2 seconds, not transcribed" }); continue; }
+    st.queue.push({ id, ts: c.ts, groupId: c.groupId, url: c.url, duration: c.duration, display: c.display, tries: 0 });
+    H.clips++;
+  }
+  st.queue = st.queue.filter(q => {
+    const tooOld = now - q.ts > (IMAP_DISPATCH.has(q.groupId) ? 1800 : 600);
+    if (q.tries < 4 && !tooOld) return true;
+    H.failed++;
+    if (IMAP_DISPATCH.has(q.groupId)) rlog.push({ ...base(q), status: "failed", note: `${tooOld ? "waited too long" : "4 tries failed"}${q.err ? `: ${q.err}` : ""}`.slice(0, 160) });
+    return false;
+  }).slice(-300);
+  H.queued = st.queue.length;
+  // IMAP first, then oldest first.
+  const batch = [...st.queue].sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts)
+    .slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN).sort((a, b) => a.ts - b.ts);
   const clips = [];
-  // IMAP dispatch first, and its short transmissions too ("P368, 10-82" is often under 3 seconds; under 2 is mostly key-ups and other chatter).
-  const wanted = calls.filter(c => c.url && (c.duration || 0) >= (IMAP_DISPATCH.has(c.groupId) ? 2 : 3))
-    .sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts);
-  for (const c of wanted.slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN).sort((a, b) => a.ts - b.ts)) {
+  for (const q of batch) {
     try {
-      const audio = await fetch(c.url);
-      if (!audio.ok) continue;
+      const audio = await fetch(q.url);
+      if (!audio.ok) { q.tries++; q.err = `download ${audio.status}`; H.retries++; continue; }
       const bytes = new Uint8Array(await audio.arrayBuffer());
-      if (bytes.length <= 4 * 1024 * 1024) clips.push({ c, bytes });
-    } catch {}
+      if (bytes.length > 4 * 1024 * 1024) { q.tries = 9; q.err = "clip too large"; continue; }
+      clips.push({ c: q, bytes });
+    } catch (e) { q.tries++; q.err = `download ${String(e?.message || e).slice(0, 60)}`; H.retries++; }
   }
   const texts = new Map();
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
     for (const { c, bytes } of clips) {
-      try { texts.set(c, await groqTranscribe(env, bytes, c.url)); }
+      try { texts.set(c, await groqTranscribe(env, bytes, c.url, isImap(c) ? IMAP_PROMPT : SCAN_PROMPT)); }
       catch (e) {
+        c.err = `groq ${String(e?.message || e).slice(0, 60)}`;
         st.log = [`${new Date().toISOString()} groq ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true;
         if (/429|rate limit/i.test(String(e?.message || e))) break;   // out of Groq for now: Cloudflare / Gemini take the rest
       }
@@ -1394,11 +1438,17 @@ async function bcfyPollOnce(env) {
     }
   }
   for (const { c } of clips) {
+    if (!texts.has(c)) { c.tries++; c.err = c.err || "transcription failed"; H.retries++; continue; }   // stays queued: tried again next check
+    st.queue = st.queue.filter(q => q !== c); st.done = [...st.done, c.id].slice(-800); H.ok++; H.lastText = now;
     const text = texts.get(c) || "";
-    if (!text) continue;
+    if (!text) { if (isImap(c)) rlog.push({ ...base(c), text: "", status: "no speech" }); continue; }
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
     if (/^12693-/.test(c.groupId)) fireLearn(st, text);   // collect fire radio's codes to learn them
-    if (IMAP_DISPATCH.has(c.groupId)) { if (!IMAP_SKIP_RE.test(text)) notes.push(imapNote(c, text)); continue; }
+    if (IMAP_DISPATCH.has(c.groupId)) {
+      if (IMAP_SKIP_RE.test(text)) rlog.push({ ...base(c), text, status: "skipped", note: "10-41 / 10-42 on/off duty" });
+      else notes.push({ ...imapNote(c, text), id: c.id, dur: c.duration });
+      continue;
+    }
     const hit = parseScanner(text, { codes: /^7118-/.test(c.groupId) });   // VIPER = Highway Patrol / IMAP: use the 10-code card
     if (hit) found.push({ c, hit, text });
     else if (isCrashTalk(text) || (!notCrash(text) && (streetName(text) || scannerRoad(text)))) followups.push({ c, text });   // e.g. "Engine 42, Kernersville Medical Parkway"
@@ -1514,9 +1564,13 @@ async function bcfyPollOnce(env) {
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
   if (notes.length) await cadAdd(env, notes);
+  // Radio Activity: every IMAP transmission, with what became of it.
+  for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
+    zones: n.zones, status: n.result?.status || "chatter", cad: n.result?.no, note: n.result?.note });
+  if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
-  return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
+  return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today · waiting ${st.queue.length}, transcribed ${H.ok}, failed ${H.failed}`;
 }
 
 // Vehicle heard in a call: "white Chevy Silverado", "a blue Kia", "black Ford F-150 pickup", "tractor trailer".
@@ -1562,7 +1616,7 @@ function imapNote(c, text) {
   // Not a unit: our 3-digit road numbers (285, 421, 485, 277, 540) or a 10-code run together ("1028").
   const ROADNUMS = new Set(["285", "421", "485", "277", "540"]);
   for (const m of t2.matchAll(/(?<![\w-])(?<!mile marker |mile |mm |exit |the |marker |10 |ten |I-|I |US |US-|interstate |highway )(?:[Pp][\s-]?)?(\d{3,4})\b(?!\s*(?:mile|mm|block))/gi))
-    if (!ROADNUMS.has(m[1]) && !/^10\d\d$/.test(m[1])) units.add(m[1]);
+    if (!ROADNUMS.has(m[1]) && !/^10\d\d$/.test(m[1]) && +m[1] >= IMAP_UNIT_MIN && +m[1] <= IMAP_UNIT_MAX) units.add(m[1]);   // only real IMAP unit numbers
   return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], units: [...units], veh: vehicleIn(text),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
 }
@@ -1615,6 +1669,17 @@ function cadWithClears(cad, cl) {
   }
   return cad;
 }
+// Radio Activity log: one key per day ("radiolog:2026-12-08"), kept 7 days. Text and the Broadcastify
+// link only (no audio is stored here). Replaying a clip updates its line instead of adding another.
+async function radioLogAdd(env, rows) {
+  const key = `radiolog:${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`;
+  const list = (await env.KV.get(key, "json")) || [];
+  for (const r of rows) {
+    const i = list.findIndex(x => x.id === r.id);
+    if (i >= 0) list[i] = { ...list[i], ...r }; else list.push(r);
+  }
+  await env.KV.put(key, JSON.stringify(list.slice(-2500)));
+}
 async function cadAdd(env, notes) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   let cad = (await env.KV.get("imapcad", "json")) || {};
@@ -1627,7 +1692,9 @@ async function cadAdd(env, notes) {
     // rest of the conversation going on: it joins the call that was just talked about (within 90 seconds).
     if (!n.zones.length && !n.units.length && n.mp == null) {
       const last = cad.items.find(x => x.no === cad.lastNo);
+      if (!(last && n.at - last.upd <= 90 && n.at >= last.upd - 5)) n.result = { status: (type || cadCodes(n.text).length || n.veh) ? "review" : "chatter", note: "no unit, zone or location, and no call in the last 90 seconds to join" };
       if (last && n.at - last.upd <= 90 && n.at >= last.upd - 5) {
+        n.result = { status: "joined", no: last.no, note: "said right after this call (within 90 s)" };
         last.log.push({ at: n.at, text: n.text, url: n.url, status, codes: cadCodes(n.text) }); last.upd = n.at;
         if (status) last.status = status;
         if (!last.veh && n.veh) last.veh = n.veh;
@@ -1650,6 +1717,7 @@ async function cadAdd(env, notes) {
           && (!type || !n.units.length || n.units.some(u => (last.units || []).includes(u)))) item = last;   // a new call type for another unit = a new call
     }
     if (item) {
+      n.result = { status: "joined", no: item.no };
       item.log.push(entry); item.upd = n.at; cad.lastNo = item.no;
       if (status) item.status = status;
       // A more specific reason replaces a generic one ("Call" → "Disabled motorist"; "Disabled motorist" → "Crash").
@@ -1661,9 +1729,10 @@ async function cadAdd(env, notes) {
       for (const u of n.units) if (!(item.units || []).includes(u)) item.units = [...(item.units || []), u];
       for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
     } else {
-      if (!type && !codes.length && n.mp == null && !n.veh) continue;   // chatter with no call in it
+      if (!type && !codes.length && n.mp == null && !n.veh) { n.result = { status: "chatter", note: "no call type, 10-code, location or vehicle heard" }; continue; }
       cad.seq++;
       cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
+      n.result = { status: "new", no: cad.lastNo };
       cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: type || "Call", codes,
         road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry] });
     }

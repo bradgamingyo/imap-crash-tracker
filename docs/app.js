@@ -131,7 +131,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function showSignin() {
     seenNotes = null;   // next board starts fresh: no ding for notes already up
     cadUnseen = 0; showTab("inc");
-    $("board").hidden = true; $("signin").hidden = false; $("askBtn").hidden = true; $("askPanel").hidden = true; $("who").style.display = "none"; $("cadBtn").style.display = "none";
+    $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none"; $("cadBtn").style.display = "none";
     drawPicker();
   }
 
@@ -204,7 +204,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
     $("cadCount").hidden = !cadUnseen; $("cadCount").textContent = cadUnseen;
     $("cadBtn").style.display = myZones.size || myUnit ? "" : "none";
-    $("askBtn").hidden = false;
     if (cadTab === "cad") loadCad();
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
@@ -938,7 +937,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const LOC_KEY = "imapct.loc";
   const OUR_ROADS = [...new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)))];
   const roadNames = rd => rd === "US-52" ? ["US-52", "I-285"] : [rd];
-  let myPos = null;   // { road, mp, dir } from the last mile-marker reading (for the assistant)
   let locWatch = null, lastFix = null, lastQuery = { t: 0, lat: 0, lon: 0 }, mmHistory = [];
   const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
     const h = Math.sin(x / 2) ** 2 + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
@@ -1000,7 +998,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         const dm = mmHistory[mmHistory.length - 1].mp - mmHistory[0].mp;
         if (Math.abs(dm) >= 0.2) dir = NS_ROADS.has(s.road) ? (dm > 0 ? "Northbound" : "Southbound") : (dm > 0 ? "Eastbound" : "Westbound");
       }
-      myPos = { road: s.road, mp, dir: dir || myPos?.dir || "" };
       const zone = ALL_ROUTES.find(r => r.seg.some(([rd, a, b]) => rd === s.road && mp >= Math.min(a, b) && mp <= Math.max(a, b)));
       $("locRoad").textContent = s.road.replace(/^US-/, "US ");
       $("locMM").textContent = `MM ${mp.toFixed(1)}`;
@@ -1008,95 +1005,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { $("locSub").textContent = "Couldn't reach NCDOT — will retry."; lastQuery.t = 0; }
   }
   $("locBtn").addEventListener("click", () => locStart());
-
-  // ---------- Hands-free assistant ----------
-  // Tap the mic, ask a question; it stops listening on its own after you stop talking.
-  // The answer is spoken with the phone's voice and shown on screen, with a button for any camera / navigation it mentions.
-  let askRec = null, askBusy = false;
-  const askSet = (state, text) => {
-    const b = $("askBtn");
-    b.classList.toggle("on", state === "listen"); b.classList.toggle("busy", state === "think");
-    b.textContent = state === "listen" ? "■ Listening…" : state === "think" ? "… Thinking" : "🎤 Ask";
-    if (text != null) $("askStatus").textContent = text;
-  };
-  async function askStart() {
-    unlockAudio(true);
-    try { speechSynthesis.cancel(); } catch {}
-    if (askRec) { askRec.stop(); return; }          // second tap: done talking
-    if (askBusy) return;
-    $("askPanel").hidden = false; $("askHeard").textContent = ""; $("askSay").textContent = ""; $("askAct").innerHTML = "";
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { askSet("idle", "Voice isn't available on this phone — type your question below."); return; }
-    let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-    catch { askSet("idle", "Microphone is blocked. Allow it for this app in your phone's settings, or type below."); return; }
-    const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(m => MediaRecorder.isTypeSupported?.(m)) || "";
-    const rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-    const chunks = [];
-    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
-    // Stop by itself: 1.3 seconds of quiet after speaking, or 10 seconds max.
-    let ctx, timer, maxT;
-    try {
-      ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(stream).connect(an);
-      const buf = new Uint8Array(an.fftSize); let spoke = false, quietSince = 0;
-      timer = setInterval(() => {
-        an.getByteTimeDomainData(buf);
-        let sum = 0; for (const v of buf) sum += (v - 128) ** 2;
-        const rms = Math.sqrt(sum / buf.length);
-        if (rms > 6) { spoke = true; quietSince = 0; } else if (spoke) { quietSince ||= Date.now(); if (Date.now() - quietSince > 1300 && rec.state === "recording") rec.stop(); }
-      }, 100);
-    } catch {}
-    maxT = setTimeout(() => rec.state === "recording" && rec.stop(), 10000);
-    rec.onstop = async () => {
-      clearInterval(timer); clearTimeout(maxT); try { ctx?.close(); } catch {}
-      stream.getTracks().forEach(tr => tr.stop());
-      askRec = null;
-      const blob = new Blob(chunks, { type: rec.mimeType || type || "audio/mp4" });
-      if (blob.size < 2000) { askSet("idle", "I didn't hear anything. Tap 🎤 and try again."); return; }
-      const ext = /webm/.test(blob.type) ? "webm" : /ogg/.test(blob.type) ? "ogg" : "m4a";
-      const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1] || ""); fr.readAsDataURL(blob); });
-      askSend({ audio: b64, ext });
-    };
-    askRec = rec; rec.start(); askSet("listen", "Listening… ask your question. Tap again when done.");
-  }
-  async function askSend(extra) {
-    askBusy = true; askSet("think", "Working on it…");
-    try {
-      const body = { ...extra, unit: me?.unit || "", zones: me ? myRoutes() : [],
-        lat: lastFix?.lat, lon: lastFix?.lon, road: myPos?.road, mp: myPos?.mp, dir: myPos?.dir };
-      const r = await fetch(`${API_BASE}/api/ask`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const j = await r.json().catch(() => ({}));
-      if (j.error) throw new Error(j.error);
-      $("askHeard").textContent = j.heard ? `You asked: “${j.heard}”` : "";
-      $("askSay").textContent = j.say || "";
-      $("askAct").innerHTML = askActHtml(j.action);
-      askSet("idle", "");
-      if (j.say) say(j.say);
-    } catch (e) { askSet("idle", "Couldn't get an answer: " + (e?.message || "try again")); }
-    askBusy = false;
-  }
-  function askActHtml(a) {
-    if (!a) return "";
-    if (a.type === "camera" && safeUrl(a.img)) return `<button type="button" class="live askact" data-img="${esc(a.img)}" data-name="${esc(a.name || "")}">📷 Open camera ${esc(a.name || "")}</button>`;
-    if (a.type === "navigate" && Number.isFinite(a.lat)) {
-      const ll = `${a.lat},${a.lon}`;
-      const href = isApple() ? `https://maps.apple.com/?daddr=${ll}&dirflg=d` : `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
-      return `<a class="navbtn askact" href="${href}" target="_blank" rel="noopener">➤ Navigate to ${esc(a.label || "the incident")}</a>`;
-    }
-    if (a.type === "cad") return `<button type="button" class="askact" id="askCad">📋 Open IMAP CAD</button>`;
-    return "";
-  }
-  $("askBtn").addEventListener("click", askStart);
-  $("askClose").addEventListener("click", () => { $("askPanel").hidden = true; try { speechSynthesis.cancel(); } catch {} if (askRec) askRec.stop(); });
-  $("askForm").addEventListener("submit", e => {
-    e.preventDefault(); unlockAudio(true);
-    const q = $("askText").value.trim(); if (!q || askBusy) return;
-    $("askText").value = ""; $("askPanel").hidden = false; askSend({ text: q });
-  });
-  document.addEventListener("click", e => {
-    if (e.target.id === "askCad") { $("askPanel").hidden = true; showTab("cad"); }
-    if (e.target.closest(".askact.live")) $("askPanel").hidden = true;
-  });
   $("locOff").addEventListener("click", locStop);
   // Keep it on if it was on last time; pause while the app is in the background.
   // Coming back, always restart it fresh: a watch left over from before often never fires again.

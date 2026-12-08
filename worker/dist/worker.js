@@ -2514,7 +2514,8 @@ async function imapAi(env, notes) {
     "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
     "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. " +
     "'Vehicle tagged' (often '10-8, vehicle tagged') means the unit put a 303 sticker on an abandoned vehicle and the call is finished (status Clear). A plate read out ('North Carolina Adam Boy Charles 1234') is not a unit or a mile marker. " +
-    "The transmissions are consecutive and often one conversation (dispatcher and unit taking turns). For EACH transmission return: " +
+    "Radio protocol: 'Triad to 378' or 'Triad, 378' (Triad calling the unit) starts a DISPATCHED call; '378 to Triad' or '378, Triad' (the unit calling Triad, " +
+    "often answered 'Triad, 378, go ahead') starts a SELF-DISPATCHED call (kind self_report). The transmissions are consecutive and often one conversation (dispatcher and unit taking turns). For EACH transmission return: " +
     "kind: 'dispatch' (Triad sends a unit to a call), 'self_report' (a unit reports something it found itself, without being sent), 'status' (en route / on scene / clear / cancelled for a call), " +
     "'info' (more details for a call: vehicle, plate, lanes, location, what was done), 'chatter' (radio checks, mileage, on/off duty, greetings, plain acknowledgements, other talk); " +
     `unit: 3-digit unit number 350-400 or null; road: one of ${AI_ROADS.join(", ")} or null; dir: Eastbound/Westbound/Northbound/Southbound or ''; mp: mile marker number or null; ` +
@@ -2570,6 +2571,24 @@ async function radioLogAdd(env, rows) {
   }
   await env.KV.put(key, JSON.stringify(list.slice(-2500)));
 }
+// Who opened the conversation decides how the call started (IMAP radio protocol):
+//   "Triad to 378" / "Triad, 378"  → Triad (TMC) is calling the unit       = DISPATCHED call
+//   "378 to Triad" / "378, Triad"  → the unit is calling Triad              = SELF-DISPATCHED
+//   "Triad, 378, go ahead"         → Triad answering a unit that called in  = SELF-DISPATCHED
+// "Triad" is often mis-transcribed ("try it", "tribe", "Tryant", "Strat", "tried").
+const TRIAD_W = "(?:triad|tri-?ad|try\\s*it|tribe|tryant|strat|tried|trying|try\\s*ad)";
+const UNIT_W = "(?:p\\s*-?\\s*)?(3[5-9]\\d|400)";
+const CALL_DISPATCH_RE = new RegExp(`^\\W*${TRIAD_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${UNIT_W}\\b(?!\\W*(?:go ahead|go))`, "i");
+const CALL_ANSWER_RE = new RegExp(`^\\W*${TRIAD_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${UNIT_W}\\W+go\\b`, "i");
+const CALL_SELF_RE = new RegExp(`^\\W*${UNIT_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${TRIAD_W}\\b`, "i");
+function imapOpener(text) {
+  const t = String(text || "").trim();
+  let m;
+  if ((m = CALL_SELF_RE.exec(t))) return { origin: "self", unit: m[1] };
+  if ((m = CALL_ANSWER_RE.exec(t))) return { origin: "self", unit: m[1] };
+  if ((m = CALL_DISPATCH_RE.exec(t))) return { origin: "dispatched", unit: m[1] };
+  return null;
+}
 // Shift-start check-ins and radio checks: never a call.
 const IMAP_CHATTER_RE = /\b(?:mileage|good (?:morning|afternoon|evening|night)|radio check|loud and clear|on duty|off duty|signing (?:on|off)|10[\s-]?4[12])\b/i;
 async function cadAdd(env, notes) {
@@ -2606,13 +2625,20 @@ async function cadAdd(env, notes) {
     if (pl && !L.plate) { item.plate = pl; item.src.plate = n.at; }
     const oc = cadOutcome(n.text);
     if (oc) { item.outcome = oc; item.src.outcome = n.at; }
+    if (n.opener && item.log.length <= 4 && n.at - item.at <= 180) item.origin = n.opener;   // same opening conversation: protocol decides
     if (!item.origin && n.kind === "self_report") item.origin = "self";
     if (!item.origin && n.kind === "dispatch") item.origin = "dispatched";
   };
   for (const n of notes) {
     // "P-399 to Triad." … "10-82, 421 South at the 234": the unit that just called in is the one talking (within 60 s).
     if (!n.units.length && cad.caller && n.at - cad.caller.at <= 60 && n.at >= cad.caller.at && !IMAP_CHATTER_RE.test(n.text)) n.units = [cad.caller.u];
-    if (n.units.length === 1) cad.caller = { u: n.units[0], at: n.at };
+    const op = imapOpener(n.text);
+    if (op) { cad.caller = { u: op.unit, at: n.at, origin: op.origin }; if (!n.units.includes(op.unit)) n.units = [op.unit, ...n.units]; }
+    else if (n.units.length === 1 && cad.caller?.u !== n.units[0]) cad.caller = { u: n.units[0], at: n.at };
+    // How this conversation started, by radio protocol (beats the AI's guess).
+    const opener = cad.caller && n.at - cad.caller.at <= 120 && n.units.includes(cad.caller.u) ? cad.caller.origin : null;
+    if (opener && ["dispatch", "self_report"].includes(n.kind)) n.kind = opener === "self" ? "self_report" : "dispatch";
+    n.opener = opener;
     // Rules first; the AI reading fills in what the rules didn't catch (never the other way round).
     n.type = cadType(n.text) || n.ai?.type || "";
     const codes = cadCodes(n.text);
@@ -2649,10 +2675,10 @@ async function cadAdd(env, notes) {
     if (!real) { n.result = { status: n.kind === "status" ? "review" : "chatter", note: n.kind === "status" ? `status for unit ${n.units[0] || "?"} but no open call found` : "no call type, 10-code, location or vehicle heard" }; continue; }
     cad.seq++;
     cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
-    n.result = { status: "new", no: cad.lastNo, note: n.kind === "self_report" ? "self-dispatched" : n.kind === "dispatch" ? "dispatched" : "" };
+    n.result = { status: "new", no: cad.lastNo, note: (n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "")) === "self" ? "self-dispatched" : n.opener === "dispatched" || n.kind === "dispatch" ? "dispatched" : "" };
     cad.items.push({ no: cad.lastNo, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
       road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry],
-      origin: n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "",
+      origin: n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : ""),
       ...(cadOutcome(n.text) ? { outcome: cadOutcome(n.text) } : {}), ...(plateIn(n.text) ? { plate: plateIn(n.text) } : {}),
       src: { first: n.at, ...(cadOutcome(n.text) ? { outcome: n.at } : {}), ...(plateIn(n.text) ? { plate: n.at } : {}) } });
   }

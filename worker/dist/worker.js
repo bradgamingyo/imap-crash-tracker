@@ -798,6 +798,31 @@ export default {
         .catch(e => ({ error: String(e?.stack || e).slice(0, 400) }));
       return new Response(JSON.stringify(r, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/imap-test") {
+      // Dry run of the IMAP reading + matching on real transcripts from 12/7 (scratch storage: nothing saved).
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const mem = {}, envT = { ...env, KV: { get: async (k, t) => mem[k] ? (t === "json" ? JSON.parse(mem[k]) : mem[k]) : null, put: async (k, v) => { mem[k] = String(v); } } };
+      const T = [[0, "P-368-2-Tribe, 10-82."], [394, "368 to try it."], [407, "10-24, no tire, no tire, no spare, show me 10-8."], [409, "Paul."],
+        [503, "399-Tryant."], [521, "10-82, 421 South, at the 234, Adam, North Carolina 28,"], [527, "I'm Mary Mary David of Rector, on a..."], [531, "Ford Bronco, left shoulder."],
+        [3523, "368, Strat, at 10-82."], [3546, "Show me 23, 85, northbound at 87. North Carolina 1028 is 9, zebra, 4920."], [3559, "10-4"], [3595, "P-368 to try it."],
+        [3609, "It's on a teal blue motorcycle, 10-12, 10-14. There's no decals on it."], [5000, "10-14, this will be a Chrysler 300. If you could, I'll be 10-12, advanced running, he's got a help, 10-17"],
+        [6000, "T-M, Ford, do you have a camera at the 190, 191?"], [6064, "5-3-6-0, I'll check back to the 191. I'm only able to see one vehicle on the right shoulder."],
+        [6078, "10-4, they put out a PD around the 190-191 a couple minutes ago and then PI at 189, they may be one of the same."],
+        [7034, "382, Triad."], [7045, "I'm 10-23 here at the 191 Assistant."], [7348, "382 to 360 direct."], [7356, "I'm right here behind you. Switch over to Ops 1."]];
+      const out = [];
+      // Same grouping as live: transmissions that arrive together in one 15-second check are read together.
+      const groups = []; for (const [d, x] of T) { const g = groups[groups.length - 1]; if (g && d - g[0][0] < 15) g.push([d, x]); else groups.push([[d, x]]); }
+      for (const g of groups) {
+        const notes = g.map(([d, x], i) => ({ ...imapNote({ ts: 1796720000 + d, url: "", display: "IMAP" }, x), id: `t${d}`, dur: 3 }));
+        await imapAi(envT, notes); await cadAdd(envT, notes);
+        await radioLogAdd(envT, notes.map(n => ({ id: n.id, at: n.at, text: n.text, status: n.result?.status, cad: n.result?.no })));
+        for (const n of notes) out.push(`${n.at - 1796720000}s ${n.result?.status}${n.result?.no ? " #" + n.result.no : ""} [${n.ai?.kind || "-"} ${n.ai?.confidence ?? ""}] u=${n.units.join("/") || "-"} ${n.road || "-"} ${n.dir} ${n.mp ?? "-"} | ${n.text.slice(0, 70)}`);
+      }
+      const cad = JSON.parse(mem.imapcad || "{}");
+      out.push("--- calls ---", ...(cad.items || []).map(x => `#${x.no} ${x.origin || "-"} ${x.type} ${x.status} u=${(x.units || []).join("/")} ${x.road || "-"} ${x.dir || ""} ${x.mp ?? "-"} zones=${x.zones.length} veh=${x.veh || "-"} log=${x.log.length}`), `ai: ${imapAiErr || "ok"}`);
+      return new Response(out.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/cad-audit") {
       // Setup/debug: the day's IMAP CAD as stored, plus the radio poller's recent state (signed like the patrol test).
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;

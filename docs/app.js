@@ -542,7 +542,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     document.querySelectorAll("#cadTabs [data-ct]").forEach(x => x.classList.toggle("on", x === b));
     cadRender();
   });
-  const cadClosed = x => /^(clear|completed|cancelled)$/i.test(x.status || "");
+  const cadClosed = x => /^(clear|completed|cancelled|closed)$/i.test(x.status || "");
   async function loadCad() {
     if (!me) return;
     if (!$("cadDetail").hidden) { if (cadDet) cadDetailLoad(); return; }   // the open call refreshes instead
@@ -740,7 +740,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const from = at => at ? `<span class="srcl">↳ from <a href="#tx-${at}">${esc(tm(at))} transmission</a></span>` : "";
     const edited = f => L[f] ? `<span class="edited">✎ corrected by hand</span>` : "";
     const st = String(x.status || "Dispatched"), cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
-    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED" }[st] || st.toUpperCase();
+    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED", Closed: "CLOSED – INACTIVE" }[st] || st.toUpperCase();
     const zones = (x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z);
     const where = x.road ? [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : "mile marker not given"].filter(Boolean).join(" · ") : x.mp != null ? `MM ${x.mp} · road not given` : "Location not given";
     const today = !c.day || c.day === new Date().toLocaleDateString("en-CA");
@@ -900,7 +900,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     let st = String(x.status || "Dispatched");
     if (st === "Dispatched" && Date.now() / 1000 - x.at < 120 && (x.log || []).length <= 2) st = "New";
     const cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
-    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED" }[st] || st.toUpperCase();
+    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED", Closed: "CLOSED – INACTIVE" }[st] || st.toUpperCase();
     const last = (x.log || [])[x.log.length - 1] || {};
     const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
     const main = okUrl(last.url);
@@ -917,8 +917,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${x.plate?.plate ? `<div class="meta"><span>🔖 10-28: <b style="color:#fff;letter-spacing:.06em">${esc([x.plate.state, x.plate.plate].filter(Boolean).join(" "))}</b></span></div>` : ""}
       ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
       ${x.outcome ? `<div class="meta" style="color:#86efac">✔ ${esc(x.outcome)}</div>` : ""}
+      ${x.autoClosed ? `<div class="meta" style="color:#fbbf24">⏱ Closed due to inactivity${x.autoClosed.why ? ` — AI: ${esc(x.autoClosed.why)}` : ""}</div>` : ""}
       <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>
-    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|completed|cancelled)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
+    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|completed|cancelled|closed)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
   }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

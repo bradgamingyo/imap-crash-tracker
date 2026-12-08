@@ -2489,6 +2489,7 @@ async function bcfyPollOnce(env) {
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
   if (notes.length) { await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); }); await cadAdd(env, notes); }
+  await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
     zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no,
@@ -2565,7 +2566,7 @@ const CAD_STATUS = [
 // 10-24 = assignment completed (still on the road), 10-8 = in service / clear.
 // 10-7 (out of service) doesn't close a call: "10-4, 10-7" was a misheard 10-17 that closed a fresh dispatch.
 const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Completed", 23: "On scene", 17: "En route" };
-const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled"]);
+const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled", "Closed"]);
 // How a call ended, when it's said on the radio ("10-8, vehicle tagged" = a 303 sticker went on an abandoned vehicle).
 const CAD_OUTCOMES = [
   ["Vehicle tagged (303 sticker)", /\b(?:vehicle|car|truck|it(?:'s| is)?)\s+(?:has been\s+|was\s+|is\s+)?tagged\b|\btagged (?:it|the (?:vehicle|car))\b|\b303 sticker\b/i],
@@ -2764,6 +2765,64 @@ async function imapAi(env, notes) {
   }
 }
 const mpFitsAny = (road, mp) => ALL_ROUTES.some(r => r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 15 && mp <= Math.max(a, b) + 15));
+
+// Calls with no radio update for 45 minutes are closed ("Closed due to inactivity"), and the AI looks at the
+// day's radio log to say why: the unit just never called it clear, a clear/update was misheard (transcription),
+// or the updates went to another call. Its finding goes in the call's notes. Runs inside the radio check
+// (same lock as the CAD updates, so nothing overwrites anything).
+const CAD_IDLE_MIN = 45;
+async function cadAutoClose(env) {
+  const now = Math.floor(Date.now() / 1000);
+  let cad = (await env.KV.get("imapcad", "json")) || {};
+  if (!cad.items?.length) return;
+  cad = cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));
+  const stale = cad.items.filter(x => !CAD_CLOSED.has(x.status) && now - x.upd > CAD_IDLE_MIN * 60);
+  if (!stale.length) return;
+  const rl = (await env.KV.get(`radiolog:${isoDay()}`, "json")) || [];
+  let ai = 0;
+  for (const x of stale) {
+    const units = x.units || [];
+    // What was said after this call's last update that might belong to it.
+    const after = rl.filter(r => r.at > x.upd && r.at <= x.upd + CAD_IDLE_MIN * 60 + 600 && r.text &&
+      ((r.units || []).some(u => units.includes(u)) || ["review", "chatter"].includes(r.status) || /\b10[\s-]?(?:8|24|22)\b|clear|tagged|in service/i.test(r.text)))
+      .slice(0, 25).map(r => ({ t: new Date(r.at * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit" }), text: r.text.slice(0, 200), went: r.cad ? `call #${r.cad}` : r.status, units: r.units }));
+    const later = cad.items.filter(y => y !== x && y.at > x.upd && (y.units || []).some(u => units.includes(u))).map(y => ({ no: y.no, type: y.type, at: new Date(y.at * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" }) }));
+    let finding = null;
+    if (env.GROQ_KEY && ai < 2) {
+      ai++;
+      finding = await cadIdleReason(env, x, after, later).catch(() => null);
+    }
+    const text = `Closed due to inactivity: no radio update for ${CAD_IDLE_MIN} minutes.` + (finding ? ` AI review: ${finding.why}` : "");
+    x.status = "Closed"; x.autoClosed = { at: now, reason: finding?.reason || "unknown", why: finding?.why || "" };
+    (x.src ||= {}).status = now;   // later than any hand-set status, so the close sticks (a hand edit after this reopens it)
+    x.log.push({ at: now, app: true, auto: true, text, url: "", status: "Closed", codes: [] });
+    x.upd = now;
+  }
+  await env.KV.put("imapcad", JSON.stringify(cad));
+}
+async function cadIdleReason(env, x, after, later) {
+  const sys = "You review an NCDOT IMAP radio CAD call (Triad dispatch, North Carolina) that got no radio update for 45 minutes and is being auto-closed. " +
+    "Transcripts are machine transcripts of radio and can be garbled (units P-350 to P-400; 10-8 = in service/clear, 10-24 = assignment completed, 10-22 = cancel; 'Triad' is often misheard). " +
+    "Decide the most likely reason: 'not_reported_clear' (the unit never called it clear on the radio — e.g. they went on to other calls), " +
+    "'transcription_error' (a clear or update WAS said but was misheard or put on the wrong call — point to it), 'updates_on_other_call' (its updates landed on another call), " +
+    "or 'unknown'. Only use the evidence given; don't invent. Answer only with JSON {\"reason\": \"...\", \"why\": \"one or two short sentences a supervisor can read, citing the time of any transmission you rely on\"}.";
+  const user = JSON.stringify({ call: { no: x.no, type: x.type, units: x.units, road: x.road, dir: x.dir, mp: x.mp, status_before: x.status,
+    log: (x.log || []).slice(-6).map(l => ({ t: new Date(l.at * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit" }), text: String(l.text || "").slice(0, 200) })) },
+    radio_after_last_update: after, later_calls_for_same_units: later });
+  for (const m of IMAP_AI_MODELS) {
+    const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` },
+      body: JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 600, response_format: { type: "json_object" },
+        ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}), messages: [{ role: "system", content: sys }, { role: "user", content: user }] }) });
+    if (!r.ok) continue;
+    try {
+      const j = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}");
+      const reason = ["not_reported_clear", "transcription_error", "updates_on_other_call", "unknown"].includes(j.reason) ? j.reason : "unknown";
+      return { reason, why: String(j.why || "").replace(/[<>]/g, "").slice(0, 300) };
+    } catch {}
+  }
+  return null;
+}
 
 // Radio Activity log: one key per day ("radiolog:2026-12-08"), kept 7 days. Text and the Broadcastify
 // link only (no audio is stored here). Replaying a clip updates its line instead of adding another.

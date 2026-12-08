@@ -449,6 +449,7 @@ async function poll(env, opt = {}) {
   }
   for (const k of Object.keys(camv)) if (!crashes.some(c => c.id === k)) delete camv[k];
   for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name, where: camv[c.id].where, ...(camv[c.id].seen === "yes" && camv[c.id].cause ? { cause: camv[c.id].cause } : {}) };
+  verifySources(crashes);
   const alerted = structuredClone(prev.alerted || {});
 
   // Alert each route once per crash (again only if it turns into a full closure).
@@ -968,13 +969,32 @@ async function camConfirm(env, cam, c) {
   throw new Error(err || "no Gemini model");
 }
 const camLane = w => (String(w || "").match(/\b(?:right|left|middle|center)\s+(?:shoulder|lane)s?|\bmedian\b|\b(?:two or more|multiple|all)\s+lanes\b|\b(?:on-|off-)?ramp\b|\bgore(?: area)?\b/i) || [""])[0];
+// Automatic verification: how many independent sources back each incident — official report (DriveNC),
+// 911 (CMPD), radio, camera (AI patrol or the camera check), traffic speeds (TomTom) — within 1.5 miles on the same road.
+const SRC_LABEL = { official: "DriveNC", "911": "911", radio: "Radio", camera: "Camera", traffic: "Traffic speeds" };
+const srcType = c => c.kind === "slow" ? "traffic" : c.kind === "camera" ? "camera" : /^Scanner/.test(c.source || "") ? "radio" : /CMPD|911/.test(c.source || "") ? "911" : "official";
+function verifySources(crashes) {
+  const rd = c => ALIASES[c.road] || c.road;
+  for (const c of crashes) {
+    const types = new Set([srcType(c)]);
+    if (c.cam?.seen === "yes") types.add("camera");
+    if (c.mp != null) for (const o of crashes) {
+      if (o === c || o.mp == null || rd(o) !== rd(c) || Math.abs(o.mp - c.mp) > 1.5) continue;
+      if (c.dir && o.dir && c.dir[0] !== o.dir[0]) continue;   // other side of the highway
+      types.add(srcType(o));
+      if (o.cam?.seen === "yes") types.add("camera");   // includes a camera showing the backup
+    }
+    c.verify = types.size >= 2 ? [...types].map(t => SRC_LABEL[t]) : undefined;
+  }
+}
+const verifyLine = c => c.verify ? `\n✅ Confirmed by ${c.verify.length} sources: ${c.verify.join(" + ")}` : "";
 const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with cameras${camLane(c.cam.where) ? ` – ${camLane(c.cam.where)}` : ""}${c.cam.cause ? `\n🔎 Camera shows: ${c.cam.cause}` : ""}`
   : c.cam?.seen === "no" ? (c.kind === "slow" ? "\n📷 Traffic looks normal on the nearest camera" : "\n📷 Not visible on the nearest camera") : "";
 
 // The incident itself, trimmed to fit in a phone alert (Web Push allows ~4 KB).
 function pushCrash(c) {
   if (!c || String(c.id || "").startsWith("test-")) return undefined;
-  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, cam: c.cam, county: c.county, lat: c.lat, lon: c.lon,
+  return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, cam: c.cam, verify: c.verify, county: c.county, lat: c.lat, lon: c.lon,
     lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap,
     nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
@@ -991,7 +1011,7 @@ function message(rid, c, maybe, closure) {
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
-    .filter(Boolean).join(" · ") + camLine(c) + (c.desc ? `\n${c.desc}` : "");
+    .filter(Boolean).join(" · ") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
   return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", c: pushCrash(c) };
 }
@@ -1003,7 +1023,7 @@ function urgentMessage(rid, c, level) {
   const title = level === "fatal" ? `☠️ FATALITY REPORTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
   return {
     title,
-    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${camLine(c)}${c.desc ? `\n${c.desc}` : ""}`,
+    body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${verifyLine(c)}${camLine(c)}${c.desc ? `\n${c.desc}` : ""}`,
     url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal", c: pushCrash(c),
   };
 }

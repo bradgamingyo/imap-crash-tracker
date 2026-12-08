@@ -800,7 +800,7 @@ export default {
       }
       // Test runs never save: they only report what the model saw.
       const r = await camPatrol(env, [], Number(url.searchParams.get("slot") || 0), url.searchParams.get("model") || null, true, url.searchParams.get("cam") || "").catch(e => ({ status: "error " + (e?.message || e) }));
-      return new Response(JSON.stringify({ status: r.status, found: r.found, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+      return new Response(JSON.stringify({ status: r.status, served: r.served, found: r.found, sightings: (r.events || []).map(e => e.Description) }, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/transcribe-file") {
       // Setup: word timings for a voice file in this app's own site (signed with path "txf:<url>").
@@ -1416,7 +1416,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     added++;
   }
   if (added && !dry) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
-  return { events: shown(), night, found: hits.map(h => `${h.x.cam.name}: ${h.a.what} — ${h.a.where}`),
+  return { events: shown(), night, served: out.modelVersion || "", found: hits.map(h => `${h.x.cam.name}: ${h.a.what} — ${h.a.where}`),
     status: `batch ${slot + 1}/${batches} (${pics.length} cameras, ${geminiModel}${night ? ", night rules" : ""}): ${hits.length} sighting(s)` };
 }
 

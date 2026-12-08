@@ -8,6 +8,10 @@ const API_BASE = "https://imap-crash-tracker1.bradgamingyo.workers.dev";
 const POLL_MS = 30000;
 const LIVE_VIDEO = false;   // NCDOT live streams are only available inside DriveNC for now
 // Public push key (its private half is the VAPID_PRIVATE_JWK secret in Cloudflare).
+// PREVIEW build: reads live data, but anything that would change it or alert someone is stopped here.
+const PREVIEW = true;
+const APP_VERSION = "2.0 preview";
+const PREVIEW_BLOCK = /\/api\/(send-zones|clear|cam-false|cad-clear|cad-edit|pos|subscribe|unsubscribe|test-me)\b/;
 const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxjkvQU5aOsG707VwHaMklDFWCLbVWu4";
 
 {
@@ -18,6 +22,20 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
     del(k) { try { localStorage.removeItem(k); } catch {} },
   };
+
+  const toast = (t, ms = 3200) => { const el = $("toast"); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, ms); };
+  if (PREVIEW) {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = (url, opt = {}) => {
+      if (String(opt.method || "GET").toUpperCase() === "POST" && PREVIEW_BLOCK.test(String(url))) {
+        const what = (String(url).match(PREVIEW_BLOCK) || [])[1];
+        if (what !== "pos") toast("Preview — not sent. The live app is unchanged.");
+        return Promise.resolve(new Response(JSON.stringify({ ok: true, preview: true }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      }
+      return realFetch(url, opt);
+    };
+    $("pvTag").hidden = false;
+  }
 
   let me = store.get("imapct.me");
   let supKey = store.get("imapct.supkey") || "";   // supervisor only: unlocks "Send to zones"
@@ -103,28 +121,32 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const code = ($("supCode")?.value || "").trim();
     if (code) {
       fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) })
-        .then(r => { if (r.ok) { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh(); } else alert("Supervisor code not accepted."); })
+        .then(r => { if (r.ok) { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh(); } else toast("Supervisor code not accepted."); })
         .catch(() => {});
     }
-    me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit };
+    $("goBtn").disabled = true; $("goBtn").innerHTML = `<span class="spin"></span>Starting shift…`;
+    me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit, since: Date.now() };
     store.set("imapct.me", me);
     justSignedIn = true;
     unlockAudio();
     showBoard();
   });
-  $("who").addEventListener("click", () => {
+  // Change zones (Profile): back to the zone picker with the current picks kept.
+  $("pfZonesBtn").addEventListener("click", () => {
     clearInterval(timer); seen = null; store.del(SEEN_KEY);
+    pickRoutes = new Set(myRoutes()); pickGroup = me.group || pickGroup;
     store.del("imapct.me");
     me = null; showSignin();
   });
 
   // End shift: stop alerts on this phone, forget the zone, go back to the zone picker.
   let endArmed = null;
-  $("endShift").addEventListener("click", async () => {
-    const b = $("endShift");
+  const END_LABEL = `<svg class="i"><use href="#i-logout"/></svg>End shift &amp; sign out`;
+  $("pfEnd").addEventListener("click", async () => {
+    const b = $("pfEnd");
     if (!endArmed) {                                   // first tap asks to confirm
       b.textContent = "Tap again to end shift"; b.classList.add("confirm");
-      endArmed = setTimeout(() => { endArmed = null; b.textContent = "End shift & log out"; b.classList.remove("confirm"); }, 4000);
+      endArmed = setTimeout(() => { endArmed = null; b.innerHTML = END_LABEL; b.classList.remove("confirm"); }, 4000);
       return;
     }
     clearTimeout(endArmed); endArmed = null;
@@ -134,15 +156,16 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     clearInterval(timer); seen = null; store.del(SEEN_KEY);
     store.del("imapct.me");
     me = null; pickRoutes = new Set();
-    b.disabled = false; b.textContent = "End shift & log out"; b.classList.remove("confirm");
+    b.disabled = false; b.innerHTML = END_LABEL; b.classList.remove("confirm");
     showSignin();
     $("err").textContent = "Shift ended. Phone alerts are off for this phone.";
   });
 
   function showSignin() {
     seenNotes = null;   // next board starts fresh: no ding for notes already up
-    cadUnseen = 0; showTab("inc");
-    $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none"; $("cadBtn").style.display = "none"; $("camsBtn").style.display = "none";
+    cadUnseen = 0; go("home", true);
+    $("shell").hidden = true; $("signin").hidden = false;
+    $("goBtn").disabled = false; $("goBtn").textContent = "Start shift";
     drawPicker();
   }
 
@@ -165,8 +188,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   async function showBoard() {
     const { g, label, groups } = routeInfo();
-    $("signin").hidden = true; $("board").hidden = false;
-    $("who").style.display = ""; $("who").textContent = "Change zone";
+    $("signin").hidden = true; $("shell").hidden = false;
+    paintOperator();
+    const h = location.hash.slice(1);
+    go(SCREENS[h] ? h : "home", true);
     $("rgroup").textContent = groups.length > 1 ? groups.map(x => x.name).join(" + ") : g.name + (g.note ? ` · ${g.note}` : "");
     $("rlabel").textContent = label;
     paintPush();
@@ -190,36 +215,49 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     pushed = pushed.filter(c => Date.now() - (c.at || 0) < 15 * 60000);
     return pushed;
   }
+  // Live list from the worker. If it can't be reached, keep showing the last good list — clearly marked
+  // as not live — instead of anything made up.
+  let lastGood = null, lastGoodAt = 0, offline = false;
+  function paintNet() {
+    const off = offline || !navigator.onLine;
+    $("netBar").hidden = !off;
+    if (off) $("netText").textContent = !navigator.onLine ? `No internet connection${lastGoodAt ? ` · showing data from ${new Date(lastGoodAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""} · not live`
+      : `Can't reach the alert server${lastGoodAt ? ` · showing data from ${new Date(lastGoodAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""} · retrying`;
+  }
+  window.addEventListener("online", () => { paintNet(); if (me) refresh(); });
+  window.addEventListener("offline", paintNet);
   async function getCrashes() {
-    if (!API_BASE) return { demo: true, ...sample() };
     try {
-      const [r, extra] = await Promise.all([fetch(`${API_BASE}/api/crashes`, { cache: "no-store" }), pushedCrashes()]);
+      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 15000);
+      const [r, extra] = await Promise.all([fetch(`${API_BASE}/api/crashes`, { cache: "no-store", signal: ctl.signal }), pushedCrashes()]);
+      clearTimeout(to);
       if (!r.ok) throw new Error(r.status);
       const data = await r.json();
       const have = new Set((data.crashes || []).map(c => String(c.id)));
       for (const c of extra) if (!have.has(String(c.id)) && Date.now() - (c.at || 0) < 5 * 60000) data.crashes = [...(data.crashes || []), { cams: [], nearby: [], routes: [], possible: [], ...c }];
+      lastGood = data; lastGoodAt = Date.now(); offline = false; paintNet();
       return data;
     } catch {
-      return { demo: true, ...sample() };
+      offline = true; paintNet();
+      return { stale: true, ...(lastGood || { crashes: [], notes: [] }) };
     }
   }
 
   async function refresh() {
     const data = await getCrashes();
-    $("demo").hidden = !data.demo;
+    lastData = data;
     const { groups, mine: mineSet, rs } = routeInfo();
     // IMAP CAD: calls for zones picked one by one (not supervisor areas). A soft ding for each new call.
     const myZones = new Set(rs.map(r => r.id));
     const myUnit = me.unit || "";
     const recent = (data.notes || []).filter(n => n.no && ((n.zones || []).some(z => myZones.has(z)) || (myUnit && (n.units || []).includes(myUnit))));
     const noteKeys = recent.map(n => n.no);
-    if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) { ding(); if (cadTab !== "cad") cadUnseen += noteKeys.filter(k => !seenNotes.has(k)).length; }
+    if (seenNotes && noteKeys.some(k => !seenNotes.has(k))) { if (store.get("imapct.ding") !== "off") ding(); if (cadTab !== "cad") cadUnseen += noteKeys.filter(k => !seenNotes.has(k)).length; }
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
-    $("cadCount").hidden = !cadUnseen; $("cadCount").textContent = cadUnseen;
-    $("cadBtn").style.display = myZones.size || myUnit ? "" : "none";
-    $("camsBtn").style.display = "";
-    if (cadTab === "cad") loadCad();
-    if (supKey && $("unitsBox").open) loadUnits();
+    document.querySelectorAll("[data-cadcount]").forEach(b => { b.hidden = !cadUnseen; b.textContent = cadUnseen; });
+    if (cadTab === "cad") loadCad(); else homeCad();
+    if (cadTab === "map") mapDraw();
+    if (supKey && (cadTab === "home" || $("unitsBox").open)) loadUnits();
     // "On the app" heartbeat for the supervisors' Active units list (position is sent separately when the mile marker is on).
     if (me?.unit && Date.now() - posSentAt > 120000 && Date.now() - (window.__hereAt || 0) > 120000) {
       window.__hereAt = Date.now();
@@ -233,17 +271,19 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Fatalities warn every nearby zone, so they show at the top even when they're on another zone.
     const near = c => (c.fatal || c.entrap) && (c.nearby || []).some(r => mineSet.has(r));
     const fatalNear = crashes.filter(near);
-    const mine = [...fatalNear, ...crashes.filter(c => hits(c) && !near(c))];
+    // Most serious first: closures, fires, crashes, then everything else; newest first within each.
+    const sev = c => c.closed ? 0 : c.kind === "fire" ? 1 : (c.kind || "crash") === "crash" ? 2 : c.kind === "camera" ? 3 : c.kind === "slow" ? 4 : 5;
+    const mine = [...fatalNear, ...crashes.filter(c => hits(c) && !near(c)).sort((a, b) => sev(a) - sev(b) || b.reported - a.reported)];
     const maybe = crashes.filter(c => !hits(c) && !near(c) && maybes(c));
     const other = crashes.filter(c => !hits(c) && !maybes(c) && !near(c) &&
       [...c.routes, ...c.possible].some(r => groupRoutes.has(r) || groups.some(x => r.startsWith(x.id))));
 
     $("mine").innerHTML = mine.length ? mine.map(c => card(c, "")).join("") :
-      `<div class="empty">No crashes reported on your route right now.</div>`;
+      `<div class="empty"><svg class="i"><use href="#i-shield"/></svg>No incidents reported on your route right now.</div>`;
     $("maybeWrap").hidden = !maybe.length;
     $("maybe").innerHTML = maybe.map(c => card(c, "maybe")).join("");
     $("elseWrap").hidden = !other.length;
-    $("elseSum").textContent = `Other crashes in your area (${other.length})`;
+    $("elseSum").innerHTML = `Other incidents in your area <small>${other.length}</small>`;
     $("else").innerHTML = other.map(c => card(c, "other")).join("");
 
     const nCrash = mine.filter(c => (c.kind || "crash") === "crash").length;
@@ -256,7 +296,21 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("stext").textContent = fatalNear.some(c => c.fatal) ? "☠️ Fatality reported nearby" : fatalNear.length ? "🚑 Entrapment reported nearby" : parts.length ? `${parts.join(" + ")} on your route` : maybe.length ? "Possible incident nearby – check below" : "All clear";
     // The worker checks DriveNC every minute; show when this phone last got the list.
     const t = new Date();
-    $("checked").textContent = `Updated ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · refreshes every 30 seconds`;
+    $("checked").textContent = data.stale ? "Not live — waiting for connection" : `Updated ${t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+    lists = { mine, maybe, other };
+    // Home dashboard numbers: all from the live list (never made up).
+    const inArea = [...mine, ...maybe, ...other];
+    const tile = (n, label, cls, go) => `<${go ? `button type="button" data-go="${go}"` : "div"} class="tile ${n ? cls : ""}"><b class="num">${n}</b><span>${label}</span></${go ? "button" : "div"}>`;
+    homeCounts = {
+      mine: mine.length, maybe: maybe.length, area: inArea.length,
+      crash: inArea.filter(c => ["crash", "fire"].includes(c.kind || "crash")).length,
+      disabled: inArea.filter(c => c.kind === "disabled").length,
+      hazard: inArea.filter(c => ["debris", "slow", "camera"].includes(c.kind)).length,
+    };
+    $("homeTiles").innerHTML = tile(homeCounts.mine, "On my route", "red") + tile(homeCounts.maybe, "Maybe on route", "orange") + tile(homeCounts.crash, "Crashes in area", "red")
+      + tile(homeCounts.disabled, "Disabled vehicles", "orange") + tile(homeCounts.hazard, "Hazards &amp; slowdowns", "orange") + tile(homeCad.unas ?? "–", "Unassigned CAD", "orange", "cad");
+    $("heroMeta").innerHTML = [data.stale ? `<span class="badge orange">Not live</span>` : `<span class="badge green"><span class="dot live"></span>Live</span>`,
+      fatalNear.length ? `<span class="badge solid-red">Serious incident nearby</span>` : "", mine.some(c => c.closed) ? `<span class="badge red">Lanes closed</span>` : ""].join("");
 
     // Alert on crashes we haven't seen (skip the very first load).
     const lvl = c => c.fatal ? "fatal" : "entrap";
@@ -315,11 +369,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const k = c.kind || "crash";
     const typePill = k === "crash" ? "" : `<span class="pill ${k}">${esc(KINDS[k] || k)}</span>`;
     return `<article class="card ${kind} k-${k}">
-      <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? `<span class="pill scan">📻 Scanner${c.verify ? "" : " – unconfirmed"}</span>` : ""}${c.verify ? `<span class="pill verified">✅ Confirmed by ${c.verify.length} sources: ${esc(c.verify.join(" + "))}</span>` : ""}${c.flow ? `<span class="pill">🚦 TomTom: traffic at ${esc(c.flow.pct)}% of normal for ${esc(c.flow.len)} mi behind it</span>` : ""}${c.cam?.seen === "yes" ? `<span class="pill camyes">📷 Incident verified with cameras${camLane(c.cam.where) ? " – " + esc(camLane(c.cam.where)) : ""}</span>` : c.cam?.seen === "no" ? `<span class="pill camno">📷 ${c.kind === "slow" ? "Traffic looks normal on camera" : "Not visible on camera"}</span>` : ""}${esc(where)}</h4>
+      <h4><span class="pills">${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? `<span class="pill scan">📻 Scanner${c.verify ? "" : " – unconfirmed"}</span>` : ""}${c.verify ? `<span class="pill verified">✅ Confirmed by ${c.verify.length} sources: ${esc(c.verify.join(" + "))}</span>` : ""}${c.flow ? `<span class="pill flow">🚦 TomTom: traffic at ${esc(c.flow.pct)}% of normal for ${esc(c.flow.len)} mi behind it</span>` : ""}${c.cam?.seen === "yes" ? `<span class="pill camyes">📷 Incident verified with cameras${camLane(c.cam.where) ? " – " + esc(camLane(c.cam.where)) : ""}</span>` : c.cam?.seen === "no" ? `<span class="pill camno">📷 ${c.kind === "slow" ? "Traffic looks normal on camera" : "Not visible on camera"}</span>` : ""}</span>${esc(where) || "Location not confirmed"}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
-      ${c.summary ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.summary)}</div>` : ""}${c.spot ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📍 ${esc(c.spot.replace(/^\w/, x => x.toUpperCase()))}</div>` : ""}${c.cam?.seen === "yes" && c.cam.cause ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">🔎 Camera shows: ${esc(c.cam.cause)}</div>` : ""}
-      ${c.assign ? `<div class="sum" style="color:#fef3c7;-webkit-text-fill-color:#fef3c7;background:#78350f">🚚 ${String(c.assign.unit) === String(me?.unit) ? "<b>You're the closest unit</b> — please respond" : `Closest unit: <b>P-${esc(c.assign.unit)}</b> (${esc(c.assign.mi)} mi) — please respond`}</div>` : ""}
-      ${c.sent?.note ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.sent.note)}</div>` : ""}
+      ${c.summary ? `<div class="sum ai"><small>AI SUMMARY</small>${esc(c.summary)}</div>` : ""}${c.spot ? `<div class="sum ai"><small>AI · LOCATION DETAIL</small>${esc(c.spot.replace(/^\w/, x => x.toUpperCase()))}</div>` : ""}${c.cam?.seen === "yes" && c.cam.cause ? `<div class="sum ai"><small>AI · CAMERA SHOWS</small>${esc(c.cam.cause)}</div>` : ""}
+      ${c.assign ? `<div class="sum assign">🚚 ${String(c.assign.unit) === String(me?.unit) ? "<b>You're the closest unit</b> — please respond" : `Closest unit: <b>P-${esc(c.assign.unit)}</b> (${esc(c.assign.mi)} mi) — please respond`}</div>` : ""}
+      ${c.sent?.note ? `<div class="sum">📝 ${esc(c.sent.note)}</div>` : ""}
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
       ${camsHtml(c)}
@@ -547,22 +601,92 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (voiceBlocked && fatalOn) { primeVoice(); voiceBlocked = false; }   // voice resumes on the next announcement
   }, { capture: true, passive: true });
 
-  // ---------- IMAP CAD tab ----------
-  // Its own page: opened from the 📟 IMAP CAD button next to "Change zone"; Back (or the phone's back) closes it.
-  let cadTab = "inc", cadUnseen = 0, cadOpen = new Set();
-  function showTab(t) {
-    const wasOpen = cadTab === "cad";
-    cadTab = t;
-    $("cadPage").hidden = t !== "cad";
-    document.body.style.overflow = t === "cad" ? "hidden" : "";
-    if (t === "cad") {
-      cadUnseen = 0; $("cadCount").hidden = true; loadCad();
-      if (!wasOpen) try { history.pushState({ cad: 1 }, "", location.pathname + location.search + "#cad"); } catch {}
-    } else if (wasOpen && location.hash === "#cad") try { history.back(); } catch {}
+  // ---------- Screens & navigation (bottom bar on phones, sidebar on tablets / desktop) ----------
+  const SCREENS = { home: ["board", "Home"], cad: ["cadPage", "IMAP CAD"], map: ["mapPage", "Map"], cams: ["camsPage", "Cameras"], profile: ["profilePage", "Profile"] };
+  let cadTab = "home", cadUnseen = 0, cadOpen = new Set();
+  function go(name, quiet) {
+    if (!SCREENS[name]) name = "home";
+    const was = cadTab;
+    cadTab = name;
+    for (const [k, [id]] of Object.entries(SCREENS)) $(id).hidden = k !== name;
+    document.querySelectorAll("nav.bnav [data-go], aside.side [data-go]").forEach(b => { if (b.dataset.go === name) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+    $("topTitle").textContent = SCREENS[name][1];
+    if (!quiet && was !== name) { try { history.pushState({ scr: name }, "", location.pathname + location.search + "#" + name); } catch {} }
+    if (was !== name) window.scrollTo(0, 0);
+    if (!me) return;
+    if (name === "cad") { cadUnseen = 0; document.querySelectorAll("[data-cadcount]").forEach(b => { b.hidden = true; }); loadCad(); }
+    if (name === "cams") camsOpen();
+    if (name === "map") mapOpen();
+    if (name === "profile") paintOperator();
   }
-  $("cadBtn").addEventListener("click", () => showTab("cad"));
-  $("cadBack").addEventListener("click", () => showTab("inc"));
-  window.addEventListener("popstate", () => { if (cadTab === "cad" && location.hash !== "#cad") { cadTab = "inc"; $("cadPage").hidden = true; document.body.style.overflow = ""; } });
+  const showTab = t => go(t === "inc" ? "home" : t);
+  document.addEventListener("click", e => {
+    const b = e.target.closest?.("[data-go]"); if (!b || !me) return;
+    e.preventDefault(); go(b.dataset.go);
+  });
+  window.addEventListener("popstate", () => {
+    const h = location.hash.slice(1);
+    if (me && SCREENS[h] && h !== cadTab) go(h, true);
+    else if (me && !h && cadTab !== "home" && $("cadDetail").hidden) go("home", true);
+  });
+  // Operator details shown on Home and Profile.
+  function paintOperator() {
+    if (!me) return;
+    const { rs, label, groups } = routeInfo();
+    const u = me.unit ? `P-${me.unit}` : "No unit";
+    $("whoUnit").textContent = u;
+    for (const id of ["opAv", "pfAv"]) $(id).textContent = me.unit || "P";
+    $("opUnit").textContent = $("pfUnit").textContent = `Unit ${u}`;
+    $("opZones").textContent = $("pfZones").textContent = (supKey ? "Supervisor · " : "") + groups.map(g => g.name).join(" + ");
+    $("pfZoneList").textContent = label;
+    const since = me.since ? new Date(me.since).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+    $("opShift").textContent = since ? `On shift since ${since}` : "On shift";
+    $("pfShift").textContent = since ? `On shift since ${since}` : "On shift";
+    $("pfShiftSub").textContent = rs.length ? `${rs.length} zone${rs.length === 1 ? "" : "s"} · alerts for your zones only` : "Supervisor area";
+    $("opAlerts").textContent = pushState === "on" ? "Phone alerts on" : pushState === "ios-install" ? "Install the app to get phone alerts" : "Sound alerts while the app is open";
+    $("pfLoc").checked = store.get(LOC_KEY) === "on";
+    $("pfDing").checked = store.get("imapct.ding") !== "off";
+    $("pfVer").textContent = `${APP_VERSION}${PREVIEW ? " · preview: sending is blocked" : ""}`;
+    $("pfInstall").textContent = isStandalone() ? "Installed — running as an app" : isIOS() ? "Safari: tap Share → Add to Home Screen" : "Browser menu → Install app / Add to Home screen";
+    let lastSup = $("supBtn").dataset.on;
+    if (lastSup !== String(!!supKey)) supLabel();
+  }
+  $("pfLoc").addEventListener("change", e => { if (e.target.checked) locStart(); else locStop(); });
+  $("pfDing").addEventListener("change", e => store.set("imapct.ding", e.target.checked ? "on" : "off"));
+  $("qaMM").addEventListener("click", () => { locStart(); $("myLoc").scrollIntoView({ behavior: "smooth", block: "center" }); });
+  $("qaReport").addEventListener("click", () => {
+    if (!supKey) { toast("Reporting a call needs supervisor access — enter the code in Profile."); return; }
+    $("createBtn").click();
+  });
+  let lastData = null, homeCounts = {}, lists = { mine: [], maybe: [], other: [] };
+  // Home: radio status, latest transcription and unassigned calls come from the same CAD feed.
+  async function homeCad() {
+    if (!me || homeCad.busy || Date.now() - (homeCad.at || 0) < 25000) return;
+    homeCad.busy = true;
+    try {
+      const { rs } = routeInfo();
+      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(rs.map(r => r.id).join(","))}&u=${encodeURIComponent(me.unit || "")}${supKey ? `&k=${encodeURIComponent(supKey)}` : ""}`, { cache: "no-store" })).json();
+      homeCad.at = Date.now(); cadData = cadData && cadTab === "cad" ? cadData : j;
+      paintRadio(j);
+    } catch { paintRadio(null); }
+    homeCad.busy = false;
+  }
+  function paintRadio(j) {
+    const items = j?.items || [];
+    homeCad.unas = j ? items.filter(x => !cadClosed(x) && !(x.units || []).length).length : undefined;
+    const r = j?.radio || {};
+    const ago = s => { if (!s) return "never"; const m = Math.round((Date.now() / 1000 - s) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`; };
+    const fresh = r.lastCheck && Date.now() / 1000 - r.lastCheck < 120;
+    // Never show "listening" unless the server has actually checked the radio in the last 2 minutes.
+    $("homeRadio").innerHTML = !j ? `<span class="bad"><span class="dot"></span>Can't reach the CAD server</span>`
+      : !r.onShift ? `<span class="warn"><span class="dot"></span>Radio off shift (weekdays 5:30 AM–9:30 PM)</span>`
+      : `<span class="${fresh ? "ok" : "bad"}"><span class="dot${fresh ? " live" : ""}"></span>${fresh ? "Radio connected · AI listening" : "Radio not checking — listening is down"}</span><span>Last transcription ${esc(ago(r.lastText))}</span>${r.waiting ? `<span class="warn">${r.waiting} waiting</span>` : ""}${r.review ? `<span class="warn">${r.review} to review</span>` : ""}`;
+    const last = items.flatMap(x => (x.log || []).filter(l => !l.app).map(l => ({ ...l, no: x.no }))).sort((a, b) => b.at - a.at)[0];
+    $("homeLast").hidden = !last;
+    if (last) $("homeLast").innerHTML = `<small>Latest transcription · ${esc(new Date(last.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))} · call #${esc(last.no)}</small>“${esc(last.text)}”`;
+    const t = document.querySelector('#homeTiles [data-go="cad"] b');
+    if (t) { t.textContent = homeCad.unas ?? "–"; t.parentElement.classList.toggle("orange", !!homeCad.unas); }
+  }
   let cadView = "all", cadData = null;
   document.addEventListener("click", e => {
     const b = e.target.closest?.("[data-ct]"); if (!b) return;
@@ -592,7 +716,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}${supKey ? `&k=${encodeURIComponent(supKey)}` : ""}`, { cache: "no-store" })).json();
       $("cadDay").textContent = j.day || "";
       $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      cadData = j;
+      cadData = j; homeCad.at = Date.now(); paintRadio(j);
       if (cadQ) return;   // showing search results
       // Don't redraw (and cut off) a radio call that's playing.
       if (!cadAu.paused && !cadAu.ended) return;
@@ -604,7 +728,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
   // Supervisor code: entered once from the board (or the sign-in page), checked by the server, kept on this phone.
-  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; $("unitsBox").hidden = !supKey; if (supKey) loadUnits(); };
+  const supLabel = () => {
+    $("supBtn").dataset.on = String(!!supKey);
+    $("supBtn").innerHTML = `<svg class="i"><use href="#i-shield"/></svg>${supKey ? "Supervisor mode on — turn off" : "Enter supervisor code"}`;
+    $("createBtn").hidden = !supKey; $("unitsBox").hidden = !supKey; $("homeUnitsP").hidden = !supKey;
+    if (supKey) loadUnits();
+  };
   // Supervisor: all active units, where they are and what call they're on (refreshed with the board).
   async function loadUnits() {
     if (!supKey) return;
@@ -615,6 +744,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const mins = ms => Math.round((Date.now() - ms) / 60000);
       const list = j.units || [];
       const active = list.filter(u => !u.offDuty);
+      // Home overview: from the units' real call status (no status buttons exist yet).
+      const st = u => String(u.call?.status || "");
+      const n = { avail: active.filter(u => !u.call?.open).length, resp: active.filter(u => u.call?.open && /en route|dispatched/i.test(st(u))).length,
+        scene: active.filter(u => u.call?.open && /on scene/i.test(st(u))).length, out: list.length - active.length };
+      $("homeUnits").innerHTML = [[n.avail, "Available", "green"], [n.resp, "Responding", "blue"], [n.scene, "On scene", "orange"], [n.out, "Off duty (10-42)", ""]]
+        .map(([v, l, c]) => `<div class="tile ${v ? c : ""}"><b class="num">${v}</b><span>${l}</span></div>`).join("");
       $("unitsCount").textContent = `(${active.length}${list.length > active.length ? ` · ${list.length - active.length} off duty` : ""})`;
       $("unitsList").innerHTML = list.length ? list.sort((a, b) => !!a.offDuty - !!b.offDuty || +a.unit - +b.unit).map(u => {
         const busy = u.call?.open, stale = u.pos && mins(u.pos.at) > 15;
@@ -631,41 +766,64 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     showTab("cad"); setTimeout(() => openCadDetail(b.dataset.ucall, ""), 50);
   });
   supLabel();
-  $("supBtn").addEventListener("click", async () => {
-    if (supKey) { if (confirm("Turn off supervisor mode on this phone?")) { supKey = ""; store.del("imapct.supkey"); supLabel(); refresh(); } return; }
-    const code = (prompt("Supervisor code") || "").trim();
-    if (!code) return;
+  $("supBtn").addEventListener("click", () => {
+    if (supKey) {
+      const b = $("supBtn");
+      if (!b.classList.contains("confirm")) { b.classList.add("confirm"); b.textContent = "Tap again to turn off supervisor mode"; setTimeout(() => { b.classList.remove("confirm"); supLabel(); }, 4000); return; }
+      b.classList.remove("confirm"); supKey = ""; store.del("imapct.supkey"); supLabel(); paintOperator(); refresh(); return;
+    }
+    $("supForm").hidden = !$("supForm").hidden; if (!$("supForm").hidden) $("supIn").focus();
+  });
+  $("supForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const code = $("supIn").value.trim(); if (!code) return;
+    $("supSave").disabled = true;
     try {
       const r = await fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) });
-      if (!r.ok) return alert("Supervisor code not accepted.");
-      supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh();
-    } catch { alert("No connection — try again."); }
+      if (!r.ok) { toast("Supervisor code not accepted."); }
+      else { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); $("supIn").value = ""; $("supForm").hidden = true; supLabel(); paintOperator(); refresh(); toast("Supervisor mode on."); }
+    } catch { toast("No connection — try again."); }
+    $("supSave").disabled = false;
   });
   // ---------- Cameras tab: every camera on each zone, your zones first ----------
   let camsData = null;
-  $("camsBtn").addEventListener("click", async () => {
-    $("camsPage").hidden = false; document.body.style.overflow = "hidden";
-    try { history.pushState({ cams: 1 }, "", location.pathname + location.search + "#cams"); } catch {}
-    if (!camsData) {
-      try { camsData = await (await fetch(`${API_BASE}/api/zone-cams`)).json(); }
-      catch { $("camsList").innerHTML = `<div class="cadempty">Couldn't load cameras — check your connection.</div>`; return; }
-    }
+  let camsBy = "zone";
+  async function camsLoad() {
+    if (camsData) return camsData;
+    try { camsData = await (await fetch(`${API_BASE}/api/zone-cams`)).json(); } catch { camsData = null; }
+    return camsData;
+  }
+  async function camsOpen() {
+    if (!camsData && !(await camsLoad())) { $("camsList").innerHTML = `<div class="cadempty">Couldn't load cameras — check your connection.</div>`; return; }
+    camsRender();
+  }
+  $("camsQ").addEventListener("input", () => camsRender());
+  $("camsBy").addEventListener("click", e => {
+    const b = e.target.closest("[data-by]"); if (!b) return;
+    camsBy = b.dataset.by;
+    $("camsBy").querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
     camsRender();
   });
-  const camsClose = () => { $("camsPage").hidden = true; document.body.style.overflow = ""; };
-  $("camsBack").addEventListener("click", () => { if (location.hash === "#cams") history.back(); else camsClose(); });
-  window.addEventListener("popstate", () => { if (!$("camsPage").hidden && location.hash !== "#cams") camsClose(); });
-  $("camsQ").addEventListener("input", () => camsRender());
+  const camTile = k => `<div class="ccam"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}"><img loading="lazy" src="${esc(k.img)}" alt=""><span><b>${esc(k.road)} ${esc(k.dir)} · MM ${esc(k.mp)}</b><br>${esc(k.name)}</span></button>${/^https:\/\/www\.drivenc\.gov\//.test(k.dn || "") ? `<a class="cdn" href="${esc(k.dn)}" target="_blank" rel="noopener">Live video on DriveNC ↗</a>` : ""}</div>`;
   function camsRender() {
     const mine = new Set(me ? myRoutes() : []);
     const q = $("camsQ").value.trim().toLowerCase();
     const hit = k => !q || `${k.name} ${k.road} ${String(k.road).replace(/^(I|US)-/, "")} ${k.dir} mm ${k.mp}`.toLowerCase().includes(q) || String(Math.round(k.mp)) === q;
-    const zones = (camsData?.zones || []).map(z => ({ ...z, list: z.cams.filter(hit), mine: mine.has(z.id) || mine.has(`${z.group}-all`) }))
-      .filter(z => z.list.length).sort((a, b) => b.mine - a.mine);
-    $("camsCount").textContent = `${zones.reduce((n, z) => n + z.list.length, 0)} cameras`;
     const groupName = id => GROUPS.find(g => g.id === id)?.name || "";
-    $("camsList").innerHTML = zones.length ? zones.map(z => `<details class="czone"${z.mine || q ? " open" : ""}><summary>${esc(z.zone || z.id)}${z.mine ? '<span class="cmine">your zone</span>' : ""} · ${z.list.length} camera${z.list.length === 1 ? "" : "s"}<small>${esc(groupName(z.group))} · ${esc(z.label)}</small></summary>
-      <div class="cgrid">${z.list.map(k => `<div class="ccam"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}"><img loading="lazy" src="${esc(k.img)}" alt=""><span><b>${esc(k.road)} ${esc(k.dir)} MM ${esc(k.mp)}</b><br>${esc(k.name)}</span></button>${/^https:\/\/www\.drivenc\.gov\//.test(k.dn || "") ? `<a class="cdn" href="${esc(k.dn)}" target="_blank" rel="noopener">Open on DriveNC ↗</a>` : ""}</div>`).join("")}</div></details>`).join("")
+    let sections;
+    if (camsBy === "road") {
+      // One list per interstate, in mile-marker order (a camera on two zones shows once).
+      const by = new Map(), seen = new Set();
+      for (const z of camsData?.zones || []) for (const k of z.cams) if (hit(k) && !seen.has(k.name)) { seen.add(k.name); if (!by.has(k.road)) by.set(k.road, []); by.get(k.road).push(k); }
+      sections = [...by.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+        .map(([road, list]) => ({ title: road, sub: `MM ${list.reduce((m, k) => Math.min(m, k.mp), 1e9)}–${list.reduce((m, k) => Math.max(m, k.mp), 0)}`, list: list.sort((a, b) => a.mp - b.mp), open: !!q, mine: false }));
+    } else {
+      sections = (camsData?.zones || []).map(z => ({ title: z.zone || z.id, sub: `${groupName(z.group)} · ${z.label}`, list: z.cams.filter(hit), mine: mine.has(z.id) || mine.has(`${z.group}-all`) }))
+        .filter(z => z.list.length).sort((a, b) => b.mine - a.mine).map(z => ({ ...z, open: z.mine || !!q }));
+    }
+    $("camsCount").textContent = `${sections.reduce((n, z) => n + z.list.length, 0)} cameras`;
+    $("camsList").innerHTML = sections.length ? sections.map(z => `<details class="czone"${z.open ? " open" : ""}><summary><span>${esc(z.title)}${z.mine ? '<span class="cmine">Your zone</span>' : ""} · ${z.list.length} camera${z.list.length === 1 ? "" : "s"}<small>${esc(z.sub)}</small></span></summary>
+      <div class="cgrid">${z.list.map(camTile).join("")}</div></details>`).join("")
       : `<div class="cadempty">No cameras match.</div>`;
   }
 
@@ -676,7 +834,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     e.preventDefault();
     sendTarget = b.id === "createBtn" ? { create: true } : b.dataset.sendId ? { id: b.dataset.sendId } : { cad: b.dataset.sendCad };
     $("sendCreate").hidden = !sendTarget.create;
-    $("sendTitle").textContent = sendTarget.create ? "➕ Create a call" : "📣 Send to zones";
+    $("sendTitle").textContent = sendTarget.create ? "Report an incident" : "Send to zones";
+    sendReview(false);
     if (sendTarget.create) for (const id of ["cMp", "cLanes"]) $(id).value = "";
     if (sendTarget.create) for (const id of ["cClosed", "cEntrap", "cFatal"]) $(id).checked = false;
     $("sendZones").innerHTML = GROUPS.filter(g => g.routes.some(r => !r.id.startsWith("wk-"))).map(g => `<div class="sgrp"><b>${esc(g.name)}</b>${g.routes.filter(r => !r.id.startsWith("wk-")).map(r =>
@@ -685,7 +844,18 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     for (const x of $("sendSrcs").querySelectorAll("input")) x.checked = false;
     $("sendSheet").hidden = false;
   });
-  $("sendCancel").addEventListener("click", () => { $("sendSheet").hidden = true; });
+  // Two steps: fill in → review what will go out → send.
+  let reviewing = null;
+  function sendReview(on, target, zones) {
+    reviewing = on ? { target, zones } : null;
+    $("sendForm").hidden = !!on; $("sendReview").hidden = !on;
+    $("sendGo").textContent = on ? (PREVIEW ? "Send (preview — blocked)" : "Send alert") : "Review";
+    $("sendGo").classList.toggle("danger", !!on); $("sendGo").classList.toggle("pri", !on);
+    $("sendCancel").textContent = on ? "Back" : "Cancel";
+    $("sendMsg").textContent = "";
+  }
+  $("sendCancel").addEventListener("click", () => { if (reviewing) sendReview(false); else $("sendSheet").hidden = true; });
+  $("sendX").addEventListener("click", () => { $("sendSheet").hidden = true; });
   // Creating a call: the zone(s) covering that road and mile marker get checked for you (you can change them).
   const autoZones = () => {
     const road = $("cRoad").value === "I-285" ? "US-52" : $("cRoad").value, mp = parseFloat($("cMp").value);
@@ -706,6 +876,19 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       target = { create: { kind: $("cType").value, road: $("cRoad").value, dir: $("cDir").value, mp, lanes: $("cLanes").value.trim(),
         closed: $("cClosed").checked, entrap: $("cEntrap").checked, fatal: $("cFatal").checked } };
     }
+    if (!reviewing) {
+      const zn = zones.map(id => zoneName(ALL_ROUTES.find(r => r.id === id) || {}) || id);
+      const srcs = [...$("sendSrcs").querySelectorAll("input:checked")].map(x => x.value);
+      const c = target.create;
+      const kindName = { crash: "Crash", fire: "Vehicle fire", disabled: "Disabled vehicle", debris: "Debris / road hazard" };
+      const sev = c ? [c.closed && "All lanes closed", c.entrap && "Entrapment", c.fatal && "Fatality"].filter(Boolean) : [];
+      $("sendReview").innerHTML = `<b style="display:block;margin-bottom:8px">Check before sending</b><dl>
+        ${c ? `<dt>Incident</dt><dd>${esc(kindName[c.kind] || c.kind)}</dd><dt>Location</dt><dd>${esc([c.road, c.dir, c.mp ? `MM ${c.mp}` : "no mile marker"].filter(Boolean).join(" · "))}</dd>${c.lanes ? `<dt>Lanes</dt><dd>${esc(c.lanes)}</dd>` : ""}<dt>Severity</dt><dd>${sev.length ? esc(sev.join(", ")) : "Standard"}</dd>` : `<dt>Incident</dt><dd>Existing incident / call</dd>`}
+        <dt>Sources</dt><dd>${srcs.length ? esc(srcs.join(", ")) : "None checked"}</dd><dt>Zones</dt><dd>${esc(zn.join(", "))}</dd>${$("sendNote").value.trim() ? `<dt>Note</dt><dd>${esc($("sendNote").value.trim())}</dd>` : ""}</dl>
+        <p class="small" style="margin-top:10px">${PREVIEW ? "This is the preview: nothing will be sent." : "Every phone on these zones will be alerted with sound."}</p>`;
+      sendReview(true, target, zones);
+      return;
+    }
     $("sendMsg").textContent = "Sending…";
     try {
       const by = me?.unit ? `Unit ${me.unit}` : "Supervisor";
@@ -713,7 +896,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         body: JSON.stringify({ key: supKey, ...target, zones, note: $("sendNote").value.trim(), by, sources: [...$("sendSrcs").querySelectorAll("input:checked")].map(x => x.value) }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `error ${r.status}`);
-      $("sendMsg").textContent = `Sent to ${zones.length} zone${zones.length === 1 ? "" : "s"} — they'll be alerted within about a minute.`;
+      $("sendMsg").textContent = j.preview ? "Preview — nothing was sent. In the live app this alerts those zones within about a minute." : `Sent to ${zones.length} zone${zones.length === 1 ? "" : "s"} — they'll be alerted within about a minute.`;
       setTimeout(() => { $("sendSheet").hidden = true; }, 2200);
     } catch (err) { $("sendMsg").textContent = `Couldn't send: ${String(err?.message || "no connection").slice(0, 80)}`; }
   });
@@ -821,6 +1004,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <div class="r1" style="display:flex;justify-content:space-between;font-size:12px;color:#7fa3c7"><span>#${esc(x.no)} · dispatched ${esc(tm(x.at))}</span><span class="cad ${cls}" style="border:0;background:none;margin:0"><span class="cst">${esc(label)}</span></span></div>
       <div class="dtype">${esc(String(x.type || "Call").toUpperCase())}${edited("type")}</div>
       <div class="chips" style="display:flex;gap:5px;flex-wrap:wrap">${x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : ""}${!(x.units || []).length ? `<span class="chip unas">Unassigned</span>` : ""}</div>
+      <div class="srcbadge"><span class="badge blue">📻 Created automatically from IMAP radio</span>${(x.audit || []).length ? `<span class="badge orange">Corrected by hand</span>` : ""}</div>
       ${today ? `<div class="btnrow"><button type="button" id="cadEditBtn">${c.editing ? "Cancel editing" : "✎ Correct this call"}</button>${supKey ? `<button type="button" class="sendbtn" data-send-cad="${esc(x.no)}">📣 Send to zones</button>` : ""}</div>` : ""}
       ${edit}
       <h3>Location</h3>
@@ -833,11 +1017,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <div class="fld"><span>Vehicle</span><span>${esc(x.veh || "Not given")}${edited("veh")}${src.veh && !L.veh ? from(src.veh) : ""}</span></div>
       <div class="fld"><span>10-28 plate</span><span>${x.plate?.plate ? `<b style="color:#fff;letter-spacing:.06em">${esc([x.plate.state, x.plate.plate].filter(Boolean).join(" "))}</b>` : "Not given"}${edited("plate")}${src.plate && !L.plate ? from(src.plate) : ""}</span></div>
       ${(x.codes || []).length ? `<div class="fld"><span>10-codes</span><span>${x.codes.map(n => `10-${n} ${esc(TEN_CODES[n] || "")}`).join("<br>")}</span></div>` : ""}
-      ${j.summary ? `<h3>AI summary</h3><div class="aisum">${esc(j.summary)}<small>Written by AI from the radio log below — check it against the transmissions.</small></div>` : ""}
+      ${j.summary ? `<h3>AI summary (interpretation — not verified)</h3><div class="aisum">${esc(j.summary)}<small>Written by AI from the radio log below — check it against the transmissions.</small></div>` : ""}
       ${j.cam ? `<h3>Nearest camera · ${esc(j.cam.mi)} mi</h3><img class="camimg" src="${esc(j.cam.img)}" alt="${esc(j.cam.name)}" loading="lazy"><div class="btnrow"><button type="button" class="live" data-img="${esc(j.cam.img)}" data-name="${esc(j.cam.name)}">⛶ ${esc(j.cam.name)}</button></div>` : ""}
       <h3>Timeline</h3>
       <ul class="tl">${ev.map(e => `<li class="${e.cls || ""}"><time>${esc(tm(e.at))}</time>${esc(e.text)}${e.tx ? `<a href="#tx-${e.tx}">radio ›</a>` : ""}</li>`).join("")}</ul>
-      <h3>Radio transmissions (${log.filter(l => !l.app).length})</h3>
+      <h3>Radio transmissions — original audio &amp; transcription (${log.filter(l => !l.app).length})</h3>
       ${log.filter(l => !l.app).map(l => `<div class="tx" id="tx-${l.at}"><div class="lt">${esc(tm(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${ai(l)}${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}
       ${(x.audit || []).length ? `<h3>Change log</h3>${x.audit.map(a => `<div class="audit">${esc(tm(a.at))} · ${esc(a.by || "Someone")} · ${esc(FN[a.field] || a.field)}: “${esc(a.from || "—")}” → “${esc(a.to || "—")}”</div>`).join("")}` : ""}`;
   }
@@ -1254,10 +1438,16 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (me && pushState !== "denied") autoPush();   // signed in already: make sure the server has this phone
   }
   function paintPush() {
+    if (me) try { paintOperator(); } catch {}
     const btn = $("pushBtn"), msg = $("pushMsg"), note = $("pushNote");
+    if (PREVIEW) {   // the live app keeps this phone's alerts; the preview doesn't register a second copy
+      btn.hidden = true; $("testPush").hidden = true;
+      msg.textContent = "In the preview, phone alerts stay with your live app so you don't get everything twice. Sound alerts still work here while the app is open.";
+      return;
+    }
     btn.hidden = !["on", "off", "unknown"].includes(pushState);
     btn.textContent = pushState === "on" ? "Turn off phone alerts" : "Turn on phone alerts";
-    btn.classList.toggle("hot", pushState !== "on");
+    btn.classList.toggle("pri", pushState !== "on");
     $("testPush").hidden = pushState !== "on";
     note.textContent = "";
     if (pushState === "on") msg.textContent = "Phone alerts are on for this phone. You'll get one when a crash is reported on your zone.";
@@ -1301,6 +1491,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch {}
   }
   async function autoPush() {
+    if (PREVIEW) return;
     if (!pushSupported() || Notification.permission !== "granted" || store.get(PUSH_PREF) === "off") return;
     try { await savePush(); store.set(PUSH_PREF, "on"); pushState = "on"; }
     catch { /* will show the button instead */ }
@@ -1350,7 +1541,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   let locWatch = null, lastFix = null, lastQuery = { t: 0, lat: 0, lon: 0 }, mmHistory = [];
   const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
     const h = Math.sin(x / 2) ** 2 + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
-  function locShow(on) { $("locBtn").hidden = on; $("locOut").hidden = !on; }
+  function locShow(on) { $("locBtn").hidden = on; $("locOut").hidden = !on; $("pfLoc").checked = on; }
   let lastFixAt = 0, locDog = null;
   function locErr(err) {
     if (lastFix && err.code !== 1) return;   // keep showing the last reading; the watchdog retries
@@ -1448,7 +1639,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     ["fatal", "☠️ Fatality nearby"],
   ];
   $("tgrid").innerHTML = TESTS.map(([t, name]) =>
-    `<div class="trow"><span>${name}</span><button type="button" data-ts="${t}">Screen</button>${t === "note" ? "" : `<button type="button" data-tp="${t}">Phone</button>`}</div>`).join("");
+    `<div class="trow"><span>${name}</span><button type="button" data-ts="${t}">Screen</button>${t === "note" || PREVIEW ? "" : `<button type="button" data-tp="${t}">Phone</button>`}</div>`).join("");
   function testIncident(t) {
     const route = ALL_ROUTES.find(r => r.id === me.route) || GROUPS.find(g => g.id === me.group).routes[0];
     const [road, a, b] = route.seg[0];
@@ -1511,6 +1702,111 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("pushNote").scrollIntoView({ block: "center", behavior: "smooth" });
     }
   });
+
+  // ---------- Map: incidents, CAD calls and cameras placed at their real mile marker ----------
+  // Positions come from the incident's own coordinates, or from NCDOT's mile-marker signs for road + MM.
+  // Nothing is placed without one of those; unit positions are not shown.
+  let map = null, mapLayers = {}, mapFitted = false;
+  const mapOn = { inc: true, cad: true, cam: false };
+  const signCache = new Map();
+  function roadSigns(road) {
+    const rd = road === "I-285" ? "US-52" : road;
+    if (!signCache.has(rd)) {
+      const names = rd === "US-52" ? "'US-52','I-285'" : `'${rd.replace(/'/g, "")}'`;
+      const q = new URLSearchParams({ where: `RouteName IN (${names})`, outFields: "SignMP,Latitude,Longitude", returnGeometry: "false", resultRecordCount: "2000", f: "json" });
+      signCache.set(rd, fetch(`${MM_URL}?${q}`).then(r => r.json()).then(j => (j.features || []).map(f => f.attributes)
+        .filter(a => Number.isFinite(a.Latitude) && Number.isFinite(a.SignMP)).sort((a, b) => a.SignMP - b.SignMP)).catch(() => { signCache.delete(rd); return []; }));
+    }
+    return signCache.get(rd);
+  }
+  async function mmPoint(road, mp) {
+    if (!road || mp == null || !Number.isFinite(+mp)) return null;
+    const signs = await roadSigns(road);
+    if (!signs.length) return null;
+    let lo = null, hi = null;
+    for (const a of signs) { if (a.SignMP <= mp && (!lo || a.SignMP > lo.SignMP)) lo = a; if (a.SignMP >= mp && (!hi || a.SignMP < hi.SignMP)) hi = a; }
+    const a = lo || hi, b = hi || lo;
+    if (!a || Math.abs(a.SignMP - mp) > 1.5 && Math.abs(b.SignMP - mp) > 1.5) return null;
+    const f = b.SignMP === a.SignMP ? 0 : (mp - a.SignMP) / (b.SignMP - a.SignMP);
+    return [a.Latitude + (b.Latitude - a.Latitude) * f, a.Longitude + (b.Longitude - a.Longitude) * f];
+  }
+  const mk = (cls, txt = "", size = 22) => window.L.divIcon({ className: "", html: `<div class="mk ${cls}" style="width:${size}px;height:${size}px">${txt}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+  async function mapOpen() {
+    if (!window.L) { $("mapNote").textContent = "Map is loading…"; setTimeout(() => { if (cadTab === "map") mapOpen(); }, 600); return; }
+    if (!map) {
+      map = window.L.map("mapBox", { zoomControl: true, attributionControl: true, preferCanvas: true }).setView([36.0, -80.0], 8);
+      window.L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, subdomains: "abcd",
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
+      for (const k of ["zones", "inc", "cad", "cam", "me"]) mapLayers[k] = window.L.layerGroup().addTo(map);
+      map.removeLayer(mapLayers.cam);
+      map.on("popupopen", e => { const el = e.popup.getElement(); el?.querySelector("[data-opencad]")?.addEventListener("click", ev => openCadDetail(ev.currentTarget.dataset.opencad, "")); });
+    }
+    setTimeout(() => map.invalidateSize(), 50);
+    mapDraw();
+  }
+  document.querySelectorAll("[data-layer]").forEach(b => b.addEventListener("click", () => {
+    const k = b.dataset.layer; mapOn[k] = !mapOn[k]; b.setAttribute("aria-pressed", String(mapOn[k]));
+    if (!map) return;
+    if (mapOn[k]) mapLayers[k].addTo(map); else map.removeLayer(mapLayers[k]);
+    if (k === "cam" && mapOn.cam) mapDraw();
+  }));
+  $("mapMe").addEventListener("click", () => {
+    if (lastFix && map) { map.setView([lastFix.lat, lastFix.lon], 13); mapDraw(); }
+    else { locStart(); toast("Finding your location…"); setTimeout(() => { if (lastFix && map) { map.setView([lastFix.lat, lastFix.lon], 13); mapDraw(); } }, 4000); }
+  });
+  let mapBusy = false;
+  async function mapDraw() {
+    if (!map || mapBusy || !me) return;
+    mapBusy = true;
+    try {
+      const L = window.L, bounds = [];
+      const where = c => [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
+      // Your zones as lines along the highway.
+      if (!mapFitted) {
+        mapLayers.zones.clearLayers();
+        for (const r of routeInfo().rs) for (const [road, a, b] of r.seg) {
+          const signs = (await roadSigns(road)).filter(x => x.SignMP >= Math.min(a, b) && x.SignMP <= Math.max(a, b));
+          if (signs.length > 1) { const ll = signs.map(x => [x.Latitude, x.Longitude]); L.polyline(ll, { color: "#3b82f6", weight: 6, opacity: .55 }).bindTooltip(zoneName(r) || r.label).addTo(mapLayers.zones); bounds.push(...ll); }
+        }
+      }
+      // Incidents with a confirmed point.
+      mapLayers.inc.clearLayers();
+      let nInc = 0;
+      for (const [set, cls] of [[lists.mine, "inc"], [lists.maybe, "warn"], [lists.other, "warn"]]) for (const c of set) {
+        if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon) || !c.lat) continue;
+        const k = c.kind || "crash", severe = set === lists.mine && ["crash", "fire"].includes(k);
+        const cam = (c.cams || []).find(x => safeUrl(x.img));
+        const nav = `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lon}&travelmode=driving`;
+        L.marker([c.lat, c.lon], { icon: mk(severe ? "inc" : cls, "!", severe ? 26 : 22), zIndexOffset: severe ? 1000 : 0 })
+          .bindPopup(`<b>${esc(KINDS[k] || "Incident")}</b><div class="muted">${esc(where(c))}</div><div style="margin-top:6px">${esc(String(c.desc || "").slice(0, 160))}</div>${cam ? `<img src="${esc(bust(cam.img))}" alt="">` : ""}<div class="pp">${c.mp != null ? `<a href="${nav}" target="_blank" rel="noopener">Navigate</a>` : ""}${cam ? `<button type="button" class="live" data-img="${esc(cam.img)}" data-name="${esc(cam.name)}">Camera</button>` : ""}</div>`)
+          .addTo(mapLayers.inc);
+        bounds.push([c.lat, c.lon]); nInc++;
+      }
+      // Open CAD calls at their mile marker.
+      mapLayers.cad.clearLayers();
+      let nCad = 0;
+      for (const x of (cadData?.items || []).filter(x => !cadClosed(x))) {
+        const pt = await mmPoint(x.road, x.mp); if (!pt) continue;
+        L.marker(pt, { icon: mk("cad", "C", 22) }).bindPopup(`<b>#${esc(x.no)} · ${esc(x.type || "Call")}</b><div class="muted">${esc(where(x))}</div><div style="margin-top:4px">${esc((x.units || []).map(u => "P-" + u).join(", ") || "Unassigned")} · ${esc(x.status || "")}</div><div class="pp"><button type="button" data-opencad="${esc(x.no)}">Open call</button></div>`).addTo(mapLayers.cad);
+        bounds.push(pt); nCad++;
+      }
+      // Cameras (only when switched on: there are a lot of them).
+      if (mapOn.cam) {
+        mapLayers.cam.clearLayers();
+        const seen = new Set();
+        for (const z of (await camsLoad())?.zones || []) for (const k of z.cams) {
+          if (seen.has(k.name)) continue; seen.add(k.name);
+          const pt = await mmPoint(k.road, k.mp); if (!pt) continue;
+          L.marker(pt, { icon: mk("cam", "", 14) }).bindPopup(`<b>${esc(k.road)} ${esc(k.dir)} · MM ${esc(k.mp)}</b><div class="muted">${esc(k.name)}</div><img src="${esc(bust(k.img))}" alt=""><div class="pp"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">Full screen</button>${k.dn ? `<a href="${esc(k.dn)}" target="_blank" rel="noopener">DriveNC</a>` : ""}</div>`).addTo(mapLayers.cam);
+        }
+      }
+      mapLayers.me.clearLayers();
+      if (lastFix) L.marker([lastFix.lat, lastFix.lon], { icon: mk("me", "", 18) }).bindTooltip("You").addTo(mapLayers.me);
+      if (!mapFitted && bounds.length) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 }); mapFitted = true; }
+      $("mapNote").textContent = `${nInc} incident${nInc === 1 ? "" : "s"} · ${nCad} CAD call${nCad === 1 ? "" : "s"} placed by mile marker${lastData?.stale ? " · not live" : ""}. Unit positions aren't shown.`;
+    } catch { $("mapNote").textContent = "Couldn't draw everything — will retry."; }
+    mapBusy = false;
+  }
 
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
   else refreshPush();

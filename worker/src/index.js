@@ -1706,7 +1706,9 @@ async function bcfyPollOnce(env) {
     const id = cid(c);
     if (st.done.includes(id) || st.queue.some(q => q.id === id)) continue;   // the same clip twice: only once
     // Tiny clips (tones, key-ups) aren't transcribed; IMAP ones are still listed in Radio Activity.
-    if ((c.duration || 0) < (isImap(c) ? 2 : 3)) { H.short++; if (isImap(c)) rlog.push({ ...base({ ...c, id }), status: "short", note: "under 2 seconds, not transcribed" }); continue; }
+    // IMAP: 1-second clips are transcribed too — "Triad to 378" / "378 to Triad" is often only a second long and
+    // carries the unit number (it's read as chatter, but it tells the app who's talking). Under 1 s is a key-up.
+    if ((c.duration || 0) < (isImap(c) ? 1 : 3)) { H.short++; if (isImap(c)) rlog.push({ ...base({ ...c, id }), status: "short", note: "under 1 second, not transcribed" }); continue; }
     st.queue.push({ id, ts: c.ts, groupId: c.groupId, url: c.url, duration: c.duration, display: c.display, tries: 0 });
     H.clips++;
   }

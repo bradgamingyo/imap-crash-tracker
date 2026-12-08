@@ -1086,6 +1086,20 @@ export default {
             lanes: "", closed: false, fatal: false, entrap: false, source: "IMAP CAD" };
         }
       }
+      if (!crash && b.create) {
+        // A call the supervisor typed in: goes out exactly like a real incident (crash, fire, closure, entrapment, fatality alerts).
+        const f = b.create, road = ["I-40", "I-85", "I-74", "I-77", "I-73", "I-285", "US-52", "US-421", "I-485", "I-277", "I-540"].includes(f.road) ? f.road : null;
+        if (!road) return new Response(JSON.stringify({ error: "Pick a road." }), { status: 400, headers: cors });
+        const kind = ["crash", "fire", "disabled", "debris"].includes(f.kind) ? f.kind : "crash";
+        const mp = f.mp === "" || f.mp == null || !Number.isFinite(Number(f.mp)) ? null : Math.round(Number(f.mp) * 10) / 10;
+        const rd = ALIASES[road] || road;
+        const pt = mp != null ? await markerPoint(rd, mp).catch(() => null) : null;
+        const lanes = String(f.lanes || "").replace(/[<>]/g, "").slice(0, 80);
+        crash = { id: `sup-${Date.now()}`, road: rd, dir: ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(f.dir) ? f.dir : "", mp, kind,
+          county: "", lat: pt?.lat ?? null, lon: pt?.lon ?? null, lanes, closed: !!f.closed, fatal: !!f.fatal, entrap: !!f.entrap && !f.fatal,
+          desc: [KINDS[kind] || "Incident", lanes, f.closed ? "All lanes closed" : "", f.fatal ? "Fatality" : f.entrap ? "Entrapment" : ""].filter(Boolean).join(" · "),
+          source: "Supervisor" };
+      }
       if (!crash) return new Response(JSON.stringify({ error: "That incident isn't on the board any more." }), { status: 404, headers: cors });
       const at = Date.now(), id = `sent-${String(crash.id).replace(/[^\w.-]/g, "").slice(0, 40)}-${Math.floor(at / 1000)}`;
       const keep = { id: crash.id, road: crash.road, dir: crash.dir, mp: crash.mp, kind: crash.kind, county: crash.county, lat: crash.lat, lon: crash.lon, desc: crash.desc,

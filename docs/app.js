@@ -552,7 +552,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
   // Supervisor code: entered once from the board (or the sign-in page), checked by the server, kept on this phone.
-  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; };
+  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; };
   supLabel();
   $("supBtn").addEventListener("click", async () => {
     if (supKey) { if (confirm("Turn off supervisor mode on this phone?")) { supKey = ""; store.del("imapct.supkey"); supLabel(); refresh(); } return; }
@@ -567,23 +567,44 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // ---------- Supervisor: send an incident to chosen zones ----------
   let sendTarget = null;
   document.addEventListener("click", e => {
-    const b = e.target.closest?.("[data-send-id],[data-send-cad]"); if (!b) return;
+    const b = e.target.closest?.("[data-send-id],[data-send-cad],#createBtn"); if (!b) return;
     e.preventDefault();
-    sendTarget = b.dataset.sendId ? { id: b.dataset.sendId } : { cad: b.dataset.sendCad };
+    sendTarget = b.id === "createBtn" ? { create: true } : b.dataset.sendId ? { id: b.dataset.sendId } : { cad: b.dataset.sendCad };
+    $("sendCreate").hidden = !sendTarget.create;
+    $("sendTitle").textContent = sendTarget.create ? "➕ Create a call" : "📣 Send to zones";
+    if (sendTarget.create) for (const id of ["cMp", "cLanes"]) $(id).value = "";
+    if (sendTarget.create) for (const id of ["cClosed", "cEntrap", "cFatal"]) $(id).checked = false;
     $("sendZones").innerHTML = GROUPS.filter(g => g.routes.some(r => !r.id.startsWith("wk-"))).map(g => `<div class="sgrp"><b>${esc(g.name)}</b>${g.routes.filter(r => !r.id.startsWith("wk-")).map(r =>
       `<label><input type="checkbox" value="${esc(r.id)}"> ${esc(zoneName(r) || r.id)} <small>${esc(r.label)}</small></label>`).join("")}</div>`).join("");
     $("sendNote").value = ""; $("sendMsg").textContent = "";
     $("sendSheet").hidden = false;
   });
   $("sendCancel").addEventListener("click", () => { $("sendSheet").hidden = true; });
+  // Creating a call: the zone(s) covering that road and mile marker get checked for you (you can change them).
+  const autoZones = () => {
+    const road = $("cRoad").value === "I-285" ? "US-52" : $("cRoad").value, mp = parseFloat($("cMp").value);
+    if (!Number.isFinite(mp)) return;
+    for (const box of $("sendZones").querySelectorAll("input")) {
+      const r = ALL_ROUTES.find(x => x.id === box.value);
+      if (r?.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) && mp <= Math.max(a, b))) box.checked = true;
+    }
+  };
+  $("cRoad").addEventListener("change", autoZones); $("cMp").addEventListener("input", autoZones);
   $("sendGo").addEventListener("click", async () => {
     const zones = [...$("sendZones").querySelectorAll("input:checked")].map(x => x.value);
     if (!zones.length) { $("sendMsg").textContent = "Pick at least one zone."; return; }
+    let target = sendTarget;
+    if (target.create) {
+      const mp = $("cMp").value.trim();
+      if (mp && !/^\d{1,3}(\.\d)?$/.test(mp)) { $("sendMsg").textContent = "Mile marker should be a number, like 191 or 191.5."; return; }
+      target = { create: { kind: $("cType").value, road: $("cRoad").value, dir: $("cDir").value, mp, lanes: $("cLanes").value.trim(),
+        closed: $("cClosed").checked, entrap: $("cEntrap").checked, fatal: $("cFatal").checked } };
+    }
     $("sendMsg").textContent = "Sending…";
     try {
       const by = me?.unit ? `Unit ${me.unit}` : "Supervisor";
       const r = await fetch(`${API_BASE}/api/send-zones`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: supKey, ...sendTarget, zones, note: $("sendNote").value.trim(), by }) });
+        body: JSON.stringify({ key: supKey, ...target, zones, note: $("sendNote").value.trim(), by }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `error ${r.status}`);
       $("sendMsg").textContent = `Sent to ${zones.length} zone${zones.length === 1 ? "" : "s"} — they'll be alerted within about a minute.`;

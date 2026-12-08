@@ -481,8 +481,8 @@ function parseScanner(text, opt = {}) {
 // Clips are recorded on record.html and stored by the alert worker.
 
 const CLIPS = [
-  // Dispatch: "Unit 378, please respond to …" (the closest unit), before the call
-  ["unit", "Unit"],
+  // Dispatch: "Unit 378" (one clip per unit, P-350 to P-400) + "please respond to", before the call
+  ...Array.from({ length: 51 }, (_, i) => [`unit${350 + i}`, `Unit ${350 + i}`]),
   ["respond", "please respond to"],
   // What happened
   ["what_fatal", "Fatality reported"],
@@ -547,9 +547,8 @@ function numberKeys(n) {
 function alertKeys(c, level) {
   const keys = [];
   if (c.test) keys.push("test");
-  // Closest unit first: "Unit" · "three" "seventy" "eight" · "please respond to"
-  const uk = c.assign?.unit ? numberKeys(c.assign.unit) : null;
-  if (uk) keys.push("unit", ...uk, "respond");
+  // Closest unit first: "Unit 378" · "please respond to"
+  if (c.assign?.unit) keys.push(`unit${c.assign.unit}`, "respond");
   keys.push(`what_${level}`);
   const road = !c.road || c.road === "Unknown road" ? null : c.road;
   if (!road) keys.push("no_location");
@@ -818,6 +817,22 @@ export default {
         }
       }
       return new Response(JSON.stringify({ items: out.slice(0, 100) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/api/zone-cams") {
+      // Every NCDOT camera on each zone, by zone, in mile-marker order (for the Cameras tab).
+      const cams = await loadCameras(env).catch(() => []);
+      const zones = ALL_ROUTES.filter(r => !r.id.startsWith("wk-")).map(r => {
+        const list = [];
+        for (const k of cams) {
+          const at = camRoadMp(k);
+          if (!at || !r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) && at.mp <= Math.max(a, b))) continue;
+          const d = (/-\d{1,3}(?:\.\d+)?([NSEW])[_\s-]/i.exec(k.name || "") || [])[1] || "";
+          list.push({ name: k.name, img: k.img, road: at.road, mp: at.mp, dir: { N: "NB", S: "SB", E: "EB", W: "WB" }[d.toUpperCase()] || "" });
+        }
+        list.sort((a, b) => a.road.localeCompare(b.road) || a.mp - b.mp);
+        return { id: r.id, group: r.id.split("-")[0], zone: zoneName(r), label: r.label, cams: list };
+      });
+      return new Response(JSON.stringify({ zones }), { headers: { ...cors, "Cache-Control": "public, max-age=600" } });
     }
     if (url.pathname === "/api/cad") {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).

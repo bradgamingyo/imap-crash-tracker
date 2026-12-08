@@ -142,7 +142,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function showSignin() {
     seenNotes = null;   // next board starts fresh: no ding for notes already up
     cadUnseen = 0; showTab("inc");
-    $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none"; $("cadBtn").style.display = "none";
+    $("board").hidden = true; $("signin").hidden = false; $("who").style.display = "none"; $("cadBtn").style.display = "none"; $("camsBtn").style.display = "none";
     drawPicker();
   }
 
@@ -217,6 +217,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     seenNotes = new Set([...(seenNotes || []), ...noteKeys]);
     $("cadCount").hidden = !cadUnseen; $("cadCount").textContent = cadUnseen;
     $("cadBtn").style.display = myZones.size || myUnit ? "" : "none";
+    $("camsBtn").style.display = "";
     if (cadTab === "cad") loadCad();
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
@@ -567,6 +568,34 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh();
     } catch { alert("No connection — try again."); }
   });
+  // ---------- Cameras tab: every camera on each zone, your zones first ----------
+  let camsData = null;
+  $("camsBtn").addEventListener("click", async () => {
+    $("camsPage").hidden = false; document.body.style.overflow = "hidden";
+    try { history.pushState({ cams: 1 }, "", location.pathname + location.search + "#cams"); } catch {}
+    if (!camsData) {
+      try { camsData = await (await fetch(`${API_BASE}/api/zone-cams`)).json(); }
+      catch { $("camsList").innerHTML = `<div class="cadempty">Couldn't load cameras — check your connection.</div>`; return; }
+    }
+    camsRender();
+  });
+  const camsClose = () => { $("camsPage").hidden = true; document.body.style.overflow = ""; };
+  $("camsBack").addEventListener("click", () => { if (location.hash === "#cams") history.back(); else camsClose(); });
+  window.addEventListener("popstate", () => { if (!$("camsPage").hidden && location.hash !== "#cams") camsClose(); });
+  $("camsQ").addEventListener("input", () => camsRender());
+  function camsRender() {
+    const mine = new Set(me ? myRoutes() : []);
+    const q = $("camsQ").value.trim().toLowerCase();
+    const hit = k => !q || `${k.name} ${k.road} ${String(k.road).replace(/^(I|US)-/, "")} ${k.dir} mm ${k.mp}`.toLowerCase().includes(q) || String(Math.round(k.mp)) === q;
+    const zones = (camsData?.zones || []).map(z => ({ ...z, list: z.cams.filter(hit), mine: mine.has(z.id) || mine.has(`${z.group}-all`) }))
+      .filter(z => z.list.length).sort((a, b) => b.mine - a.mine);
+    $("camsCount").textContent = `${zones.reduce((n, z) => n + z.list.length, 0)} cameras`;
+    const groupName = id => GROUPS.find(g => g.id === id)?.name || "";
+    $("camsList").innerHTML = zones.length ? zones.map(z => `<details class="czone"${z.mine || q ? " open" : ""}><summary>${esc(z.zone || z.id)}${z.mine ? '<span class="cmine">your zone</span>' : ""} · ${z.list.length} camera${z.list.length === 1 ? "" : "s"}<small>${esc(groupName(z.group))} · ${esc(z.label)}</small></summary>
+      <div class="cgrid">${z.list.map(k => `<button type="button" class="ccam live" data-img="${esc(k.img)}" data-name="${esc(k.name)}"><img loading="lazy" src="${esc(k.img)}" alt=""><span><b>${esc(k.road)} ${esc(k.dir)} MM ${esc(k.mp)}</b><br>${esc(k.name)}</span></button>`).join("")}</div></details>`).join("")
+      : `<div class="cadempty">No cameras match.</div>`;
+  }
+
   // ---------- Supervisor: send an incident to chosen zones ----------
   let sendTarget = null;
   document.addEventListener("click", e => {

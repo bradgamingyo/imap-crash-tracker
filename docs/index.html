@@ -48,6 +48,7 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
   <div class="brand"><img class="logo" src="logo.png" alt="Incident Clear logo" width="72" height="46"><div><h1>Crash Tracker</h1><p>Live crash alerts for your IMAP route</p></div></div>
   <div class="hbtns">
     <button id="cadBtn" class="me cadbtn" type="button" style="display:none">📟 IMAP CAD<span id="cadCount" class="tcount" hidden></span></button>
+    <button id="camsBtn" class="me cadbtn" type="button" style="display:none">📷 Cameras</button>
     <button id="who" class="me" type="button" style="display:none"></button>
   </div>
 </div></header>
@@ -233,6 +234,18 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .cform .full{grid-column:1/-1}.cform .cchk{display:flex;flex-wrap:wrap;gap:6px 16px}.cform .cchk label{flex-direction:row;align-items:center;font-size:15px;color:#eaf1f9}
 .srcs{margin:0 0 10px}.srcs>b{color:#fcd34d}.srcs small{color:#7fa3c7;font-size:12px}
 #sendSrcs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}#sendSrcs label{display:flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid #2d4a6e;border-radius:999px;font-size:14px}
+#camsPage{position:fixed;inset:0;z-index:40;background:#0b1320;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:30px}
+#camsPage[hidden]{display:none}
+.camsv{max-width:980px;margin:0 auto;padding:8px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#d7e3f4}
+#camsQ{width:100%;padding:10px;border-radius:8px;border:1px solid #2d4a6e;background:#111c2e;color:#eaf1f9;font-size:16px;margin:4px 0 8px}
+.czone{border:1px solid #22324a;border-left:5px solid #f59e0b;border-radius:8px;margin:8px 0;background:#111c2e}
+.czone>summary{padding:10px 12px;font-weight:800;color:#fcd34d;cursor:pointer;display:block}
+.czone>summary small{display:block;color:#9fb6d0;font-weight:400;font-size:12px;margin-top:2px}
+.czone .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:0 10px 10px}
+.ccam{background:#0b1320;border:1px solid #22324a;border-radius:8px;overflow:hidden;padding:0;color:#d7e3f4;text-align:left;font:inherit}
+.ccam img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;background:#1e293b}
+.ccam span{display:block;padding:5px 7px;font-size:12px}.ccam b{color:#fcd34d}
+.cmine{font-size:11px;color:#86efac;margin-left:6px}
 .cadempty{padding:18px 6px;text-align:center;color:#7fa3c7;font-size:14px}.pill.camyes{background:#15803d}.pill.camyes,.pill.camno{white-space:normal;max-width:100%;line-height:1.25;overflow-wrap:anywhere}.pill.camno{background:#64748b}.pill.fatal{background:#000;color:#fff}
 .myloc{margin:12px 0 4px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid #cfdcea;box-shadow:inset 4px 0 0 var(--sky)}
 .locbtn{background:var(--deep);color:#fff;border:0;border-radius:10px;font-weight:800;padding:10px 14px;font-size:15px;width:100%}
@@ -363,6 +376,13 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     <div id="cadDetBody" class="cdet"></div>
   </div>
 </section>
+<section id="camsPage" aria-label="Cameras by zone" hidden>
+  <div class="cadbar"><button id="camsBack" type="button">‹ Back</button><b>📷 Cameras by zone</b><span id="camsCount"></span></div>
+  <div class="camsv">
+    <input id="camsQ" type="search" placeholder="Filter: road, mile marker or camera name" autocomplete="off">
+    <div id="camsList"><div class="cadempty">Loading cameras…</div></div>
+  </div>
+</section>
 <div id="sendSheet" hidden>
   <div class="sbox">
     <b id="sendTitle">📣 Send to zones</b>
@@ -403,6 +423,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261208t"></script>
+<script type="module" src="app.js?v=20261208u"></script>
 </body>
 </html>

@@ -256,6 +256,22 @@ export default {
       }
       return new Response(JSON.stringify({ items: out.slice(0, 100) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/zone-cams") {
+      // Every NCDOT camera on each zone, by zone, in mile-marker order (for the Cameras tab).
+      const cams = await loadCameras(env).catch(() => []);
+      const zones = ALL_ROUTES.filter(r => !r.id.startsWith("wk-")).map(r => {
+        const list = [];
+        for (const k of cams) {
+          const at = camRoadMp(k);
+          if (!at || !r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) && at.mp <= Math.max(a, b))) continue;
+          const d = (/-\d{1,3}(?:\.\d+)?([NSEW])[_\s-]/i.exec(k.name || "") || [])[1] || "";
+          list.push({ name: k.name, img: k.img, road: at.road, mp: at.mp, dir: { N: "NB", S: "SB", E: "EB", W: "WB" }[d.toUpperCase()] || "" });
+        }
+        list.sort((a, b) => a.road.localeCompare(b.road) || a.mp - b.mp);
+        return { id: r.id, group: r.id.split("-")[0], zone: zoneName(r), label: r.label, cams: list };
+      });
+      return new Response(JSON.stringify({ zones }), { headers: { ...cors, "Cache-Control": "public, max-age=600" } });
+    }
     if (url.pathname === "/api/cad") {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));

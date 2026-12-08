@@ -798,6 +798,27 @@ export default {
         .catch(e => ({ error: String(e?.stack || e).slice(0, 400) }));
       return new Response(JSON.stringify(r, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/cad-audit") {
+      // Setup/debug: the day's IMAP CAD as stored, plus the radio poller's recent state (signed like the patrol test).
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const cad = (await env.KV.get("imapcad", "json")) || {};
+      const st = (await env.KV.get("bcfy", "json")) || {};
+      const t = s => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit" });
+      const fmt = url.searchParams.get("fmt");
+      if (fmt === "text") {
+        const lines = [`CAD ${cad.day} seq ${cad.seq} items ${(cad.items || []).length} | radio count ${st.count} day ${st.day}`];
+        for (const x of cad.items || []) {
+          lines.push(`#${x.no} ${t(x.at)} type=${x.type} status=${x.status} units=${(x.units || []).join("/")} zones=${(x.zones || []).join("/")} loc=${x.road || "-"} ${x.dir || ""} ${x.mp ?? "-"} veh=${x.veh || "-"} log=${(x.log || []).length}`);
+          for (const l of x.log || []) lines.push(`   ${t(l.at)} [${l.status || ""}] ${l.text}`);
+        }
+        lines.push("--- heard (last 15, all channels) ---");
+        for (const h of st.heard || []) lines.push(`${t(h.at)} ${h.ch}: ${h.text}`);
+        lines.push("--- log ---", ...(st.log || []));
+        return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
+      return new Response(JSON.stringify({ cad, heard: st.heard, log: st.log, count: st.count }), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/cam-video-check") {
       // Setup: does the DriveNC developer API include a video link for cameras? (signed like the patrol test)
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;

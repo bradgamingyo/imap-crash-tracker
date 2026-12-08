@@ -1717,19 +1717,27 @@ async function groqSummaries(env, items) {
   return null;
 }
 
-// Groq Whisper (OpenAI-style API, free plan: 20 a minute, 2,000 a day).
+// Groq Whisper (OpenAI-style API, free plan per model: 20 a minute, 2,000 a day).
+// Full large-v3 first (more accurate on radio); Turbo has its own separate limit, so it takes over
+// when large-v3 runs out or is busy.
+const GROQ_TX_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
 async function groqTranscribe(env, bytes, name) {
-  const fd = new FormData();
   const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
-  fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
-  fd.append("model", "whisper-large-v3");
-  fd.append("language", "en");
-  fd.append("prompt", SCAN_PROMPT.slice(0, 800));
-  fd.append("response_format", "json");
-  const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-    method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });
-  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 140)}`);
-  return String((await r.json()).text || "").trim();
+  let err = "";
+  for (const model of GROQ_TX_MODELS) {
+    const fd = new FormData();
+    fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
+    fd.append("model", model);
+    fd.append("language", "en");
+    fd.append("prompt", SCAN_PROMPT.slice(0, 800));
+    fd.append("response_format", "json");
+    const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });
+    if (r.ok) return String((await r.json()).text || "").trim();
+    err = `${model} ${r.status} ${(await r.text()).slice(0, 120)}`;
+    if (![404, 429, 500, 502, 503].includes(r.status)) break;   // out of allowance or busy: try the next model
+  }
+  throw new Error(err);
 }
 
 // Gemini fallback transcription: many radio clips in one request (free tier counts requests, not clips).

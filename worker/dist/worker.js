@@ -44,9 +44,10 @@ const GROUPS = [
     routes: [
       { id: "g2-r1", zone: "314", label: "I-40 MM 138–160",
         seg: [["I-40", 138, 160]] },
-      // Copied as written on the route sheet ("I-40 MM 163 to 270"); fix if that's a typo.
-      { id: "g2-r2", zone: "315", label: "I-85 MM 160–170 & I-40 MM 163–270",
-        seg: [["I-85", 160, 170], ["I-40", 163, 270]] },
+      // The route sheet said "I-40 MM 163 to 270", which overlapped all of I-40 through Winston-Salem
+      // (zones 303/304) and sent their calls to Greensboro. Read as 263–270 (Hillsborough, next to I-85 MM 160–170).
+      { id: "g2-r2", zone: "315", label: "I-85 MM 160–170 & I-40 MM 263–270",
+        seg: [["I-85", 160, 170], ["I-40", 263, 270]] },
       { id: "g2-r3", zone: "316", label: "I-74 MM 63–86",
         seg: [["I-74", 63, 86]] },
       { id: "g2-r4", zone: "318", label: "I-85 Exit 124–126A & US 421 Exit 174–194",

@@ -549,7 +549,9 @@ export default {
       const keep = { id: crash.id, road: crash.road, dir: crash.dir, mp: crash.mp, kind: crash.kind, county: crash.county, lat: crash.lat, lon: crash.lon, desc: crash.desc,
         summary: crash.summary, spot: crash.spot, lanes: crash.lanes, closed: crash.closed, fatal: crash.fatal, entrap: crash.entrap, mpFrom: crash.mpFrom, audio: crash.audio, cam: crash.cam };
       const list = ((await env.KV.get("sent", "json")) || []).filter(x => at - x.at < SENT_TTL_MIN * 60000);
-      list.push({ id, at, zones, by: String(b.by || "").replace(/[<>]/g, "").slice(0, 40), note: String(b.note || "").replace(/[<>]/g, "").slice(0, 140), crash: keep });
+      const SRC_OK = ["DriveNC", "911 call", "Highway Patrol radio", "Fire/EMS radio", "IMAP radio", "Camera", "Traffic speeds", "Waze", "Phone call", "Driver report", "TMC"];
+      const sources = (Array.isArray(b.sources) ? b.sources : []).filter(x => SRC_OK.includes(x)).slice(0, 6);
+      list.push({ id, at, zones, sources, by: String(b.by || "").replace(/[<>]/g, "").slice(0, 40), note: String(b.note || "").replace(/[<>]/g, "").slice(0, 140), crash: keep });
       await env.KV.put("sent", JSON.stringify(list.slice(-50)));
       return new Response(JSON.stringify({ ok: true, id, zones: zones.length }), { headers: cors });
     }
@@ -644,8 +646,11 @@ async function poll(env, opt = {}) {
   // Incidents a supervisor sent to chosen zones: a copy of the incident, alerting exactly those zones.
   for (const x of (await env.KV.get("sent", "json")) || []) {
     if (Date.now() - x.at > SENT_TTL_MIN * 60000 || cleared.has(x.id)) continue;
+    // Drivers see the sources picked (or the incident's own source), not who sent it.
+    const src = (x.sources || []).length ? x.sources : null;
     crashes.push({ ...x.crash, id: x.id, routes: x.zones, possible: [], nearby: [], reported: x.at, updated: x.at,
-      source: `📣 Sent by supervisor${x.by ? ` (${x.by})` : ""}`, sent: { by: x.by, note: x.note, at: x.at, from: x.crash.id }, verify: undefined });
+      source: src ? src.join(" + ") : x.crash.source && x.crash.source !== "Supervisor" ? x.crash.source : "IMAP dispatch",
+      sent: { note: x.note, at: x.at, from: x.crash.id }, verify: src && src.length >= 2 ? src : undefined });
   }
   // Attach the nearest working NCDOT traffic cameras to each crash.
   const cams = await loadCameras(env);
@@ -1211,6 +1216,7 @@ const srcType = c => c.kind === "slow" ? "traffic" : c.kind === "camera" ? "came
 function verifySources(crashes) {
   const rd = c => ALIASES[c.road] || c.road;
   for (const c of crashes) {
+    if (c.sent) continue;   // sent calls show the sources the supervisor picked
     const types = new Set([srcType(c)]);
     if (c.cam?.seen === "yes") types.add("camera");
     if (c.mp != null) for (const o of crashes) {
@@ -1239,15 +1245,14 @@ function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
   const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
   const what = KINDS[c.kind] || "Crash";
-  const title = c.sent ? `📣 Sent by supervisor – ${what} – ${where}`
-    : closure ? `🚨 ALL LANES CLOSED – ${where}`
+  const title = closure ? `🚨 ALL LANES CLOSED – ${where}`
     : !route ? `${what} in your area – ${where}`
     : maybe ? `Possible ${what.toLowerCase()} on your road – ${where}`
     : c.kind === "slow" ? `🐢 Congestion detected – ${where}`
     : c.kind === "camera" ? `📷 Possible incident seen on camera – ${where}${c.spot ? ` – ${c.spot}` : ""}`
     : c.kind === "crash" ? `🚨 Crash on your route – ${where}` : c.kind === "fire" ? `🔥 Vehicle fire on your route – ${where}` : `⚠️ ${what} on your route – ${where}`;
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
-    .filter(Boolean).join(" · ") + (c.sent?.note ? `\n📣 ${c.sent.note}` : "") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
+    .filter(Boolean).join(" · ") + (c.sent?.note ? `\n📝 ${c.sent.note}` : "") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
   return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", sent: !!c.sent, c: pushCrash(c) };
 }

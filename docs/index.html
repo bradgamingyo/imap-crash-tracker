@@ -231,6 +231,8 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .cform label{display:flex;flex-direction:column;font-size:12px;color:#9fb6d0;gap:3px}
 .cform select,.cform input:not([type=checkbox]){padding:9px;border-radius:8px;border:1px solid #2d4a6e;background:#0b1320;color:#eaf1f9;font-size:16px}
 .cform .full{grid-column:1/-1}.cform .cchk{display:flex;flex-wrap:wrap;gap:6px 16px}.cform .cchk label{flex-direction:row;align-items:center;font-size:15px;color:#eaf1f9}
+.srcs{margin:0 0 10px}.srcs>b{color:#fcd34d}.srcs small{color:#7fa3c7;font-size:12px}
+#sendSrcs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}#sendSrcs label{display:flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid #2d4a6e;border-radius:999px;font-size:14px}
 .cadempty{padding:18px 6px;text-align:center;color:#7fa3c7;font-size:14px}.pill.camyes{background:#15803d}.pill.camyes,.pill.camno{white-space:normal;max-width:100%;line-height:1.25;overflow-wrap:anywhere}.pill.camno{background:#64748b}.pill.fatal{background:#000;color:#fff}
 .myloc{margin:12px 0 4px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid #cfdcea;box-shadow:inset 4px 0 0 var(--sky)}
 .locbtn{background:var(--deep);color:#fff;border:0;border-radius:10px;font-weight:800;padding:10px 14px;font-size:15px;width:100%}
@@ -364,7 +366,7 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
 <div id="sendSheet" hidden>
   <div class="sbox">
     <b id="sendTitle">📣 Send to zones</b>
-    <p class="small" style="margin:4px 0 8px;color:#9fb6d0">Every phone on the zones you pick gets this as an alert.</p>
+    <p class="small" style="margin:4px 0 8px;color:#9fb6d0">Every phone on the zones you pick gets this as a regular alert. Drivers see the sources you check, not that you sent it.</p>
     <div id="sendCreate" class="cform" hidden>
       <label>Type<select id="cType"><option value="crash">Crash</option><option value="fire">Vehicle fire</option><option value="disabled">Disabled vehicle</option><option value="debris">Debris in the road</option></select></label>
       <label>Road<select id="cRoad"><option>I-40</option><option>I-85</option><option>I-74</option><option>I-77</option><option>I-73</option><option>I-285</option><option>US-52</option><option>US-421</option><option>I-485</option><option>I-277</option><option>I-540</option></select></label>
@@ -373,6 +375,7 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
       <label class="full">Lanes / details<input id="cLanes" maxlength="80" placeholder="e.g. Right lane blocked"></label>
       <div class="full cchk"><label><input type="checkbox" id="cClosed"> All lanes closed</label><label><input type="checkbox" id="cEntrap"> Entrapment</label><label><input type="checkbox" id="cFatal"> Fatality</label></div>
     </div>
+    <div class="srcs"><b>Sources</b> <small>shown to drivers as where the call came from</small><div id="sendSrcs"><label><input type="checkbox" value="DriveNC"> DriveNC</label><label><input type="checkbox" value="911 call"> 911 call</label><label><input type="checkbox" value="Highway Patrol radio"> Highway Patrol radio</label><label><input type="checkbox" value="Fire/EMS radio"> Fire/EMS radio</label><label><input type="checkbox" value="IMAP radio"> IMAP radio</label><label><input type="checkbox" value="Camera"> Camera</label><label><input type="checkbox" value="Traffic speeds"> Traffic speeds</label><label><input type="checkbox" value="Waze"> Waze</label><label><input type="checkbox" value="Phone call"> Phone call</label><label><input type="checkbox" value="Driver report"> Driver report</label><label><input type="checkbox" value="TMC"> TMC</label></div></div>
     <div id="sendZones"></div>
     <input id="sendNote" maxlength="140" placeholder="Note (optional), e.g. Need a truck for lane closure">
     <div class="srow"><button type="button" id="sendCancel">Cancel</button><button type="button" id="sendGo">Send alert</button></div>
@@ -400,6 +403,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261208l"></script>
+<script type="module" src="app.js?v=20261208m"></script>
 </body>
 </html>

@@ -309,7 +309,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? `<span class="pill scan">📻 Scanner${c.verify ? "" : " – unconfirmed"}</span>` : ""}${c.verify ? `<span class="pill verified">✅ Confirmed by ${c.verify.length} sources: ${esc(c.verify.join(" + "))}</span>` : ""}${c.cam?.seen === "yes" ? `<span class="pill camyes">📷 Incident verified with cameras${camLane(c.cam.where) ? " – " + esc(camLane(c.cam.where)) : ""}</span>` : c.cam?.seen === "no" ? `<span class="pill camno">📷 ${c.kind === "slow" ? "Traffic looks normal on camera" : "Not visible on camera"}</span>` : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       ${c.summary ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.summary)}</div>` : ""}${c.spot ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📍 ${esc(c.spot.replace(/^\w/, x => x.toUpperCase()))}</div>` : ""}${c.cam?.seen === "yes" && c.cam.cause ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">🔎 Camera shows: ${esc(c.cam.cause)}</div>` : ""}
-      ${c.sent ? `<div class="sum" style="color:#fff7ed;-webkit-text-fill-color:#fff7ed;background:#7c2d12">📣 Sent by supervisor${c.sent.by ? ` (${esc(c.sent.by)})` : ""}${c.sent.note ? `: ${esc(c.sent.note)}` : ""}</div>` : ""}
+      ${c.sent?.note ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.sent.note)}</div>` : ""}
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
       ${camsHtml(c)}
@@ -577,6 +577,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("sendZones").innerHTML = GROUPS.filter(g => g.routes.some(r => !r.id.startsWith("wk-"))).map(g => `<div class="sgrp"><b>${esc(g.name)}</b>${g.routes.filter(r => !r.id.startsWith("wk-")).map(r =>
       `<label><input type="checkbox" value="${esc(r.id)}"> ${esc(zoneName(r) || r.id)} <small>${esc(r.label)}</small></label>`).join("")}</div>`).join("");
     $("sendNote").value = ""; $("sendMsg").textContent = "";
+    for (const x of $("sendSrcs").querySelectorAll("input")) x.checked = false;
     $("sendSheet").hidden = false;
   });
   $("sendCancel").addEventListener("click", () => { $("sendSheet").hidden = true; });
@@ -604,7 +605,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try {
       const by = me?.unit ? `Unit ${me.unit}` : "Supervisor";
       const r = await fetch(`${API_BASE}/api/send-zones`, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ key: supKey, ...target, zones, note: $("sendNote").value.trim(), by }) });
+        body: JSON.stringify({ key: supKey, ...target, zones, note: $("sendNote").value.trim(), by, sources: [...$("sendSrcs").querySelectorAll("input:checked")].map(x => x.value) }) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `error ${r.status}`);
       $("sendMsg").textContent = `Sent to ${zones.length} zone${zones.length === 1 ? "" : "s"} — they'll be alerted within about a minute.`;

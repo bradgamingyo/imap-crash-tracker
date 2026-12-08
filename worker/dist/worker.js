@@ -1065,9 +1065,9 @@ export default {
       // Locked: the request must be signed with BCFY_SECRET, so only someone holding the key can use it.
       return bcfyProxy(url, env);
     }
-    if ((url.pathname === "/api/sup-check" || url.pathname === "/api/send-zones") && req.method === "POST") {
+    if ((url.pathname === "/api/sup-check" && (req.method === "POST" || req.method === "GET")) || (url.pathname === "/api/send-zones" && req.method === "POST")) {
       // Supervisor only: the supervisor code (kept on the supervisor's phone) unlocks "Send to zones".
-      const b = await req.json().catch(() => ({}));
+      const b = req.method === "GET" ? { key: url.searchParams.get("key") } : await req.json().catch(() => ({}));
       const ok = env.BCFY_SECRET && String(b.key || "").trim().toLowerCase() === await supKey(env);
       if (!ok) return new Response(JSON.stringify({ error: "Supervisor code not accepted." }), { status: 403, headers: cors });
       if (url.pathname === "/api/sup-check") return new Response(JSON.stringify({ ok: true }), { headers: cors });

@@ -103,7 +103,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const code = ($("supCode")?.value || "").trim();
     if (code) {
       fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) })
-        .then(r => { if (r.ok) { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); } else alert("Supervisor code not accepted."); })
+        .then(r => { if (r.ok) { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh(); } else alert("Supervisor code not accepted."); })
         .catch(() => {});
     }
     me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit };
@@ -551,6 +551,19 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       cadRender();
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
+  // Supervisor code: entered once from the board (or the sign-in page), checked by the server, kept on this phone.
+  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; };
+  supLabel();
+  $("supBtn").addEventListener("click", async () => {
+    if (supKey) { if (confirm("Turn off supervisor mode on this phone?")) { supKey = ""; store.del("imapct.supkey"); supLabel(); refresh(); } return; }
+    const code = (prompt("Supervisor code") || "").trim();
+    if (!code) return;
+    try {
+      const r = await fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) });
+      if (!r.ok) return alert("Supervisor code not accepted.");
+      supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh();
+    } catch { alert("No connection — try again."); }
+  });
   // ---------- Supervisor: send an incident to chosen zones ----------
   let sendTarget = null;
   document.addEventListener("click", e => {

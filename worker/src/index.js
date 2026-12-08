@@ -1614,10 +1614,10 @@ async function groqSummaries(env, items) {
 // Full large-v3 first (more accurate on radio); Turbo has its own separate limit, so it takes over
 // when large-v3 runs out or is busy.
 const GROQ_TX_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
-async function groqTranscribe(env, bytes, name, prompt = SCAN_PROMPT) {
+async function groqTranscribe(env, bytes, name, prompt = SCAN_PROMPT, models = GROQ_TX_MODELS) {
   const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
   let err = "";
-  for (const model of GROQ_TX_MODELS) {
+  for (const model of models) {
     const fd = new FormData();
     fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
     fd.append("model", model);
@@ -1799,11 +1799,31 @@ async function bcfyPollOnce(env) {
       catch (e) { st.log = [`${new Date().toISOString()} gemini ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true; }
     }
   }
+  // Second opinion: an IMAP transmission that looks doubtful (a unit nobody checked in as, or no unit,
+  // place or call type at all) is transcribed again by the spare Turbo model (its own free allowance);
+  // whichever version makes more sense against today's roster and our roads is kept.
+  if (env.GROQ_KEY && !aiOut) {
+    let extra = 0;
+    for (const { c, bytes } of clips) {
+      if (extra >= 4 || !isImap(c) || !texts.has(c)) continue;
+      const t1 = texts.get(c) || "";
+      if (t1 && (IMAP_SKIP_RE.test(t1) || IMAP_CHATTER_RE.test(t1))) continue;
+      const s1 = imapTxScore(t1, st.onduty.units, onduty.length);
+      if (!s1.doubt) continue;
+      extra++;
+      try {
+        const t2 = await groqTranscribe(env, bytes, c.url, imapPrompt, ["whisper-large-v3-turbo"]);
+        const s2 = imapTxScore(t2, st.onduty.units, onduty.length);
+        H.second = (H.second || 0) + 1;
+        if (t2 && s2.score > s1.score) { texts.set(c, t2); c.second = `2nd transcription used (first heard: "${t1.slice(0, 80)}")`; H.secondUsed = (H.secondUsed || 0) + 1; }
+      } catch (e) { if (/429|rate limit/i.test(String(e?.message || e))) break; }
+    }
+  }
   for (const { c } of clips) {
     if (!texts.has(c)) { c.tries++; c.err = c.err || "transcription failed"; H.retries++; continue; }   // stays queued: tried again next check
     st.queue = st.queue.filter(q => q !== c); st.done = [...st.done, c.id].slice(-800); H.ok++; H.lastText = now;
     const text = texts.get(c) || "";
-    if (!text) { if (isImap(c)) rlog.push({ ...base(c), text: "", status: "no speech" }); continue; }
+    if (!text) { if (isImap(c)) rlog.push({ ...base(c), text: "", status: "no speech", note: c.second ? "checked twice" : undefined }); continue; }
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
     if (/^12693-/.test(c.groupId)) fireLearn(st, text);   // collect fire radio's codes to learn them
     if (IMAP_DISPATCH.has(c.groupId)) {
@@ -1820,6 +1840,7 @@ async function bcfyPollOnce(env) {
         // A unit number no truck has checked in with today is probably misheard: flagged, not changed.
         const odd = onduty.length >= 3 ? n.units.filter(u => !st.onduty.units[u]) : [];
         if (odd.length) n.offDuty = `P-${odd.join(", P-")} hasn't checked in today — number may be misheard`;
+        if (c.second) n.second = c.second;
         notes.push(n);
       }
       continue;
@@ -1943,7 +1964,7 @@ async function bcfyPollOnce(env) {
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
     zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no,
-    note: [n.result?.note, n.echoFix, n.offDuty].filter(Boolean).join("; ") || undefined });
+    note: [n.result?.note, n.echoFix, n.offDuty, n.second].filter(Boolean).join("; ") || undefined });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
@@ -1979,6 +2000,18 @@ function vehicleIn(text) {
 
 // One IMAP dispatch call → a note for the zone(s) it's about: the zone number said on the air
 // ("three-oh-two" → 302), or else the zone(s) the road + mile marker falls in.
+// How much sense an IMAP transcript makes: real on-duty unit numbers, a place on our roads and a call
+// type all count for it; a unit number nobody checked in as today counts against it.
+function imapTxScore(text, units = {}, rosterSize = 0) {
+  if (!text) return { score: -1, doubt: true };
+  const n = imapNote({ ts: 0 }, text);
+  const known = rosterSize >= 3 ? n.units.filter(u => units[u]).length : n.units.length;
+  const odd = rosterSize >= 3 ? n.units.length - known : 0;
+  const type = !!cadType(text);
+  let score = known * 3 - odd * 2 + (n.mp != null ? 2 : 0) + (n.road ? 1 : 0) + (type ? 2 : 0) + Math.min(cadCodes(text).length, 3) + (imapOpener(text) ? 1 : 0);
+  return { score, doubt: odd > 0 || (!n.units.length && n.mp == null && !n.road && !type) };
+}
+
 function imapNote(c, text) {
   // Zone: from the location when there is one; otherwise a zone number said on the air ("302 on scene").
   // Only Triad/Greensboro zones (this channel's area) — "between miles 109 and 110" once matched Metrolina's zone 110.

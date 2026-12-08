@@ -563,6 +563,16 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     cadRender();
   });
   const cadClosed = x => /^(clear|completed|cancelled|closed)$/i.test(x.status || "");
+  // One shared player for every call card (dozens of <audio> players froze phones, iPhones especially).
+  const cadAu = new Audio(); cadAu.preload = "none";
+  const auBtns = () => document.querySelectorAll("#cadList .aplay").forEach(b => { const on = b.dataset.au === cadAu.dataset.url && !cadAu.paused; b.classList.toggle("on", on); b.textContent = on ? "⏸ Stop" : "▶ Play"; });
+  for (const ev of ["play", "pause", "ended"]) cadAu.addEventListener(ev, auBtns);
+  document.addEventListener("click", e => {
+    const b = e.target.closest?.(".aplay"); if (!b) return;
+    if (cadAu.dataset.url === b.dataset.au && !cadAu.paused) { cadAu.pause(); return; }
+    stopSiren(); cadAu.dataset.url = b.dataset.au; cadAu.src = b.dataset.au; cadAu.play().catch(() => {});
+  });
+  let cadSig = "", cadHistMax = 40;
   async function loadCad() {
     if (!me) return;
     if (!$("cadDetail").hidden) { if (cadDet) cadDetailLoad(); return; }   // the open call refreshes instead
@@ -577,7 +587,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       cadData = j;
       if (cadQ) return;   // showing search results
       // Don't redraw (and cut off) a radio call that's playing.
-      if ([...$("cadList").querySelectorAll("audio")].some(x => !x.paused && !x.ended)) return;
+      if (!cadAu.paused && !cadAu.ended) return;
+      // Nothing changed since the last refresh: leave the page alone (no redraw, no jump).
+      const sig = JSON.stringify([j.items, j.radio?.waiting, j.radio?.review, Math.floor(Date.now() / 60000)]);
+      if (sig === cadSig) return;
+      cadSig = sig;
       cadRender();
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
@@ -887,14 +901,21 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       sel.value = order.some(u => (u || "none") === keep) ? keep : "";
       cadUnitPick = sel.value;
       const show = cadUnitPick ? order.filter(u => (u || "none") === cadUnitPick) : order;
-      $("cadList").innerHTML = list.length ? show.map(u => `<div class="cgroup">${u ? `P-${esc(u)}${u === myU ? " · you" : ""}` : "No unit heard"} <i>${by.get(u).length} call${by.get(u).length === 1 ? "" : "s"}</i></div>` +
-        by.get(u).map(x => cadHtml(x, myU)).join("")).join("") : `<div class="cadempty">No completed calls yet today.</div>`;
+      // Long days: draw the first 40 cards, the rest on "Show more".
+      let left = cadHistMax, more = 0;
+      const html = show.map(u => {
+        const calls = by.get(u), part = calls.slice(0, Math.max(0, left));
+        left -= part.length; more += calls.length - part.length;
+        return part.length ? `<div class="cgroup">${u ? `P-${esc(u)}${u === myU ? " · you" : ""}` : "No unit heard"} <i>${calls.length} call${calls.length === 1 ? "" : "s"}</i></div>` + part.map(x => cadHtml(x, myU)).join("") : "";
+      }).join("");
+      $("cadList").innerHTML = list.length ? html + (more ? `<button type="button" class="cadmore" id="cadMore">Show ${Math.min(more, 40)} more of ${more}</button>` : "") : `<div class="cadempty">No completed calls yet today.</div>`;
       return;
     }
     const empty = { all: "No active IMAP calls right now.", mine: myU ? `No open calls for unit ${myU}.` : "Add your unit number (Change zone) to see calls assigned to you.",
       self: "No self-dispatched calls today.", unas: "No unassigned calls.", hist: "No completed calls yet today." }[cadView];
     $("cadList").innerHTML = list.length ? list.map(x => cadHtml(x, myU)).join("") : `<div class="cadempty">${empty}</div>`;
   }
+  document.addEventListener("click", e => { if (e.target.id === "cadMore") { cadHistMax += 40; cadRender(); } });
   // "Clear call": tap once to arm, again to mark the call clear for everyone.
   document.addEventListener("click", async e => {
     const b = e.target.closest?.("[data-cadclear]"); if (!b) return;
@@ -939,7 +960,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${x.outcome ? `<div class="meta" style="color:#86efac">✔ ${esc(x.outcome)}</div>` : ""}
       ${x.autoClosed ? `<div class="meta" style="color:#fbbf24">⏱ Closed due to inactivity${x.autoClosed.why ? ` — AI: ${esc(x.autoClosed.why)}` : ""}</div>` : ""}
       <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>
-    </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|completed|cancelled|closed)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
+    </summary></details>${!/^(clear|completed|cancelled|closed)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><button type="button" class="aplay${cadAu.dataset.url === main && !cadAu.paused ? " on" : ""}" data-au="${esc(main)}">${cadAu.dataset.url === main && !cadAu.paused ? "⏸ Stop" : "▶ Play"}</button><span>${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span></div>` : ""}</div>`;
   }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

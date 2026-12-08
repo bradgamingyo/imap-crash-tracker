@@ -733,6 +733,17 @@ async function poll(env, opt = {}) {
   }
   for (const k of Object.keys(camv)) if (!crashes.some(c => c.id === k)) delete camv[k];
   for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name, where: camv[c.id].where, ...(camv[c.id].seen === "yes" && camv[c.id].cause ? { cause: camv[c.id].cause } : {}) };
+  // A camera-patrol sighting that the incident camera check then reports "not visible" is cleared:
+  // two looks disagreeing means it was probably the picture, not the road.
+  {
+    const veto = crashes.filter(c => /^cam-/.test(String(c.id)) && c.cam?.seen === "no");
+    if (veto.length) {
+      const cl = ((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000);
+      for (const c of veto) if (!cl.some(x => x.id === c.id)) cl.push({ id: String(c.id), at: Date.now(), by: "Camera check: not visible" });
+      await env.KV.put("cleared", JSON.stringify(cl.slice(-200)));
+      for (const c of veto) crashes.splice(crashes.indexOf(c), 1);
+    }
+  }
   verifySources(crashes);
   const alerted = structuredClone(prev.alerted || {});
   // Closest unit: each new incident on our zones is assigned once, to the nearest IMAP truck whose phone
@@ -1117,7 +1128,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
       if (n++ >= 2) break;
       const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description.replace(/^🔥 Possible vehicle fire \/ smoke — /, ""), night: e.night, fire: e.fire }).catch(() => ({ seen: "unclear" }));
       // A plain backup isn't an incident for the patrol (congestion alerts cover that).
-      if (r.seen === "yes" && !/backup/i.test(r.where || "") && (!e.night || r.vehicle)) {
+      if (r.seen === "yes" && !/backup/i.test(r.where || "") && ((!e.night && !e.fire) || r.vehicle)) {
         e.vcount = (e.vcount || 0) + 1; e.vSweep = e.seenSweep || 1; e.verified = e.vcount >= need(e);
         if (r.where) e.spot = r.where; if (r.vehicle) e.lightsOn = r.vehicle;
       }
@@ -1168,7 +1179,8 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
 
     `For each image decide whether it shows a likely traffic incident: a vehicle stopped on the shoulder or in a travel lane, ` +
     `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights, ` +
-    `or SMOKE or FLAMES coming from a vehicle or from right beside the road (a column or plume of gray/black smoke, or orange flames). ` +
+    `or SMOKE or FLAMES coming from a vehicle or from right beside the road (a column or plume of gray/black smoke rising from a burning vehicle or object you can see, or orange flames). ` +
+    `A gray haze, blur, smear or blotch over part of the picture (a dirty, wet or fogged camera lens, spider web, water drops) is NOT smoke: it sits on the glass, covers trees and sky alike and doesn't rise from anything. Real smoke rises in a plume from one visible source and is thickest where it starts. ` +
     `Not smoke: fog, mist, low cloud, steam or condensation, cold-weather exhaust, dust or road spray behind trucks, haze, and smoke from far-off chimneys or factories. ` +
     `Normal moving traffic, slow or heavy traffic, cars in parking lots, and empty work zones do NOT count. ` +
     `For a "yes", also say where it is: "where" = right shoulder, left shoulder, median, right lane, middle lane, left lane, two or more lanes, all lanes, on-ramp, off-ramp or gore area — ` +
@@ -1257,7 +1269,7 @@ async function camConfirm(env, cam, c) {
     ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
       `Your job is to check that claim strictly. Say "yes" ONLY if you can clearly see it yourself in this picture. Headlights, taillights, ` +
       `brake lights, street lights, sun glare and reflections at dusk or night are NOT emergency lights; normal or heavy moving traffic is NOT an incident. ` +
-      (c.fire ? `The claim is smoke or fire: say "yes" only if you clearly see smoke or flames coming from a vehicle or right beside the road. Not smoke: fog, mist, low cloud, steam or condensation, cold-weather exhaust, dust or road spray behind trucks, haze, and smoke from far-off chimneys or factories. ` +
+      (c.fire ? `The claim is smoke or fire: say "yes" only if you clearly see smoke or flames coming FROM a specific vehicle or object on or right beside the road, and can name it. A gray haze, blur, smear or blotch over part of the picture (a dirty, wet or fogged camera lens, spider web, water drops) is NOT smoke: it sits on the glass, covers trees and sky alike and doesn't rise from anything. Real smoke rises in a plume from one visible source and is thickest where it starts. If you can't point to what is burning, answer "no". Not smoke: fog, mist, low cloud, steam or condensation, cold-weather exhaust, dust or road spray behind trucks, haze, and smoke from far-off chimneys or factories. ` +
         `For "vehicle" name what is burning or smoking (e.g. "car on right shoulder"). ` : "") +
       (c.night && !c.fire ? `It is dusk or night: say "yes" only if you clearly see BLUE (or blue and red) emergency light bars ON A VEHICLE that is stopped on or beside the road, ` +
         `and you can say which vehicle they are on. Not emergency lights: the blue sky at dawn or dusk, blue-white LED or HID headlights, blue highway signs, street lights, reflections, glare and lens flare. A blue glow you can't tie to a vehicle is "no". White, yellow or red lights alone are "no". ` : `If it's dark, blurry or you are not sure, answer "no". `) +

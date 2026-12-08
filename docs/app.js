@@ -522,6 +522,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const cadClosed = x => /^(clear|completed|cancelled)$/i.test(x.status || "");
   async function loadCad() {
     if (!me) return;
+    if (!$("cadDetail").hidden) { if (cadDet) cadDetailLoad(); return; }   // the open call refreshes instead
     const { rs } = routeInfo();
     const zs = rs.map(r => r.id);
     const u = me.unit || "";
@@ -531,11 +532,159 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("cadDay").textContent = j.day || "";
       $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       cadData = j;
+      if (cadQ) return;   // showing search results
       // Don't redraw (and cut off) a radio call that's playing.
       if ([...$("cadList").querySelectorAll("audio")].some(x => !x.paused && !x.ended)) return;
       cadRender();
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
+  // ---------- Search ----------
+  let cadQ = "", cadQT = null;
+  async function cadSearch() {
+    cadQ = $("cadQ").value.trim();
+    const days = $("cadDays").value;
+    $("cadTabs").hidden = !!cadQ;
+    if (!cadQ) { $("cadSearchInfo").hidden = true; cadRender(); return; }
+    $("cadSearchInfo").hidden = false; $("cadSearchInfo").textContent = "Searching…";
+    try {
+      const j = await (await fetch(`${API_BASE}/api/cad-search?q=${encodeURIComponent(cadQ)}&days=${days}`, { cache: "no-store" })).json();
+      if ($("cadQ").value.trim() !== cadQ) return;
+      const myU = String(me?.unit || "").match(/\d{3}/)?.[0] || "";
+      const items = j.items || [];
+      $("cadSearchInfo").innerHTML = `${items.length}${items.length >= 100 ? "+" : ""} call${items.length === 1 ? "" : "s"} matching “${esc(cadQ)}” · ${days === "1" ? "today" : `last ${days} days`} <button type="button" id="cadQClear">Clear search</button>`;
+      $("cadList").innerHTML = items.length ? items.map(x => (x.day && x.day !== new Date().toLocaleDateString("en-CA") ? `<div class="csinfo" style="color:#7fa3c7;margin:6px 2px 0">${esc(x.day)}</div>` : "") + cadHtml(x, myU)).join("") : `<div class="cadempty">No calls match.</div>`;
+    } catch { $("cadSearchInfo").textContent = "Search failed — check your connection."; }
+  }
+  $("cadQ").addEventListener("input", () => { clearTimeout(cadQT); cadQT = setTimeout(cadSearch, 450); });
+  $("cadDays").addEventListener("change", cadSearch);
+  $("cadSearch").addEventListener("submit", e => { e.preventDefault(); clearTimeout(cadQT); cadSearch(); $("cadQ").blur(); });
+  document.addEventListener("click", e => { if (e.target.id === "cadQClear") { $("cadQ").value = ""; cadSearch(); } });
+
+  // ---------- Call detail ----------
+  let cadDet = null;
+  const CAD_TYPE_LIST = ["Call", "Crash", "Disabled motorist", "Disabled vehicle", "Debris", "Vehicle fire", "Abandoned vehicle", "Road blocked", "Traffic control", "Motorist assist",
+    "Wrecker needed", "Ambulance needed", "Improperly parked vehicle", "Hit and run", "Livestock on highway", "Assist fire with traffic", "Escort"];
+  document.addEventListener("click", e => {
+    const s = e.target.closest?.("details.cad > summary"); if (!s) return;
+    e.preventDefault();
+    const d = s.parentElement;
+    openCadDetail(d.dataset.no, d.dataset.day || "");
+  });
+  function openCadDetail(no, day) {
+    cadDet = { no, day, data: null, editing: false };
+    $("cadDetNo").textContent = `#${no}`; $("cadDetDay").textContent = day || "";
+    $("cadDetBody").innerHTML = `<div class="cadempty">Loading…</div>`;
+    $("cadDetail").hidden = false; $("cadDetail").scrollTop = 0;
+    try { history.pushState({ cadx: 1 }, "", location.pathname + location.search + "#cadx"); } catch {}
+    cadDetailLoad();
+  }
+  function closeCadDetail(fromPop) {
+    if ($("cadDetail").hidden) return;
+    $("cadDetail").hidden = true; cadDet = null;
+    if (!fromPop && location.hash === "#cadx") try { history.back(); } catch {}
+    loadCad();
+  }
+  $("cadDetBack").addEventListener("click", () => closeCadDetail());
+  window.addEventListener("popstate", () => { if (!$("cadDetail").hidden && location.hash !== "#cadx") closeCadDetail(true); });
+  async function cadDetailLoad() {
+    const c = cadDet; if (!c) return;
+    if (c.editing || [...$("cadDetBody").querySelectorAll("audio")].some(x => !x.paused && !x.ended)) return;
+    try {
+      const j = await (await fetch(`${API_BASE}/api/cad-item?no=${encodeURIComponent(c.no)}${c.day ? `&d=${encodeURIComponent(c.day)}` : ""}`, { cache: "no-store" })).json();
+      if (cadDet !== c || j.error) { if (j.error) $("cadDetBody").innerHTML = `<div class="cadempty">This call isn't available any more.</div>`; return; }
+      c.data = j; $("cadDetBody").innerHTML = cadDetailHtml(j, c);
+    } catch { if (!c.data) $("cadDetBody").innerHTML = `<div class="cadempty">Couldn't load the call — check your connection.</div>`; }
+  }
+  function cadDetailHtml(j, c) {
+    const x = j.item, tm = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
+    const src = x.src || {}, L = x.locked || {};
+    const from = at => at ? `<span class="srcl">↳ from <a href="#tx-${at}">${esc(tm(at))} transmission</a></span>` : "";
+    const edited = f => L[f] ? `<span class="edited">✎ corrected by hand</span>` : "";
+    const st = String(x.status || "Dispatched"), cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
+    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED" }[st] || st.toUpperCase();
+    const zones = (x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z);
+    const where = x.road ? [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : "mile marker not given"].filter(Boolean).join(" · ") : x.mp != null ? `MM ${x.mp} · road not given` : "Location not given";
+    const today = !c.day || c.day === new Date().toLocaleDateString("en-CA");
+    // Timeline: only things that happened on the radio (or in the app), at their real times.
+    const ev = [];
+    const log = (x.log || []).slice().sort((a, b) => a.at - b.at);
+    if (log[0]) ev.push({ at: log[0].at, tx: log[0].at, text: x.origin === "self" ? "Incident reported by unit (self-dispatched)" : x.origin === "dispatched" ? "Call dispatched" : "First radio transmission" });
+    for (const [u, at] of Object.entries(src.units || {})) ev.push({ at, tx: at, text: `Unit P-${u} identified` });
+    if (src.loc) ev.push({ at: src.loc, tx: src.loc, text: "Location received" });
+    if (src.veh) ev.push({ at: src.veh, tx: src.veh, text: `Vehicle information received${x.veh ? `: ${x.veh}` : ""}` });
+    const SL = { "En route": "en route (10-17)", "On scene": "arrived on scene (10-23)", Completed: "assignment completed (10-24)", Clear: "cleared / in service (10-8)", Cancelled: "call cancelled (10-22)" };
+    for (const l of log) if (l.status && !l.app && log.indexOf(l) > -1) ev.push({ at: l.at, tx: l.at, cls: "st", text: `${(l.ai?.unit || (x.units || [])[0]) ? `Unit P-${l.ai?.unit || x.units[0]} ` : ""}${SL[l.status] || l.status}` });
+    for (const l of log) if (l.app) ev.push({ at: l.at, cls: "st", text: l.text });
+    const FN = { type: "call type", road: "road", dir: "direction", mp: "mile marker", units: "units", veh: "vehicle", status: "status" };
+    for (const a of x.audit || []) ev.push({ at: a.at, cls: "ed", text: `${a.by || "Someone"} corrected ${FN[a.field] || a.field}: “${a.from || "—"}” → “${a.to || "—"}”` });
+    ev.sort((a, b) => a.at - b.at);
+    const ll = j.point ? `${j.point.lat},${j.point.lon}` : "";
+    const nav = j.point ? `<div class="btnrow"><a href="${isApple() ? `https://maps.apple.com/?daddr=${ll}&dirflg=d` : `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`}" target="_blank" rel="noopener">➤ Navigate</a><a href="https://www.google.com/maps/search/?api=1&query=${ll}" target="_blank" rel="noopener">🗺 Map</a></div>` : `<div class="srcl" style="margin:6px 0">No map point — needs a road and mile marker.</div>`;
+    const ai = l => l.ai ? `<div class="air">AI read: ${esc([{ dispatch: "dispatch", self_report: "self-report", status: "status", info: "details", chatter: "chatter" }[l.ai.kind] || l.ai.kind, l.ai.unit ? `P-${l.ai.unit}` : "", [l.ai.road, l.ai.dir, l.ai.mp != null ? `MM ${l.ai.mp}` : ""].filter(Boolean).join(" "), l.ai.type, l.ai.status, l.ai.vehicle].filter(Boolean).join(" · "))} · ${Math.round((l.ai.confidence || 0) * 100)}% sure</div>` : "";
+    const opt = (list, v) => list.map(o => `<option${o === v ? " selected" : ""}>${esc(o)}</option>`).join("");
+    const edit = c.editing ? `<form id="cadEditForm" class="cedit">
+        <label class="full">Call type<select name="type">${opt(CAD_TYPE_LIST, x.type || "Call")}</select></label>
+        <label>Road<select name="road"><option value="">—</option>${opt(["I-40", "I-85", "I-74", "I-77", "I-73", "I-285", "US-52", "US-421"], x.road)}</select></label>
+        <label>Direction<select name="dir"><option value="">—</option>${opt(["Eastbound", "Westbound", "Northbound", "Southbound"], x.dir)}</select></label>
+        <label>Mile marker<input name="mp" inputmode="decimal" value="${x.mp ?? ""}"></label>
+        <label>Units<input name="units" inputmode="numeric" placeholder="368, 382" value="${esc((x.units || []).join(", "))}"></label>
+        <label class="full">Vehicle<input name="veh" value="${esc(x.veh || "")}" placeholder="Color, make, model"></label>
+        <label class="full">Status<select name="status">${opt(["Dispatched", "En route", "On scene", "Completed", "Clear", "Cancelled"], st)}</select></label>
+        <button type="submit">Save corrections</button>
+        <div class="full srcl" id="cadEditMsg">Corrected fields stay as you set them; the radio and AI won't change them. Every change is logged.</div>
+      </form>` : "";
+    return `
+      <div class="r1" style="display:flex;justify-content:space-between;font-size:12px;color:#7fa3c7"><span>#${esc(x.no)} · dispatched ${esc(tm(x.at))}</span><span class="cad ${cls}" style="border:0;background:none;margin:0"><span class="cst">${esc(label)}</span></span></div>
+      <div class="dtype">${esc(String(x.type || "Call").toUpperCase())}${edited("type")}</div>
+      <div class="chips" style="display:flex;gap:5px;flex-wrap:wrap">${x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : ""}${!(x.units || []).length ? `<span class="chip unas">Unassigned</span>` : ""}</div>
+      ${today ? `<div class="btnrow"><button type="button" id="cadEditBtn">${c.editing ? "Cancel editing" : "✎ Correct this call"}</button></div>` : ""}
+      ${edit}
+      <h3>Location</h3>
+      <div class="dloc">📍 ${esc(where)}${edited("loc")}${src.loc && !L.loc ? from(src.loc) : ""}</div>
+      <div class="fld"><span>Zone</span><span>${zones.length ? esc(zones.join(", ")) : "Unknown"}</span></div>
+      ${nav}
+      <h3>Units &amp; vehicle</h3>
+      <div class="fld"><span>Units</span><span>${(x.units || []).length ? x.units.map(u => `P-${esc(u)}${src.units?.[u] && !L.units ? from(src.units[u]) : ""}`).join("<br>") : "None heard yet"}${edited("units")}</span></div>
+      <div class="fld"><span>Vehicle</span><span>${esc(x.veh || "Not given")}${edited("veh")}${src.veh && !L.veh ? from(src.veh) : ""}</span></div>
+      ${(x.codes || []).length ? `<div class="fld"><span>10-codes</span><span>${x.codes.map(n => `10-${n} ${esc(TEN_CODES[n] || "")}`).join("<br>")}</span></div>` : ""}
+      ${j.summary ? `<h3>AI summary</h3><div class="aisum">${esc(j.summary)}<small>Written by AI from the radio log below — check it against the transmissions.</small></div>` : ""}
+      ${j.cam ? `<h3>Nearest camera · ${esc(j.cam.mi)} mi</h3><img class="camimg" src="${esc(j.cam.img)}" alt="${esc(j.cam.name)}" loading="lazy"><div class="btnrow"><button type="button" class="live" data-img="${esc(j.cam.img)}" data-name="${esc(j.cam.name)}">⛶ ${esc(j.cam.name)}</button></div>` : ""}
+      <h3>Timeline</h3>
+      <ul class="tl">${ev.map(e => `<li class="${e.cls || ""}"><time>${esc(tm(e.at))}</time>${esc(e.text)}${e.tx ? `<a href="#tx-${e.tx}">radio ›</a>` : ""}</li>`).join("")}</ul>
+      <h3>Radio transmissions (${log.filter(l => !l.app).length})</h3>
+      ${log.filter(l => !l.app).map(l => `<div class="tx" id="tx-${l.at}"><div class="lt">${esc(tm(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${ai(l)}${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}
+      ${(x.audit || []).length ? `<h3>Change log</h3>${x.audit.map(a => `<div class="audit">${esc(tm(a.at))} · ${esc(a.by || "Someone")} · ${esc(FN[a.field] || a.field)}: “${esc(a.from || "—")}” → “${esc(a.to || "—")}”</div>`).join("")}` : ""}`;
+  }
+  document.addEventListener("click", e => {
+    if (e.target.id === "cadEditBtn" && cadDet?.data) { cadDet.editing = !cadDet.editing; $("cadDetBody").innerHTML = cadDetailHtml(cadDet.data, cadDet); }
+    const a = e.target.closest?.('#cadDetBody a[href^="#tx-"]');
+    if (a) { e.preventDefault(); const el = document.getElementById(a.getAttribute("href").slice(1)); if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.style.borderColor = "#f59e0b"; setTimeout(() => el.style.borderColor = "", 2500); } }
+  });
+  document.addEventListener("submit", async e => {
+    if (e.target.id !== "cadEditForm") return;
+    e.preventDefault();
+    const c = cadDet, x = c?.data?.item; if (!x) return;
+    const f = Object.fromEntries(new FormData(e.target));
+    const fields = {};
+    if (f.type !== (x.type || "Call")) fields.type = f.type;
+    if ((f.road || "") !== (x.road || "")) fields.road = f.road || null;
+    if ((f.dir || "") !== (x.dir || "")) fields.dir = f.dir;
+    if (String(f.mp || "") !== String(x.mp ?? "")) fields.mp = f.mp;
+    if ((f.units || "").replace(/\s/g, "") !== (x.units || []).join(",")) fields.units = f.units;
+    if ((f.veh || "") !== (x.veh || "")) fields.veh = f.veh;
+    if (f.status !== (x.status || "Dispatched")) fields.status = f.status;
+    if (!Object.keys(fields).length) { c.editing = false; $("cadDetBody").innerHTML = cadDetailHtml(c.data, c); return; }
+    $("cadEditMsg").textContent = "Saving…";
+    try {
+      const by = [me?.unit ? `Unit ${me.unit}` : "", routeInfo().rs.map(r => zoneName(r)).join(", ")].filter(Boolean).join(" · ");
+      const r = await fetch(`${API_BASE}/api/cad-edit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ no: x.no, fields, by }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `error ${r.status}`);
+      c.editing = false; cadDetailLoad();
+    } catch (err) { $("cadEditMsg").textContent = `Couldn't save: ${String(err?.message || "no connection").slice(0, 60)} — try again.`; }
+  });
+
   function cadRender() {
     const j = cadData || { items: [] };
     const myU = String(me?.unit || "").match(/\d{3}/)?.[0] || "";
@@ -596,7 +745,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const units = (x.units || []);
     const chips = [x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : "",
       myU && units.includes(myU) ? `<span class="chip mine">Assigned to you</span>` : "", !units.length ? `<span class="chip unas">Unassigned</span>` : ""].join("");
-    return `<div class="cadi ${cls}"><details class="cad ${cls}" data-no="${esc(x.no)}"${cadOpen.has(x.no) ? " open" : ""}><summary>
+    return `<div class="cadi ${cls}"><details class="cad ${cls}" data-no="${esc(x.no)}" data-day="${esc(x.day || "")}"${cadOpen.has(x.no) ? " open" : ""}><summary>
       <div class="r1"><span>#${esc(x.no)} · ${esc(t(x.at))}</span><span class="cst">${esc(label)}</span></div>
       <div class="r2">${esc(String(x.type || "Call").toUpperCase())}</div>
       ${chips ? `<div class="chips">${chips}</div>` : ""}

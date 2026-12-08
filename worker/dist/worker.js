@@ -723,11 +723,99 @@ export default {
       catch (e) { return new Response(JSON.stringify({ error: String(e?.message || e).slice(0, 120) }), { status: 500, headers: cors }); }
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
+    if (url.pathname === "/api/cad-edit" && req.method === "POST") {
+      // A correction made by hand. Recorded field by field (old → new, who, when).
+      const b = await req.json().catch(() => ({}));
+      const no = String(b.no || "").trim().slice(0, 20), by = String(b.by || "").replace(/[<>]/g, "").slice(0, 40);
+      if (!/^\d{4}-\d{3}$/.test(no)) return new Response(JSON.stringify({ error: "Bad call number." }), { status: 400, headers: cors });
+      const cad = await cadLoad(env);
+      const x = (cad.items || []).find(i => i.no === no);
+      if (!x) return new Response(JSON.stringify({ error: "Call not found (only today's calls can be edited)." }), { status: 404, headers: cors });
+      const f = b.fields || {}, clean = {};
+      if ("type" in f) clean.type = String(f.type || "Call").replace(/[<>]/g, "").slice(0, 40);
+      if ("road" in f) clean.road = AI_ROADS.includes(f.road) ? f.road : null;
+      if ("dir" in f) clean.dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(f.dir) ? f.dir : "";
+      if ("mp" in f) clean.mp = f.mp === "" || f.mp == null || !Number.isFinite(Number(f.mp)) ? null : Math.round(Number(f.mp) * 10) / 10;
+      if ("units" in f) clean.units = [...new Set(String(Array.isArray(f.units) ? f.units.join(",") : f.units || "").match(/\d{3}/g) || [])].filter(u => +u >= IMAP_UNIT_MIN && +u <= IMAP_UNIT_MAX);
+      if ("veh" in f) clean.veh = String(f.veh || "").replace(/[<>]/g, "").slice(0, 60) || null;
+      if ("status" in f) clean.status = ["Dispatched", "En route", "On scene", "Completed", "Clear", "Cancelled"].includes(f.status) ? f.status : x.status;
+      const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+      let ed = (await env.KV.get("cadedits", "json")) || {};
+      if (ed.day !== day) ed = { day, calls: {} };
+      const e = ed.calls[no] || (ed.calls[no] = { fields: {}, audit: [] });
+      const now = Math.floor(Date.now() / 1000), show = v => Array.isArray(v) ? v.join(", ") : v ?? "";
+      for (const [k, v] of Object.entries(clean)) {
+        if (JSON.stringify(x[k] ?? null) === JSON.stringify(v ?? null)) continue;
+        e.audit.push({ at: now, by, field: k, from: show(x[k]), to: show(v) });
+        e.fields[k] = v;
+        if (k === "status") e.statusAt = now;
+      }
+      e.audit = e.audit.slice(-100);
+      try { await env.KV.put("cadedits", JSON.stringify(ed)); }
+      catch (err) { return new Response(JSON.stringify({ error: String(err?.message || err).slice(0, 120) }), { status: 500, headers: cors }); }
+      return new Response(JSON.stringify({ ok: true }), { headers: cors });
+    }
+    if (url.pathname === "/api/cad-item") {
+      // One call in full: map point, nearest camera and an AI summary of its radio log.
+      const no = String(url.searchParams.get("no") || ""), d = String(url.searchParams.get("d") || "");
+      const cad = /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== isoDay() ? ((await env.KV.get(`cadarchive:${d}`, "json")) || { items: [] }) : await cadLoad(env);
+      const x = (cad.items || []).find(i => i.no === no);
+      if (!x) return new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: cors });
+      let point = null, cam = null;
+      if (x.road && x.mp != null) point = await markerPoint(x.road, x.mp).catch(() => null);
+      if (point) {
+        const near = (await loadCameras(env).catch(() => [])).map(k => ({ k, mi: km(point.lat, point.lon, k.lat, k.lon) / 1.609 })).sort((a, b) => a.mi - b.mi)[0];
+        if (near && near.mi < 3) cam = { name: near.k.name, img: near.k.img, mi: Math.round(near.mi * 10) / 10 };
+      }
+      // AI summary, cached until the call gets another transmission.
+      let summary = null;
+      if (env.GROQ_KEY && (x.log || []).length) {
+        const sums = (await env.KV.get("cadsum", "json")) || {};
+        const key = `${cad.day}|${x.no}`;
+        if (sums[key]?.n === x.log.length) summary = sums[key].text;
+        else {
+          const r = await groqSummaries(env, { [x.no]: x.log.map(l => l.text).join(" / ").slice(0, 1800) }).catch(() => null);
+          summary = r?.[x.no] || null;
+          if (summary) {
+            sums[key] = { n: x.log.length, text: summary };
+            const keep = Object.entries(sums).slice(-300);
+            await env.KV.put("cadsum", JSON.stringify(Object.fromEntries(keep))).catch(() => {});
+          }
+        }
+      }
+      return new Response(JSON.stringify({ day: cad.day, item: x, point, cam, summary }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/api/cad-search") {
+      // Search today's calls and the archive (up to 30 days): every word must match
+      // (call number, unit, road, direction, mile marker, zone, type, vehicle, date).
+      const q = String(url.searchParams.get("q") || "").toLowerCase().trim().slice(0, 80);
+      const days = Math.min(30, Math.max(1, Number(url.searchParams.get("days")) || 1));
+      if (!q) return new Response(JSON.stringify({ items: [] }), { headers: cors });
+      const words = q.split(/\s+/).filter(Boolean).slice(0, 8);
+      const out = [];
+      for (let i = 0; i < days && out.length < 100; i++) {
+        const d = isoDay(new Date(Date.now() - i * 86400000));
+        const cad = i === 0 ? await cadLoad(env) : await env.KV.get(`cadarchive:${d}`, "json");
+        if (!cad?.items) continue;
+        for (const x of cad.items.slice().reverse()) {
+          const dirs = { Eastbound: "eb east eastbound", Westbound: "wb west westbound", Northbound: "nb north northbound", Southbound: "sb south southbound" }[x.dir] || "";
+          const zn = (x.zones || []).map(z => { const r = ALL_ROUTES.find(r => r.id === z); return r ? `${zoneName(r)} ${r.zone || ""}` : ""; }).join(" ");
+          const hay = [x.no, ...(x.units || []).map(u => `p-${u} p${u} ${u}`), x.road, String(x.road || "").replace(/^(I|US)-/, ""), dirs, x.mp != null ? `mm${x.mp} mm ${x.mp}` : "",
+            zn, x.type, x.veh, x.status, x.origin === "self" ? "self self-dispatched" : x.origin, d, cad.day, (x.log || []).map(l => l.text).join(" ")].join(" ").toLowerCase();
+          const hit = words.every(w => {
+            if (/^\d+(\.\d)?$/.test(w)) { const n = +w; return (x.units || []).includes(w) || (x.mp != null && Math.abs(x.mp - n) <= 0.5) || String(x.road || "").endsWith(`-${w}`) || x.no.endsWith(w) || hay.includes(w); }
+            return hay.includes(w);
+          });
+          if (hit) out.push({ ...x, day: d });
+        }
+      }
+      return new Response(JSON.stringify({ items: out.slice(0, 100) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/cad") {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
       const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
-      const cad = cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json"));
+      const cad = await cadLoad(env);
       const bst = (await env.KV.get("bcfy", "json")) || {};
       const rl = (await env.KV.get(`radiolog:${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`, "json")) || [];
       const radio = { onShift: bcfyOnShift(), lastCheck: bst.health?.lastCheck || null, lastText: bst.health?.lastText || null, waiting: (bst.queue || []).length,
@@ -2257,6 +2345,31 @@ function cadWithClears(cad, cl) {
   }
   return cad;
 }
+// Corrections made by hand in the app: kept in their own store (so the radio, which rewrites the CAD
+// every few seconds, can't undo them), applied wherever the CAD is read. A corrected field is locked:
+// the AI and the rules no longer change it. Every change is in the call's change log.
+const CAD_EDIT_FIELDS = ["type", "road", "dir", "mp", "units", "veh", "status"];
+function cadWithEdits(cad, ed) {
+  if (!ed || ed.day !== cad.day) return cad;
+  for (const x of cad.items || []) {
+    const e = ed.calls?.[x.no]; if (!e) continue;
+    x.audit = e.audit || [];
+    x.locked = {};
+    for (const [f, v] of Object.entries(e.fields || {})) {
+      if (f === "status") { if ((e.statusAt || 0) >= (x.src?.status || 0)) x.status = v; continue; }   // a later radio status still counts
+      x[f] = v; x.locked[f] = true;
+      if (f === "road" || f === "dir" || f === "mp") x.locked.loc = true;
+    }
+    if (e.fields?.road || e.fields?.mp != null) x.zones = zonesAt(x.road, x.mp).length ? zonesAt(x.road, x.mp) : x.zones;
+  }
+  return cad;
+}
+async function cadLoad(env) {
+  const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+  return cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));
+}
+const isoDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+
 // IMAP radio says locations as "85, northbound at 87" / "40 eastbound at the 191": the comma after the road
 // number throws off the shared parser, so tidy that first.
 function imapLoc(text) {
@@ -2349,8 +2462,16 @@ const IMAP_CHATTER_RE = /\b(?:mileage|good (?:morning|afternoon|evening|night)|r
 async function cadAdd(env, notes) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   let cad = (await env.KV.get("imapcad", "json")) || {};
-  if (cad.day !== day) cad = { day, seq: 0, items: [] };
-  cad = cadWithClears(cad, await env.KV.get("cadclears", "json"));   // a call cleared in the app stays clear
+  if (cad.day !== day) {
+    // New day: yesterday's CAD goes to the archive (searchable for 30 days).
+    if (cad.day && cad.items?.length) {
+      const old = cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));
+      await env.KV.put(`cadarchive:${isoDay(new Date(cad.day))}`, JSON.stringify(old)).catch(() => {});
+      for (let d = 31; d <= 35; d++) await env.KV.delete(`cadarchive:${isoDay(new Date(Date.now() - d * 86400000))}`).catch(() => {});
+    }
+    cad = { day, seq: 0, items: [] };
+  }
+  cad = cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));   // app clears and corrections stay
   const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
   const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
   const far = (a, b) => a.mp != null && b.mp != null && (a.road !== b.road || Math.abs(a.mp - b.mp) > 2);
@@ -2360,12 +2481,13 @@ async function cadAdd(env, notes) {
     item.log.push(entry); item.upd = n.at; cad.lastNo = item.no;
     item.src = item.src || {};
     if (entry.status) { item.status = entry.status; item.src.status = n.at; }
-    if (n.type && rank(n.type) < rank(item.type)) { item.type = n.type; item.src.type = n.at; }
+    const L = item.locked || {};   // fields corrected by hand stay as corrected
+    if (!L.type && n.type && rank(n.type) < rank(item.type)) { item.type = n.type; item.src.type = n.at; }
     item.codes = [...new Set([...(item.codes || []), ...entry.codes])];
-    if (!item.veh && n.veh) { item.veh = n.veh; item.src.veh = n.at; }
-    if (item.mp == null && n.mp != null) { Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp }); item.src.loc = n.at; }
-    else if (!item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
-    for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
+    if (!L.veh && !item.veh && n.veh) { item.veh = n.veh; item.src.veh = n.at; }
+    if (!L.loc && item.mp == null && n.mp != null) { Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp }); item.src.loc = n.at; }
+    else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
+    if (!L.units) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
     for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
     if (!item.origin && n.kind === "self_report") item.origin = "self";
     if (!item.origin && n.kind === "dispatch") item.origin = "dispatched";

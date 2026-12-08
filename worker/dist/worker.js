@@ -807,7 +807,14 @@ export default {
       const views = (raw || []).flatMap(c => (c.Views || []).map(v => ({ cam: c.Id, name: v.Description || c.Location, keys: Object.keys(v), video: v.VideoUrl || "" })));
       const withVideo = views.filter(v => v.video);
       const host = u => { try { const x = new URL(u); return `${x.protocol}//${x.host}${x.pathname}${x.search ? " (+query)" : ""}`; } catch { return "?"; } };
-      return new Response(JSON.stringify({ status: r.status, cameras: (raw || []).length, views: views.length, viewFields: views[0]?.keys || [],
+      let play = null;
+      if (url.searchParams.get("play") && withVideo[0]) {
+        // One playlist read (a few hundred bytes) to see if the API's video link works as given.
+        const p = await fetch(withVideo[0].video).catch(e => ({ status: "error " + e.message }));
+        const txt = p.ok ? await p.text() : "";
+        play = { status: p.status, type: p.headers?.get?.("content-type") || "", isPlaylist: txt.startsWith("#EXTM3U"), lines: txt.split("\n").length, tokenInside: /token=/i.test(txt) };
+      }
+      return new Response(JSON.stringify({ status: r.status, play, cameras: (raw || []).length, views: views.length, viewFields: views[0]?.keys || [],
         withVideoUrl: withVideo.length, samples: withVideo.slice(0, 3).map(v => ({ cam: v.cam, name: v.name, video: host(v.video) })) }, null, 1),
         { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }

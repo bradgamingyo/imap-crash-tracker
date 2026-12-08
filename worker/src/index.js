@@ -555,6 +555,19 @@ export default {
       await env.KV.put("sent", JSON.stringify(list.slice(-50)));
       return new Response(JSON.stringify({ ok: true, id, zones: zones.length }), { headers: cors });
     }
+    if (url.pathname === "/api/pos" && req.method === "POST") {
+      // A truck's position (sent by the phone every minute or so while 📍 mile marker is on), for closest-unit dispatch.
+      const b = await req.json().catch(() => ({}));
+      const u = (String(b.unit || "").match(/\d{3,4}/) || [""])[0];
+      const lat = Number(b.lat), lon = Number(b.lon);
+      if (!u || !Number.isFinite(lat) || !Number.isFinite(lon)) return new Response(JSON.stringify({ error: "bad position" }), { status: 400, headers: cors });
+      const pos = (await env.KV.get("unitpos", "json")) || {};
+      for (const [k, p] of Object.entries(pos)) if (Date.now() - p.at > 12 * 3600000) delete pos[k];
+      pos[u] = { lat: Math.round(lat * 1e4) / 1e4, lon: Math.round(lon * 1e4) / 1e4, road: AI_ROADS.includes(b.road) || /^(I|US)-\d+$/.test(b.road || "") ? b.road : null,
+        mp: Number.isFinite(Number(b.mp)) && b.mp !== null ? Math.round(Number(b.mp) * 10) / 10 : null, dir: String(b.dir || "").slice(0, 12), at: Date.now() };
+      await env.KV.put("unitpos", JSON.stringify(pos));
+      return new Response(JSON.stringify({ ok: true }), { headers: cors });
+    }
     if (url.pathname === "/api/clear" && req.method === "POST") {
       // A driver checked an unconfirmed report (scanner or camera) and found nothing: clear it for everyone.
       const b = await req.json().catch(() => ({}));
@@ -681,6 +694,28 @@ async function poll(env, opt = {}) {
   for (const c of crashes) if (camv[c.id] && camv[c.id].seen !== "unclear") c.cam = { seen: camv[c.id].seen, name: camv[c.id].name, where: camv[c.id].where, ...(camv[c.id].seen === "yes" && camv[c.id].cause ? { cause: camv[c.id].cause } : {}) };
   verifySources(crashes);
   const alerted = structuredClone(prev.alerted || {});
+  // Closest unit: each new incident on our zones is assigned once, to the nearest IMAP truck whose phone
+  // reported its position in the last 10 minutes (📍 mile marker on). Everyone on the zone is still alerted.
+  const assign = structuredClone(prev.assign || {});
+  {
+    const pos = (await env.KV.get("unitpos", "json")) || {};
+    const live = Object.entries(pos).filter(([, p]) => Date.now() - p.at < 10 * 60000 && Number.isFinite(p.lat));
+    for (const c of crashes) {
+      if (c.id in assign) { if (assign[c.id]) c.assign = assign[c.id]; continue; }
+      if (c.test || !c.routes.length || alerted[c.id]) continue;   // assigned only when first alerted
+      let best = null;
+      for (const [u, p] of live) {
+        const rd = x => ALIASES[x] || x;
+        let mi = null;
+        if (p.road && c.road && rd(p.road) === rd(c.road) && p.mp != null && c.mp != null) mi = Math.abs(p.mp - c.mp);
+        else if (Number.isFinite(c.lat)) mi = km(p.lat, p.lon, c.lat, c.lon) / 1.609 * 1.25;   // straight line, plus road winding
+        if (mi != null && mi <= 40 && (!best || mi < best.mi)) best = { unit: u, mi: Math.round(mi * 10) / 10 };
+      }
+      assign[c.id] = best;
+      if (best) c.assign = best;
+    }
+    for (const k of Object.keys(assign)) if (!crashes.some(c => c.id === k)) delete assign[k];
+  }
 
   // Alert each route once per crash (again only if it turns into a full closure).
   const sends = [];         // { rid, msg } to deliver
@@ -743,7 +778,7 @@ async function poll(env, opt = {}) {
     CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""} · ${Object.entries(camv).map(([k, v]) => `${k}:${v.seen}/${v.n}`).join(" ") || "none"}` };
   // IMAP CAD calls touched in the last 2 hours ride along with the board (the full day is at /api/cad).
   const notes = (cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json")).items || []).filter(n => Date.now() - n.upd * 1000 < NOTE_TTL_MIN * 60000);
-  const next = { crashes, alerted, locs, sources, notes, camv, camn, checked: Date.now() };
+  const next = { crashes, alerted, locs, sources, notes, camv, camn, assign, checked: Date.now() };
   // KV free plan allows ~1,000 writes a day: only write when something changed,
   // plus a heartbeat every 10 minutes so the app can show "last checked".
   const changed = JSON.stringify(prev.crashes) !== JSON.stringify(crashes) ||
@@ -1243,7 +1278,7 @@ const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with came
 function pushCrash(c) {
   if (!c || String(c.id || "").startsWith("test-")) return undefined;
   return { id: c.id, road: c.road, dir: c.dir, mp: c.mp, desc: String(c.desc || "").slice(0, 180), summary: c.summary, spot: c.spot, cam: c.cam, verify: c.verify, county: c.county, lat: c.lat, lon: c.lon,
-    lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap, sent: c.sent,
+    lanes: c.lanes, closed: c.closed, reported: c.reported, updated: c.updated, source: c.source, kind: c.kind, fatal: c.fatal, entrap: c.entrap, sent: c.sent, assign: c.assign,
     nearby: c.nearby, routes: c.routes, possible: c.possible, mpFrom: c.mpFrom,
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
 }
@@ -1261,7 +1296,8 @@ function message(rid, c, maybe, closure) {
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.sent?.note ? `\n📝 ${c.sent.note}` : "") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
-  return { title: heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title, body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", sent: !!c.sent, c: pushCrash(c) };
+  const unit = c.assign ? `Unit ${c.assign.unit}, please respond · ` : "";
+  return { title: unit + (heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title), body: (c.assign ? `🚚 Closest unit: P-${c.assign.unit} (${c.assign.mi} mi)\n` : "") + heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", sent: !!c.sent, c: pushCrash(c) };
 }
 
 function urgentMessage(rid, c, level) {

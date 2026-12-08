@@ -309,6 +309,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <h4>${typePill}${c.closed ? '<span class="pill">All lanes closed</span>' : ""}${kind === "maybe" ? '<span class="pill w">No mile marker</span>' : ""}${c.fatal ? '<span class="pill fatal">☠️ Fatality</span>' : c.entrap ? '<span class="pill entrap">🚑 Entrapment</span>' : ""}${/^Scanner/.test(c.source || "") ? `<span class="pill scan">📻 Scanner${c.verify ? "" : " – unconfirmed"}</span>` : ""}${c.verify ? `<span class="pill verified">✅ Confirmed by ${c.verify.length} sources: ${esc(c.verify.join(" + "))}</span>` : ""}${c.cam?.seen === "yes" ? `<span class="pill camyes">📷 Incident verified with cameras${camLane(c.cam.where) ? " – " + esc(camLane(c.cam.where)) : ""}</span>` : c.cam?.seen === "no" ? `<span class="pill camno">📷 ${c.kind === "slow" ? "Traffic looks normal on camera" : "Not visible on camera"}</span>` : ""}${esc(where)}</h4>
       <div class="meta">${esc([c.county && c.county + " County", ago(c.reported), c.source && `via ${c.source}`].filter(Boolean).join(" · "))}</div>
       ${c.summary ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.summary)}</div>` : ""}${c.spot ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📍 ${esc(c.spot.replace(/^\w/, x => x.toUpperCase()))}</div>` : ""}${c.cam?.seen === "yes" && c.cam.cause ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">🔎 Camera shows: ${esc(c.cam.cause)}</div>` : ""}
+      ${c.assign ? `<div class="sum" style="color:#fef3c7;-webkit-text-fill-color:#fef3c7;background:#78350f">🚚 ${String(c.assign.unit) === String(me?.unit) ? "<b>You're the closest unit</b> — please respond" : `Closest unit: <b>P-${esc(c.assign.unit)}</b> (${esc(c.assign.mi)} mi) — please respond`}</div>` : ""}
       ${c.sent?.note ? `<div class="sum" style="color:#e8f2fb;-webkit-text-fill-color:#e8f2fb;background:#12304a">📝 ${esc(c.sent.note)}</div>` : ""}
       <p>${esc(c.desc)}${c.lanes ? `<br><b>Lanes:</b> ${esc(c.lanes)}` : ""}</p>
       ${audioHtml(c)}
@@ -984,7 +985,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function announcement(c, snd) {
     const heard = /^Scanner/.test(c.source || "") ? " Heard on scanner, unconfirmed." : "";
     const cam = c.cam?.seen === "yes" ? (c.kind === "slow" ? " Backup visible on camera." : " Confirmed on camera.") : c.cam?.seen === "no" ? " Not visible on camera." : "";
-    return `${c.test ? "Test. " : ""}${WHAT[snd]}. ${spokenPlace(c)}${heard}${cam}`;
+    const unit = c.assign?.unit ? `Unit ${c.assign.unit}, please respond to: ` : "";
+    return `${c.test ? "Test. " : ""}${unit}${WHAT[snd]}. ${spokenPlace(c)}${heard}${cam}`;
   }
   // Recorded voice (record.html): download once, play the clips back to back.
   // Falls back to the phone's own voice if a clip is missing.
@@ -1001,6 +1003,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   });
   async function playClips(keys) {
     if (keys) keys = keys.filter(k => !/^cam_/.test(k) || (voicePack && voicePack[k]));   // camera phrases are optional
+    // "Unit 378, please respond to" is optional until those two clips are recorded.
+    if (keys && keys[0] !== undefined && keys.includes("unit") && !(voicePack?.unit && voicePack?.respond)) keys = keys.slice(0, keys.indexOf("unit")).concat(keys.slice(keys.indexOf("respond") + 1));
     if (!audio || !voicePack || !keys || !keys.every(k => voicePack[k])) return false;
     try {
       await audio.resume();
@@ -1230,6 +1234,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const LOC_KEY = "imapct.loc";
   const OUR_ROADS = [...new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)))];
   const roadNames = rd => rd === "US-52" ? ["US-52", "I-285"] : [rd];
+  let posSentAt = 0;
   let locWatch = null, lastFix = null, lastQuery = { t: 0, lat: 0, lon: 0 }, mmHistory = [];
   const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
     const h = Math.sin(x / 2) ** 2 + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
@@ -1295,6 +1300,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("locRoad").textContent = s.road.replace(/^US-/, "US ");
       $("locMM").textContent = `MM ${mp.toFixed(1)}`;
       $("locSub").textContent = [dir, zone ? zoneName(zone) : "outside our zones", s.d > 0.3 ? `${(s.d / 1.609).toFixed(1)} mi from the road` : ""].filter(Boolean).join(" · ");
+      // Report this truck's position (about once a minute) so the closest unit can be named on new calls.
+      if (me?.unit && Date.now() - posSentAt > 55000) {
+        posSentAt = Date.now();
+        fetch(`${API_BASE}/api/pos`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ unit: me.unit, lat, lon, road: s.d <= 0.5 ? s.road : null, mp: s.d <= 0.5 ? mp : null, dir }) }).catch(() => { posSentAt = 0; });
+      }
     } catch { $("locSub").textContent = "Couldn't reach NCDOT — will retry."; lastQuery.t = 0; }
   }
   $("locBtn").addEventListener("click", () => locStart());

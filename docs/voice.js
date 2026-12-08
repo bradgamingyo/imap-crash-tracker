@@ -4,6 +4,9 @@
 // Clips are recorded on record.html and stored by the alert worker.
 
 export const CLIPS = [
+  // Dispatch: "Unit 378, please respond to …" (the closest unit), before the call
+  ["unit", "Unit"],
+  ["respond", "please respond to"],
   // What happened
   ["what_fatal", "Fatality reported"],
   ["what_entrap", "Entrapment reported"],
@@ -67,6 +70,9 @@ export function numberKeys(n) {
 export function alertKeys(c, level) {
   const keys = [];
   if (c.test) keys.push("test");
+  // Closest unit first: "Unit" · "three" "seventy" "eight" · "please respond to"
+  const uk = c.assign?.unit ? numberKeys(c.assign.unit) : null;
+  if (uk) keys.push("unit", ...uk, "respond");
   keys.push(`what_${level}`);
   const road = !c.road || c.road === "Unknown road" ? null : c.road;
   if (!road) keys.push("no_location");

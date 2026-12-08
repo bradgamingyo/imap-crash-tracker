@@ -592,7 +592,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("camsCount").textContent = `${zones.reduce((n, z) => n + z.list.length, 0)} cameras`;
     const groupName = id => GROUPS.find(g => g.id === id)?.name || "";
     $("camsList").innerHTML = zones.length ? zones.map(z => `<details class="czone"${z.mine || q ? " open" : ""}><summary>${esc(z.zone || z.id)}${z.mine ? '<span class="cmine">your zone</span>' : ""} · ${z.list.length} camera${z.list.length === 1 ? "" : "s"}<small>${esc(groupName(z.group))} · ${esc(z.label)}</small></summary>
-      <div class="cgrid">${z.list.map(k => `<button type="button" class="ccam live" data-img="${esc(k.img)}" data-name="${esc(k.name)}"><img loading="lazy" src="${esc(k.img)}" alt=""><span><b>${esc(k.road)} ${esc(k.dir)} MM ${esc(k.mp)}</b><br>${esc(k.name)}</span></button>`).join("")}</div></details>`).join("")
+      <div class="cgrid">${z.list.map(k => `<div class="ccam"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}"><img loading="lazy" src="${esc(k.img)}" alt=""><span><b>${esc(k.road)} ${esc(k.dir)} MM ${esc(k.mp)}</b><br>${esc(k.name)}</span></button>${/^https:\/\/www\.drivenc\.gov\//.test(k.dn || "") ? `<a class="cdn" href="${esc(k.dn)}" target="_blank" rel="noopener">Open on DriveNC ↗</a>` : ""}</div>`).join("")}</div></details>`).join("")
       : `<div class="cadempty">No cameras match.</div>`;
   }
 

@@ -827,7 +827,10 @@ export default {
           const at = camRoadMp(k);
           if (!at || !r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) && at.mp <= Math.max(a, b))) continue;
           const d = (/-\d{1,3}(?:\.\d+)?([NSEW])[_\s-]/i.exec(k.name || "") || [])[1] || "";
-          list.push({ name: k.name, img: k.img, road: at.road, mp: at.mp, dir: { N: "NB", S: "SB", E: "EB", W: "WB" }[d.toUpperCase()] || "" });
+          // DriveNC's own camera list, filtered to this camera's road and mile marker (as written in its name).
+          const nm = /-(I|US|NC)[\s-]?(\d{1,3})[\s-]+(\d{1,3}(?:\.\d+)?)/i.exec(k.name || "");
+          const dn = nm ? `https://www.drivenc.gov/cctv?start=0&length=10&filters%5B0%5D%5Bi%5D=3&filters%5B0%5D%5Bs%5D=${encodeURIComponent(`${nm[1].toUpperCase()}-${nm[2]}`)}&order%5Bi%5D=1&order%5Bdir%5D=asc&search=${encodeURIComponent(nm[3])}` : "";
+          list.push({ name: k.name, img: k.img, road: at.road, mp: at.mp, dir: { N: "NB", S: "SB", E: "EB", W: "WB" }[d.toUpperCase()] || "", dn });
         }
         list.sort((a, b) => a.road.localeCompare(b.road) || a.mp - b.mp);
         return { id: r.id, group: r.id.split("-")[0], zone: zoneName(r), label: r.label, cams: list };

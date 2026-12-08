@@ -265,9 +265,10 @@ export default {
       const cad = await cadLoad(env);
       const today = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
       const on = st.onduty?.day === today ? st.onduty : { units: {}, off: {} };
-      const ids = new Set([...Object.keys(on.units || {}), ...Object.keys(pos).filter(u => Date.now() - pos[u].at < 12 * 3600000)]);
-      const units = [...ids].map(u => {
-        const p = pos[u] && Date.now() - pos[u].at < 12 * 3600000 ? pos[u] : null;
+      // Only units on the app right now (heard from in the last 15 minutes).
+      const ids = Object.keys(pos).filter(u => Date.now() - (pos[u].seen || pos[u].at || 0) < 15 * 60000);
+      const units = ids.map(u => {
+        const p = pos[u].at && Number.isFinite(pos[u].lat) && Date.now() - pos[u].at < 12 * 3600000 ? pos[u] : null;
         const call = (cad.items || []).filter(x => (x.units || []).includes(u)).sort((a, b) => b.upd - a.upd)[0];
         const zone = p?.road && p.mp != null ? ALL_ROUTES.find(r => !r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === (ALIASES[p.road] || p.road) && p.mp >= Math.min(a, b) && p.mp <= Math.max(a, b))) : null;
         return { unit: u, checkedIn: on.units?.[u] || null, offDuty: on.off?.[u] || null,
@@ -601,11 +602,17 @@ export default {
       const b = await req.json().catch(() => ({}));
       const u = (String(b.unit || "").match(/\d{3,4}/) || [""])[0];
       const lat = Number(b.lat), lon = Number(b.lon);
-      if (!u || !Number.isFinite(lat) || !Number.isFinite(lon)) return new Response(JSON.stringify({ error: "bad position" }), { status: 400, headers: cors });
+      if (!u) return new Response(JSON.stringify({ error: "bad unit" }), { status: 400, headers: cors });
       const pos = (await env.KV.get("unitpos", "json")) || {};
-      for (const [k, p] of Object.entries(pos)) if (Date.now() - p.at > 12 * 3600000) delete pos[k];
+      for (const [k, p] of Object.entries(pos)) if (Date.now() - (p.seen || p.at) > 12 * 3600000) delete pos[k];
+      // App open, no location (mile marker off): just "on the app now".
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || b.lat == null) {
+        pos[u] = { ...(pos[u] || {}), seen: Date.now() };
+        await env.KV.put("unitpos", JSON.stringify(pos));
+        return new Response(JSON.stringify({ ok: true }), { headers: cors });
+      }
       pos[u] = { lat: Math.round(lat * 1e4) / 1e4, lon: Math.round(lon * 1e4) / 1e4, road: AI_ROADS.includes(b.road) || /^(I|US)-\d+$/.test(b.road || "") ? b.road : null,
-        mp: Number.isFinite(Number(b.mp)) && b.mp !== null ? Math.round(Number(b.mp) * 10) / 10 : null, dir: String(b.dir || "").slice(0, 12), at: Date.now() };
+        mp: Number.isFinite(Number(b.mp)) && b.mp !== null ? Math.round(Number(b.mp) * 10) / 10 : null, dir: String(b.dir || "").slice(0, 12), at: Date.now(), seen: Date.now() };
       await env.KV.put("unitpos", JSON.stringify(pos));
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
@@ -751,7 +758,7 @@ async function poll(env, opt = {}) {
   const assign = structuredClone(prev.assign || {});
   {
     const pos = (await env.KV.get("unitpos", "json")) || {};
-    const live = Object.entries(pos).filter(([, p]) => Date.now() - p.at < 10 * 60000 && Number.isFinite(p.lat));
+    const live = Object.entries(pos).filter(([, p]) => p.at && Date.now() - p.at < 10 * 60000 && Number.isFinite(p.lat));
     for (const c of crashes) {
       if (c.id in assign) { if (assign[c.id]) c.assign = assign[c.id]; continue; }
       if (c.test || !c.routes.length || alerted[c.id]) continue;   // assigned only when first alerted

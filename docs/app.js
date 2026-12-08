@@ -220,6 +220,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("camsBtn").style.display = "";
     if (cadTab === "cad") loadCad();
     if (supKey && $("unitsBox").open) loadUnits();
+    // "On the app" heartbeat for the supervisors' Active units list (position is sent separately when the mile marker is on).
+    if (me?.unit && Date.now() - posSentAt > 120000 && Date.now() - (window.__hereAt || 0) > 120000) {
+      window.__hereAt = Date.now();
+      fetch(`${API_BASE}/api/pos`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ unit: me.unit }) }).catch(() => {});
+    }
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));
@@ -575,7 +580,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         const where = u.pos ? `<span class="uw">📍 ${esc([u.pos.road, u.pos.dir, u.pos.mp != null ? `MM ${u.pos.mp}` : ""].filter(Boolean).join(" · "))}</span>${u.pos.zone ? ` · ${esc(u.pos.zone)}` : ""} <span class="us">${stale ? `<span class="ubadge stale">last seen ${mins(u.pos.at)} min ago</span>` : `${mins(u.pos.at)} min ago`}</span>` : `<span class="us">No location (mile marker off)</span>`;
         const call = u.call ? `<button type="button" class="ucall" data-ucall="${esc(u.call.no)}">#${esc(u.call.no)} · ${esc(u.call.type)}${u.call.road ? ` · ${esc(u.call.road)} ${esc(u.call.mp ?? "")}` : ""} · ${esc(u.call.status)}</button>` : "";
         return `<div class="urow${u.offDuty ? " off" : ""}"><b>P-${esc(u.unit)}</b><div>${badge}<br>${where}${u.checkedIn ? `<br><span class="us">Checked in ${esc(t(u.checkedIn))}</span>` : ""}</div>${call}</div>`;
-      }).join("") : `<div class="cadempty">No units have checked in yet today.</div>`;
+      }).join("") : `<div class="cadempty">No units on the app right now.</div>`;
     } catch {}
   }
   $("unitsBox").addEventListener("toggle", () => { if ($("unitsBox").open) loadUnits(); });

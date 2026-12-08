@@ -1356,6 +1356,7 @@ const BCFY_GROUPS = [
   "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
   "7118-52170",   // NC Highway Patrol Troop D District 2 (Guilford Co) dispatch, on VIPER
   "7118-51830",   // NCDOT IMAP Dispatch Forsyth (IMDspFDR), on VIPER — call notes only (see IMAP_DISPATCH)
+  "7118-52185",   // NC Highway Patrol Troop E District 7 (Yadkin / Davie), on VIPER (2nd request: 5 channels per request)
 ];
 // IMAP dispatch: not used for crash alerts. When dispatch sends a unit somewhere, the call note is
 // shown on that zone's board (single zones only, not supervisors).
@@ -1364,7 +1365,7 @@ const NOTE_TTL_MIN = 120;
 // IMAP status callouts that aren't call notes: 10-41 (on duty) and 10-42 (off duty).
 const IMAP_SKIP_RE = /\b(?:10[\s-]?4[12]|104[12]|ten[\s-]?forty[\s-]?(?:one|two))\b/i;
 // Which county / zone group each channel covers (for cross-street look-ups and the fatality fallback area).
-const BCFY_COUNTY = { "7118-52170": "Guilford" };
+const BCFY_COUNTY = { "7118-52170": "Guilford", "7118-52185": "Davie / Yadkin" };
 const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90" };
 const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2" };
 const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
@@ -1527,17 +1528,24 @@ async function bcfyPollOnce(env) {
   if (aiOut && new Date().getUTCMinutes() % 3 !== 0) return "Gemini mode: next batch within 3 min";
   const now = Math.floor(Date.now() / 1000);
   // Ask only for calls newer than the last one seen (never re-read = never re-billed).
-  const posOk = st.pos.last && now - st.pos.last < 7200;
-  const path = `/calls/v1/live/?groups=${BCFY_GROUPS.slice(0, 5).join(",")}${posOk ? `&pos=${st.pos.last}` : ""}`;
-  let body;
-  try {
-    const r = await bcfyGet(env, path);
-    body = JSON.parse(r.text);
-    if (r.status !== 200 || body.errors) { st.log = [`${new Date().toISOString()} ${r.status} ${r.text.slice(0, 200)}`, ...(st.log || [])].slice(0, 10); await env.KV.put("bcfy", JSON.stringify(st)); return `error ${r.status}`; }
-  } catch (e) { return `error ${e.message}`; }
-  const calls = (body.calls || []).filter(c => !st.pos.last || c.ts > st.pos.last);
+  // Broadcastify takes up to 5 channels per request, so channels go in groups of 5, each with its own position.
+  if (st.pos.last && !st.pos.c0) st.pos = { c0: st.pos.last };   // from before there were two groups
+  const calls = [];
+  for (let k = 0; k * 5 < BCFY_GROUPS.length; k++) {
+    const key = `c${k}`, last = st.pos[key];
+    const posOk = last && now - last < 7200;
+    const path = `/calls/v1/live/?groups=${BCFY_GROUPS.slice(k * 5, k * 5 + 5).join(",")}${posOk ? `&pos=${last}` : ""}`;
+    let body;
+    try {
+      const r = await bcfyGet(env, path);
+      body = JSON.parse(r.text);
+      if (r.status !== 200 || body.errors) { st.log = [`${new Date().toISOString()} ${key} ${r.status} ${r.text.slice(0, 200)}`, ...(st.log || [])].slice(0, 10); dirty = true; continue; }
+    } catch (e) { st.log = [`${new Date().toISOString()} ${key} ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true; continue; }
+    calls.push(...(body.calls || []).filter(c => !last || c.ts > last));
+    if (body.lastPos && body.lastPos !== last) { st.pos[key] = body.lastPos; dirty = true; }
+  }
+  calls.sort((a, b) => a.ts - b.ts);
   st.count += calls.length;
-  if (body.lastPos && body.lastPos !== st.pos.last) { st.pos = { last: body.lastPos }; dirty = true; }
   const found = [], followups = [], notes = [], rlog = [];
   // Every clip goes into a saved queue first and leaves only once it's transcribed (or after 4 failed
   // tries / too long a wait, which is recorded). Clips over this check's limit wait for the next check.

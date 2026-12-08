@@ -94,8 +94,8 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
       <div class="lbl">Zones <span style="font-weight:600;text-transform:none;letter-spacing:0">– tap every zone you're covering</span></div>
       <div id="routes" class="routes"></div>
       <p id="pickNote" class="small" style="margin:8px 2px 0;color:var(--mute)"></p>
-      <div class="lbl" style="margin-top:14px">Unit number <span style="font-weight:600;text-transform:none;letter-spacing:0">– for IMAP CAD (optional)</span></div>
-      <input id="unit" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="e.g. 378" style="width:100%;padding:12px;font-size:17px;border:2px solid #c9d3df;border-radius:10px">
+      <div class="lbl" style="margin-top:14px">Unit number <span style="font-weight:600;text-transform:none;letter-spacing:0">– required, remembered on this phone</span></div>
+      <input id="unit" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="e.g. 378" required style="width:100%;padding:12px;font-size:17px;border:2px solid #c9d3df;border-radius:10px">
       <p id="err" class="err"></p>
       <button class="pri go" type="submit">Continue</button>
     </form>
@@ -363,6 +363,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261208g"></script>
+<script type="module" src="app.js?v=20261208h"></script>
 </body>
 </html>

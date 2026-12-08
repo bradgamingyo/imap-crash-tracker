@@ -49,7 +49,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
 
   // ---------- sign in ----------
   function drawPicker() {
-    if ($("unit") && me?.unit && !$("unit").value) $("unit").value = me.unit;
+    // The unit number is remembered on this phone (even after End shift / Change zone), so it's only typed once.
+    const savedUnit = me?.unit || store.get("imapct.unit") || "";
+    if ($("unit") && savedUnit && !$("unit").value) $("unit").value = savedUnit;
     // Group tabs just switch which list is shown; picks in other groups are kept (count shown on the tab).
     const cnt = g => [...pickRoutes].filter(id => groupOf(id) === g).length;
     $("groups").innerHTML = GROUPS.map(g =>
@@ -94,7 +96,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // Keep them in zone order.
     const order = GROUPS.flatMap(g => [...g.routes.map(r => r.id), `${g.id}-all`]);
     const routes = order.filter(id => pickRoutes.has(id));
-    const unit = ($("unit").value.match(/\d{2,4}/) || [""])[0];   // "P378" or "378" → 378
+    const unit = ($("unit").value.match(/\d{3,4}/) || [""])[0];   // "P378" or "378" → 378
+    if (!unit) { $("unit").focus(); return $("err").textContent = "Enter your unit number (for example 378) to start your shift."; }
+    store.set("imapct.unit", unit);
     me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit };
     store.set("imapct.me", me);
     justSignedIn = true;
@@ -1344,6 +1348,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     };
   }
 
-  if (me && myRoutes().length && myRoutes().every(id => ALL_ROUTES.some(r => r.id === id) || id.endsWith("-all"))) showBoard();
-  else showSignin();
+  if (me && !me.unit && store.get("imapct.unit")) { me.unit = store.get("imapct.unit"); store.set("imapct.me", me); }
+  if (me && me.unit && myRoutes().length && myRoutes().every(id => ALL_ROUTES.some(r => r.id === id) || id.endsWith("-all"))) showBoard();
+  else {
+    // Signed in from before the unit number was required: pick up where they were, just add the unit.
+    if (me && !me.unit) { pickRoutes = new Set(myRoutes()); pickGroup = me.group || pickGroup; }
+    showSignin();
+    if (me && !me.unit) $("err").textContent = "Enter your unit number to start your shift.";
+  }
 }

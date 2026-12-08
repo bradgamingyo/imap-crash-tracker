@@ -1596,7 +1596,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     const need = e => e.night ? 2 : 1;
     for (const e of [...saved].filter(e => e.pending && (e.vcount || 0) < need(e) && (!e.vcount || (e.seen2 && e.vSweep !== e.seenSweep)))) {
       if (n++ >= 2) break;
-      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description, night: e.night }).catch(() => ({ seen: "unclear" }));
+      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description.replace(/^🔥 Possible vehicle fire \/ smoke — /, ""), night: e.night, fire: e.fire }).catch(() => ({ seen: "unclear" }));
       // A plain backup isn't an incident for the patrol (congestion alerts cover that).
       if (r.seen === "yes" && !/backup/i.test(r.where || "") && (!e.night || r.vehicle)) {
         e.vcount = (e.vcount || 0) + 1; e.vSweep = e.seenSweep || 1; e.verified = e.vcount >= need(e);
@@ -1609,7 +1609,8 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     const t = Math.floor(Date.now() / 1000);
     for (const e of saved) if (e.pending && e.verified && e.seen2) {
       e.pending = false; e.Reported = t; e.LastUpdated = t; e.ID = `cam-${e.camId}-${t}`;
-      if (e.lightsOn) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + ` Lights on: ${e.lightsOn}. Check the camera before rolling.`;
+      if (e.fire) { e.kind = "fire"; e.EventSubType = "vehicle fire"; }
+      if (e.lightsOn) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + ` ${e.fire ? "Burning / smoking" : "Lights on"}: ${e.lightsOn}. Check the camera before rolling.`;
       if (e.inLane || e.night) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
       changed = true;
     }
@@ -1647,16 +1648,19 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     `unless red/blue or amber light bars are clearly lit on an emergency or tow vehicle. ` +
 
     `For each image decide whether it shows a likely traffic incident: a vehicle stopped on the shoulder or in a travel lane, ` +
-    `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights. ` +
+    `vehicles at odd angles or damaged, a tow truck working, emergency vehicles, or flashing police, fire or ambulance lights, ` +
+    `or SMOKE or FLAMES coming from a vehicle or from right beside the road (a column or plume of gray/black smoke, or orange flames). ` +
+    `Not smoke: fog, mist, low cloud, steam or condensation, cold-weather exhaust, dust or road spray behind trucks, haze, and smoke from far-off chimneys or factories. ` +
     `Normal moving traffic, slow or heavy traffic, cars in parking lots, and empty work zones do NOT count. ` +
     `For a "yes", also say where it is: "where" = right shoulder, left shoulder, median, right lane, middle lane, left lane, two or more lanes, all lanes, on-ramp, off-ramp or gore area — ` +
     `right/left as a driver in that direction of traffic sees it, not as the camera sees it; and "side" = which traffic it's in if you can tell ("traffic moving away from camera" or "traffic coming toward camera"), else "". ` +
-    `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words", "where": "...", "side": "..."}. ` +
+    `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words", "where": "...", "side": "...", "fire": true if you see smoke or flames, else false}. ` +
     `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.` +
     (night ? ` IT IS DUSK OR NIGHT: these pictures are dark and full of headlights. At night say "yes" ONLY for clearly BLUE (or blue and red) ` +
       `emergency light bars on a vehicle on or beside the road, usually seen as a bright blue glow or blue strobe. White or yellow headlights, ` +
       `red taillights and brake lights, street lights, glare and lens flare are normal traffic: answer "no". Not emergency lights: the blue sky at dawn or dusk, blue-white LED or HID headlights, blue highway signs, street lights, reflections, glare and lens flare. ` +
-      `Real emergency lights are several very bright blue (often with red) points or strobes in a bar on top of or behind a stopped vehicle. Put "blue lights" in "what" when you see them.` : "");
+      `Real emergency lights are several very bright blue (often with red) points or strobes in a bar on top of or behind a stopped vehicle. Put "blue lights" in "what" when you see them. ` +
+      `Also at night: a vehicle ON FIRE (bright orange or yellow flames, not headlights or street lights) counts — set "fire": true.` : "");
   const parts = [{ text: prompt }];
   pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
   const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 1000 } });
@@ -1687,16 +1691,17 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     // Nothing alerts on the patrol model's word alone (it's the quick, cheap one and sometimes imagines
     // flashing lights). Every sighting waits for a second opinion from the stronger model, and one
     // stopped IN a lane must also still be there on the next sweep.
-    if (night && !/blue/i.test(a.what || "")) continue;   // at night only blue lights count
+    const fire = a.fire === true || /\b(smoke|smoking|flames?|fire|burning)\b/i.test(a.what || "");
+    if (night && !/blue/i.test(a.what || "") && !fire) continue;   // at night only blue lights (or flames) count
     const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
     const wait = saved.find(e => e.pending && e.camId === x.cam.id);
     if (wait) { if (!wait.seen2) { wait.seen2 = true; wait.seenSweep = 2; added++; } continue; }
-    saved.push({ pending: true, verified: false, inLane, night, seen2: !inLane && !night, camImg: x.cam.img, camName: x.cam.name,
+    saved.push({ pending: true, verified: false, inLane: inLane && !fire, night, fire, seen2: (!inLane || fire) && !night, camImg: x.cam.img, camName: x.cam.name,
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
       Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
       spot: String(a.where || "").slice(0, 40),
-      Description: `AI spotted on camera ${x.cam.name}: ${String(a.what || "possible incident").slice(0, 80)}` +
+      Description: `${fire ? "🔥 Possible vehicle fire / smoke — " : ""}AI spotted on camera ${x.cam.name}: ${String(a.what || "possible incident").slice(0, 80)}` +
         `${a.where ? ` — ${String(a.where).slice(0, 40)}` : ""}. Check the camera before rolling.`,
       area: PATROL_GROUP,
     });
@@ -1733,7 +1738,9 @@ async function camConfirm(env, cam, c) {
     ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
       `Your job is to check that claim strictly. Say "yes" ONLY if you can clearly see it yourself in this picture. Headlights, taillights, ` +
       `brake lights, street lights, sun glare and reflections at dusk or night are NOT emergency lights; normal or heavy moving traffic is NOT an incident. ` +
-      (c.night ? `It is dusk or night: say "yes" only if you clearly see BLUE (or blue and red) emergency light bars ON A VEHICLE that is stopped on or beside the road, ` +
+      (c.fire ? `The claim is smoke or fire: say "yes" only if you clearly see smoke or flames coming from a vehicle or right beside the road. Not smoke: fog, mist, low cloud, steam or condensation, cold-weather exhaust, dust or road spray behind trucks, haze, and smoke from far-off chimneys or factories. ` +
+        `For "vehicle" name what is burning or smoking (e.g. "car on right shoulder"). ` : "") +
+      (c.night && !c.fire ? `It is dusk or night: say "yes" only if you clearly see BLUE (or blue and red) emergency light bars ON A VEHICLE that is stopped on or beside the road, ` +
         `and you can say which vehicle they are on. Not emergency lights: the blue sky at dawn or dusk, blue-white LED or HID headlights, blue highway signs, street lights, reflections, glare and lens flare. A blue glow you can't tie to a vehicle is "no". White, yellow or red lights alone are "no". ` : `If it's dark, blurry or you are not sure, answer "no". `) +
       `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | \"\"", ` +
       `"vehicle": "the vehicle the emergency lights are on, e.g. \"police SUV on right shoulder\", or \"\" if you can't see one"}.`

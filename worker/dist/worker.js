@@ -2334,11 +2334,14 @@ function vehicleIn(text) {
 // One IMAP dispatch call → a note for the zone(s) it's about: the zone number said on the air
 // ("three-oh-two" → 302), or else the zone(s) the road + mile marker falls in.
 function imapNote(c, text) {
-  const zones = new Set();
-  const byName = new Map(ALL_ROUTES.filter(r => /^\d{3}/.test(String(r.zone || ""))).map(r => [String(r.zone).slice(0, 3), r.id]));
-  for (const m of text.matchAll(/(?<!mile marker |mile |mm |exit |the |marker )\b(\d{3})\b/gi)) if (byName.has(m[1])) zones.add(byName.get(m[1]));
+  // Zone: from the location when there is one; otherwise a zone number said on the air ("302 on scene").
+  // Only Triad/Greensboro zones (this channel's area) — "between miles 109 and 110" once matched Metrolina's zone 110.
   const at = imapLoc(text);
-  if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
+  const zones = new Set(zonesAt(at?.road, at?.mp));
+  if (!zones.size) {
+    const byName = new Map(ALL_ROUTES.filter(r => IMAP_GROUPS.has(r.id.split("-")[0]) && /^\d{3}/.test(String(r.zone || ""))).map(r => [String(r.zone).slice(0, 3), r.id]));
+    for (const m of text.matchAll(/(?<!mile marker |mile |miles |mm |exit |the |marker |and |between |to )\b(\d{3})\b(?!\s*(?:mile|and\b))/gi)) if (byName.has(m[1])) zones.add(byName.get(m[1]));
+  }
   // Unit numbers said on the air: "P378", "P-378", "378", "3-7-8" (not mile markers, exits or 10-codes).
   const units = new Set();
   // Tags read phonetically ("Sam X-Ray Charles 5022") are license plates, not units: drop them first.
@@ -2365,7 +2368,8 @@ const CAD_STATUS = [
 ];
 // From the IMAP 10-code card: codes that set a call's status, and codes that say what the call is for.
 // 10-24 = assignment completed (still on the road), 10-8 = in service / clear.
-const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Completed", 7: "Clear", 23: "On scene", 17: "En route" };
+// 10-7 (out of service) doesn't close a call: "10-4, 10-7" was a misheard 10-17 that closed a fresh dispatch.
+const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Completed", 23: "On scene", 17: "En route" };
 const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled"]);
 // How a call ended, when it's said on the radio ("10-8, vehicle tagged" = a 303 sticker went on an abandoned vehicle).
 const CAD_OUTCOMES = [
@@ -2472,7 +2476,8 @@ const isoDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "Am
 // number throws off the shared parser, so tidy that first.
 function imapLoc(text) {
   const t = String(text || "").replace(/\b(?:isolated|i\s*to|i-?\s*2-)\s*-?\s*8?5\b/gi, "I-285")   // "isolated 5" / "I to 85" = I-285.replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ")
-    .replace(/\b(?:at\s+)?the\s+(?:one\s+)?hundred\b(?!\s+(?:and|block))/gi, "at the 100");
+    .replace(/\b(?:at\s+)?the\s+(?:one\s+)?hundred\b(?!\s+(?:and|block))/gi, "at the 100")
+    .replace(/\bbetween\s+(?:the\s+|miles?\s+|mile markers?\s+)?(\d{1,3})\s+and\s+(?:the\s+)?\d{1,3}\b/gi, "at the $1");   // "between miles 109 and 110" → 109
   const at = scannerRoad(t);
   // "285 northbound, 100 mile" — a number right before "mile" is the mile marker.
   if (at && at.mp == null) {
@@ -2481,7 +2486,9 @@ function imapLoc(text) {
   }
   return at;
 }
-const zonesAt = (road, mp) => road && mp != null ? ALL_ROUTES.filter(r => !r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 0.5 && mp <= Math.max(a, b) + 0.5)).map(r => r.id) : [];
+// IMAP Dispatch Forsyth (Triad) covers the Triad and Greensboro zones; the same road and mile marker exists in other regions.
+const IMAP_GROUPS = new Set(["g1", "g2"]);
+const zonesAt = (road, mp) => road && mp != null ? ALL_ROUTES.filter(r => IMAP_GROUPS.has(r.id.split("-")[0]) && r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 0.5 && mp <= Math.max(a, b) + 0.5)).map(r => r.id) : [];
 
 // AI reading of IMAP transmissions (Groq, structured JSON). Each transmission gets: what kind it is,
 // unit, location, call type, status, vehicle, which open call it belongs to, and how sure it is.

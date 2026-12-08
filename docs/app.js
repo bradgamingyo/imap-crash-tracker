@@ -701,7 +701,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const j = cadData || { items: [] };
     const myU = String(me?.unit || "").match(/\d{3}/)?.[0] || "";
     const items = (j.items || []).slice().sort((a, b) => b.upd - a.upd);
-    const open = items.filter(x => !cadClosed(x));
+    // A call that just closed stays in the active list for 10 minutes (marked cleared) so it doesn't vanish mid-glance.
+    const nowS = Date.now() / 1000;
+    const open = items.filter(x => !cadClosed(x) || nowS - (x.upd || x.at) < 600);
     const sets = {
       all: open,
       mine: open.filter(x => myU && (x.units || []).includes(myU)),
@@ -711,8 +713,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     };
     // Dashboard
     const tile = (n, label, hot) => `<div class="${hot && n ? "hot" : ""}"><b>${n}</b><span>${label}</span></div>`;
-    $("cadDash").innerHTML = tile(open.length, "Active", 1) + tile(myU ? sets.mine.length : "–", "Assigned", 1) + tile(items.filter(x => x.origin === "self" && !cadClosed(x)).length, "Self") +
-      tile(sets.unas.length, "Unassigned", 1) + tile(sets.hist.length, "Completed");
+    const act = x => !cadClosed(x);
+    $("cadDash").innerHTML = tile(open.filter(act).length, "Active", 1) + tile(myU ? sets.mine.filter(act).length : "–", "Assigned", 1) + tile(items.filter(x => x.origin === "self" && !cadClosed(x)).length, "Self") +
+      tile(sets.unas.filter(act).length, "Unassigned", 1) + tile(sets.hist.length, "Completed");
     const r = j.radio || {};
     const ago = s => { if (!s) return "never"; const m = Math.round((Date.now() / 1000 - s) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`; };
     const fresh = r.lastCheck && Date.now() / 1000 - r.lastCheck < 120;

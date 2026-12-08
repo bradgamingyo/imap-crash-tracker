@@ -818,6 +818,26 @@ export default {
       }
       return new Response(JSON.stringify({ items: out.slice(0, 100) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/units") {
+      // Supervisor only: every unit active today — checked in on the radio and/or phone reporting its position,
+      // where it is, and the IMAP CAD call it's on.
+      if (!env.BCFY_SECRET || String(url.searchParams.get("k") || "").toLowerCase() !== await supKey(env)) return new Response(JSON.stringify({ error: "supervisor only" }), { status: 403, headers: cors });
+      const st = (await env.KV.get("bcfy", "json")) || {};
+      const pos = (await env.KV.get("unitpos", "json")) || {};
+      const cad = await cadLoad(env);
+      const today = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+      const on = st.onduty?.day === today ? st.onduty : { units: {}, off: {} };
+      const ids = new Set([...Object.keys(on.units || {}), ...Object.keys(pos).filter(u => Date.now() - pos[u].at < 12 * 3600000)]);
+      const units = [...ids].map(u => {
+        const p = pos[u] && Date.now() - pos[u].at < 12 * 3600000 ? pos[u] : null;
+        const call = (cad.items || []).filter(x => (x.units || []).includes(u)).sort((a, b) => b.upd - a.upd)[0];
+        const zone = p?.road && p.mp != null ? ALL_ROUTES.find(r => !r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === (ALIASES[p.road] || p.road) && p.mp >= Math.min(a, b) && p.mp <= Math.max(a, b))) : null;
+        return { unit: u, checkedIn: on.units?.[u] || null, offDuty: on.off?.[u] || null,
+          pos: p ? { road: p.road, mp: p.mp, dir: p.dir, at: p.at, zone: zone ? zoneName(zone) : "" } : null,
+          call: call ? { no: call.no, type: call.type, status: call.status, road: call.road, dir: call.dir, mp: call.mp, open: !CAD_CLOSED.has(call.status), upd: call.upd } : null };
+      }).sort((a, b) => +a.unit - +b.unit);
+      return new Response(JSON.stringify({ units }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/zone-cams") {
       // Every NCDOT camera on each zone, by zone, in mile-marker order (for the Cameras tab).
       const cams = await loadCameras(env).catch(() => []);
@@ -2316,7 +2336,13 @@ async function bcfyPollOnce(env) {
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
     if (/^12693-/.test(c.groupId)) fireLearn(st, text);   // collect fire radio's codes to learn them
     if (IMAP_DISPATCH.has(c.groupId)) {
-      if (IMAP_SKIP_RE.test(text) || IMAP_CHATTER_RE.test(text)) for (const u of imapNote(c, text).units) (st.onduty.units[u] ||= c.ts);   // checked in today
+      if (IMAP_SKIP_RE.test(text) || IMAP_CHATTER_RE.test(text)) {   // checked in (10-41) / out (10-42) today
+        const off = /\b(?:10[\s-]?42|1042|ten[\s-]?forty[\s-]?two|off duty|signing off)\b/i.test(text);
+        for (const u of imapNote(c, text).units) {
+          if (off) { (st.onduty.off ||= {})[u] = c.ts; dirty = true; }
+          else { st.onduty.units[u] ||= c.ts; if (st.onduty.off?.[u] && st.onduty.off[u] < c.ts) delete st.onduty.off[u]; }
+        }
+      }
       if (IMAP_SKIP_RE.test(text)) rlog.push({ ...base(c), text, status: "skipped", note: "10-41 / 10-42 on/off duty" });
       else {
         const n = { ...imapNote(c, text), id: c.id, dur: c.duration, onduty };

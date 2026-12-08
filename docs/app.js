@@ -219,6 +219,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("cadBtn").style.display = myZones.size || myUnit ? "" : "none";
     $("camsBtn").style.display = "";
     if (cadTab === "cad") loadCad();
+    if (supKey && $("unitsBox").open) loadUnits();
     const groupRoutes = new Set(groups.flatMap(x => x.routes.map(r => r.id)));
     const hits = c => c.routes.some(r => mineSet.has(r));
     const maybes = c => c.possible.some(r => mineSet.has(r));
@@ -556,7 +557,32 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
   // Supervisor code: entered once from the board (or the sign-in page), checked by the server, kept on this phone.
-  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; };
+  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; $("unitsBox").hidden = !supKey; if (supKey) loadUnits(); };
+  // Supervisor: all active units, where they are and what call they're on (refreshed with the board).
+  async function loadUnits() {
+    if (!supKey) return;
+    try {
+      const j = await (await fetch(`${API_BASE}/api/units?k=${encodeURIComponent(supKey)}`, { cache: "no-store" })).json();
+      if (j.error) return;
+      const t = s => s ? new Date(s * (s > 1e12 ? 1 : 1000)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+      const mins = ms => Math.round((Date.now() - ms) / 60000);
+      const list = j.units || [];
+      const active = list.filter(u => !u.offDuty);
+      $("unitsCount").textContent = `(${active.length}${list.length > active.length ? ` · ${list.length - active.length} off duty` : ""})`;
+      $("unitsList").innerHTML = list.length ? list.sort((a, b) => !!a.offDuty - !!b.offDuty || +a.unit - +b.unit).map(u => {
+        const busy = u.call?.open, stale = u.pos && mins(u.pos.at) > 15;
+        const badge = u.offDuty ? `<span class="ubadge offd">10-42 off duty ${esc(t(u.offDuty))}</span>` : busy ? `<span class="ubadge busy">${esc(String(u.call.status || "On call").toUpperCase())}</span>` : `<span class="ubadge free">AVAILABLE</span>`;
+        const where = u.pos ? `<span class="uw">📍 ${esc([u.pos.road, u.pos.dir, u.pos.mp != null ? `MM ${u.pos.mp}` : ""].filter(Boolean).join(" · "))}</span>${u.pos.zone ? ` · ${esc(u.pos.zone)}` : ""} <span class="us">${stale ? `<span class="ubadge stale">last seen ${mins(u.pos.at)} min ago</span>` : `${mins(u.pos.at)} min ago`}</span>` : `<span class="us">No location (mile marker off)</span>`;
+        const call = u.call ? `<button type="button" class="ucall" data-ucall="${esc(u.call.no)}">#${esc(u.call.no)} · ${esc(u.call.type)}${u.call.road ? ` · ${esc(u.call.road)} ${esc(u.call.mp ?? "")}` : ""} · ${esc(u.call.status)}</button>` : "";
+        return `<div class="urow${u.offDuty ? " off" : ""}"><b>P-${esc(u.unit)}</b><div>${badge}<br>${where}${u.checkedIn ? `<br><span class="us">Checked in ${esc(t(u.checkedIn))}</span>` : ""}</div>${call}</div>`;
+      }).join("") : `<div class="cadempty">No units have checked in yet today.</div>`;
+    } catch {}
+  }
+  $("unitsBox").addEventListener("toggle", () => { if ($("unitsBox").open) loadUnits(); });
+  document.addEventListener("click", e => {
+    const b = e.target.closest?.("[data-ucall]"); if (!b) return;
+    showTab("cad"); setTimeout(() => openCadDetail(b.dataset.ucall, ""), 50);
+  });
   supLabel();
   $("supBtn").addEventListener("click", async () => {
     if (supKey) { if (confirm("Turn off supervisor mode on this phone?")) { supKey = ""; store.del("imapct.supkey"); supLabel(); refresh(); } return; }

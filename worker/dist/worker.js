@@ -738,12 +738,13 @@ export default {
       if ("mp" in f) clean.mp = f.mp === "" || f.mp == null || !Number.isFinite(Number(f.mp)) ? null : Math.round(Number(f.mp) * 10) / 10;
       if ("units" in f) clean.units = [...new Set(String(Array.isArray(f.units) ? f.units.join(",") : f.units || "").match(/\d{3}/g) || [])].filter(u => +u >= IMAP_UNIT_MIN && +u <= IMAP_UNIT_MAX);
       if ("veh" in f) clean.veh = String(f.veh || "").replace(/[<>]/g, "").slice(0, 60) || null;
+      if ("plate" in f) { const v = String(f.plate || "").toUpperCase().replace(/[^A-Z0-9 ]/g, "").trim().slice(0, 14); const [a, b] = v.split(/\s+/); clean.plate = v ? (b ? { state: a.slice(0, 2), plate: b } : { state: "", plate: a }) : null; }
       if ("status" in f) clean.status = ["Dispatched", "En route", "On scene", "Completed", "Clear", "Cancelled"].includes(f.status) ? f.status : x.status;
       const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
       let ed = (await env.KV.get("cadedits", "json")) || {};
       if (ed.day !== day) ed = { day, calls: {} };
       const e = ed.calls[no] || (ed.calls[no] = { fields: {}, audit: [] });
-      const now = Math.floor(Date.now() / 1000), show = v => Array.isArray(v) ? v.join(", ") : v ?? "";
+      const now = Math.floor(Date.now() / 1000), show = v => Array.isArray(v) ? v.join(", ") : v && typeof v === "object" ? `${v.state || ""} ${v.plate || ""}`.trim() : v ?? "";
       for (const [k, v] of Object.entries(clean)) {
         if (JSON.stringify(x[k] ?? null) === JSON.stringify(v ?? null)) continue;
         e.audit.push({ at: now, by, field: k, from: show(x[k]), to: show(v) });
@@ -801,7 +802,7 @@ export default {
           const dirs = { Eastbound: "eb east eastbound", Westbound: "wb west westbound", Northbound: "nb north northbound", Southbound: "sb south southbound" }[x.dir] || "";
           const zn = (x.zones || []).map(z => { const r = ALL_ROUTES.find(r => r.id === z); return r ? `${zoneName(r)} ${r.zone || ""}` : ""; }).join(" ");
           const hay = [x.no, ...(x.units || []).map(u => `p-${u} p${u} ${u}`), x.road, String(x.road || "").replace(/^(I|US)-/, ""), dirs, x.mp != null ? `mm${x.mp} mm ${x.mp}` : "",
-            zn, x.type, x.veh, x.status, x.origin === "self" ? "self self-dispatched" : x.origin, d, cad.day, (x.log || []).map(l => l.text).join(" ")].join(" ").toLowerCase();
+            zn, x.type, x.veh, x.plate ? `${x.plate.state || ""} ${x.plate.plate}` : "", x.status, x.origin === "self" ? "self self-dispatched" : x.origin, d, cad.day, (x.log || []).map(l => l.text).join(" ")].join(" ").toLowerCase();
           const hit = words.every(w => {
             if (/^\d+(\.\d)?$/.test(w)) { const n = +w; return (x.units || []).includes(w) || (x.mp != null && Math.abs(x.mp - n) <= 0.5) || String(x.road || "").endsWith(`-${w}`) || x.no.endsWith(w) || hay.includes(w); }
             return hay.includes(w);
@@ -2375,6 +2376,34 @@ const CAD_OUTCOMES = [
   ["Fuel provided", /\b(?:gave|provided|put in) (?:him |her |them )?(?:some )?(?:gas|fuel)\b/i],
   ["Jump start", /\bjump(?:ed| started)\b/i],
 ];
+// 10-28 plate readouts: "North Carolina 10-28, Lincoln, Lincoln, Young, 2-2-3-8" → NC LLY2238.
+// Letters are read phonetically (APCO "Adam Boy Charles…" or NATO "Alpha Bravo…"), numbers as digits or words.
+const PHONETIC = { adam: "A", alpha: "A", boy: "B", bravo: "B", charles: "C", charlie: "C", david: "D", delta: "D", edward: "E", echo: "E", frank: "F", foxtrot: "F",
+  george: "G", golf: "G", henry: "H", hotel: "H", ida: "I", india: "I", john: "J", juliet: "J", king: "K", kilo: "K", lincoln: "L", lima: "L", mary: "M", mike: "M",
+  nora: "N", november: "N", ocean: "O", oscar: "O", paul: "P", papa: "P", queen: "Q", quebec: "Q", robert: "R", romeo: "R", sam: "S", sierra: "S", tom: "T", tango: "T",
+  union: "U", uniform: "U", victor: "V", william: "W", whiskey: "W", xray: "X", "x-ray": "X", young: "Y", yankee: "Y", zebra: "Z", zulu: "Z" };
+const NUMWORD = { zero: "0", oh: "0", one: "1", two: "2", three: "3", four: "4", five: "5", six: "6", seven: "7", eight: "8", nine: "9" };
+const STATES = { "north carolina": "NC", "south carolina": "SC", virginia: "VA", "west virginia": "WV", tennessee: "TN", georgia: "GA", florida: "FL", texas: "TX", "new york": "NY", ohio: "OH", pennsylvania: "PA", maryland: "MD" };
+function plateIn(text) {
+  const t = String(text || "");
+  const m = /\b(?:(north carolina|south carolina|west virginia|virginia|tennessee|georgia|florida|texas|new york|ohio|pennsylvania|maryland|nc)\b[\s,]*)?(?:10[\s-]?28|1028|ten[\s-]?twenty[\s-]?eight)\b[\s,:]*(?:is\s+|on\s+)?(?:(north carolina|south carolina|west virginia|virginia|tennessee|georgia|florida|texas|new york|ohio|pennsylvania|maryland)\b[\s,]*)?/i.exec(t);
+  if (!m) return null;
+  let out = "";
+  for (const tok of t.slice(m.index + m[0].length).split(/[\s,.;:]+/)) {
+    const w = tok.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    if (!w) continue;
+    if (/^10-\d{1,2}$/.test(w)) break;   // the next 10-code, not the plate
+    if (PHONETIC[w] || PHONETIC[w.replace("-", "")]) out += PHONETIC[w] || PHONETIC[w.replace("-", "")];
+    else if (NUMWORD[w]) out += NUMWORD[w];
+    else if (/^\d(?:-?\d)*$/.test(w)) out += w.replace(/-/g, "");
+    else if (/^[a-z]$/.test(w)) out += w.toUpperCase();
+    else break;
+    if (out.length >= 8) break;
+  }
+  if (out.length < 3) return null;
+  const st = (m[1] || m[2] || "").toLowerCase();
+  return { state: st === "nc" ? "NC" : STATES[st] || "", plate: out };
+}
 const cadOutcome = t => (CAD_OUTCOMES.find(([, re]) => re.test(t)) || [null])[0];
 const CODE_TYPE = [[79, "Vehicle fire"], [67, "Report of death"], [50, "Crash"], [54, "Hit and run"], [53, "Road blocked"], [77, "Assist fire with traffic"],
   [63, "Debris"], [68, "Livestock on highway"], [82, "Disabled motorist"], [78, "Abandoned vehicle"], [70, "Improperly parked vehicle"],
@@ -2416,7 +2445,7 @@ function cadWithClears(cad, cl) {
 // Corrections made by hand in the app: kept in their own store (so the radio, which rewrites the CAD
 // every few seconds, can't undo them), applied wherever the CAD is read. A corrected field is locked:
 // the AI and the rules no longer change it. Every change is in the call's change log.
-const CAD_EDIT_FIELDS = ["type", "road", "dir", "mp", "units", "veh", "status"];
+const CAD_EDIT_FIELDS = ["type", "road", "dir", "mp", "units", "veh", "plate", "status"];
 function cadWithEdits(cad, ed) {
   if (!ed || ed.day !== cad.day) return cad;
   for (const x of cad.items || []) {
@@ -2565,6 +2594,8 @@ async function cadAdd(env, notes) {
     else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
     if (!L.units) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
     for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
+    const pl = plateIn(n.text);
+    if (pl && !L.plate) { item.plate = pl; item.src.plate = n.at; }
     const oc = cadOutcome(n.text);
     if (oc) { item.outcome = oc; item.src.outcome = n.at; }
     if (!item.origin && n.kind === "self_report") item.origin = "self";
@@ -2614,7 +2645,8 @@ async function cadAdd(env, notes) {
     cad.items.push({ no: cad.lastNo, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
       road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry],
       origin: n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "",
-      ...(cadOutcome(n.text) ? { outcome: cadOutcome(n.text) } : {}), src: { first: n.at, ...(cadOutcome(n.text) ? { outcome: n.at } : {}) } });
+      ...(cadOutcome(n.text) ? { outcome: cadOutcome(n.text) } : {}), ...(plateIn(n.text) ? { plate: plateIn(n.text) } : {}),
+      src: { first: n.at, ...(cadOutcome(n.text) ? { outcome: n.at } : {}), ...(plateIn(n.text) ? { plate: n.at } : {}) } });
   }
   cad.items = cad.items.slice(-200);
   await env.KV.put("imapcad", JSON.stringify(cad));

@@ -613,11 +613,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     for (const [u, at] of Object.entries(src.units || {})) ev.push({ at, tx: at, text: `Unit P-${u} identified` });
     if (src.loc) ev.push({ at: src.loc, tx: src.loc, text: "Location received" });
     if (src.veh) ev.push({ at: src.veh, tx: src.veh, text: `Vehicle information received${x.veh ? `: ${x.veh}` : ""}` });
+    if (src.plate && x.plate?.plate) ev.push({ at: src.plate, tx: src.plate, text: `10-28 plate received: ${[x.plate.state, x.plate.plate].filter(Boolean).join(" ")}` });
     const SL = { "En route": "en route (10-17)", "On scene": "arrived on scene (10-23)", Completed: "assignment completed (10-24)", Clear: "cleared / in service (10-8)", Cancelled: "call cancelled (10-22)" };
     for (const l of log) if (l.status && !l.app && log.indexOf(l) > -1) ev.push({ at: l.at, tx: l.at, cls: "st", text: `${(l.ai?.unit || (x.units || [])[0]) ? `Unit P-${l.ai?.unit || x.units[0]} ` : ""}${SL[l.status] || l.status}` });
     if (src.outcome && x.outcome) ev.push({ at: src.outcome, tx: src.outcome, cls: "st", text: x.outcome });
     for (const l of log) if (l.app) ev.push({ at: l.at, cls: "st", text: l.text });
-    const FN = { type: "call type", road: "road", dir: "direction", mp: "mile marker", units: "units", veh: "vehicle", status: "status" };
+    const FN = { type: "call type", road: "road", dir: "direction", mp: "mile marker", units: "units", veh: "vehicle", plate: "10-28 plate", status: "status" };
     for (const a of x.audit || []) ev.push({ at: a.at, cls: "ed", text: `${a.by || "Someone"} corrected ${FN[a.field] || a.field}: “${a.from || "—"}” → “${a.to || "—"}”` });
     ev.sort((a, b) => a.at - b.at);
     const ll = j.point ? `${j.point.lat},${j.point.lon}` : "";
@@ -631,6 +632,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         <label>Mile marker<input name="mp" inputmode="decimal" value="${x.mp ?? ""}"></label>
         <label>Units<input name="units" inputmode="numeric" placeholder="368, 382" value="${esc((x.units || []).join(", "))}"></label>
         <label class="full">Vehicle<input name="veh" value="${esc(x.veh || "")}" placeholder="Color, make, model"></label>
+        <label class="full">10-28 plate<input name="plate" value="${esc([x.plate?.state, x.plate?.plate].filter(Boolean).join(" "))}" placeholder="NC ABC1234" autocapitalize="characters"></label>
         <label class="full">Status<select name="status">${opt(["Dispatched", "En route", "On scene", "Completed", "Clear", "Cancelled"], st)}</select></label>
         <button type="submit">Save corrections</button>
         <div class="full srcl" id="cadEditMsg">Corrected fields stay as you set them; the radio and AI won't change them. Every change is logged.</div>
@@ -649,6 +651,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <div class="fld"><span>Units</span><span>${(x.units || []).length ? x.units.map(u => `P-${esc(u)}${src.units?.[u] && !L.units ? from(src.units[u]) : ""}`).join("<br>") : "None heard yet"}${edited("units")}</span></div>
       ${x.outcome ? `<div class="fld"><span>Outcome</span><span style="color:#86efac">✔ ${esc(x.outcome)}${src.outcome ? from(src.outcome) : ""}</span></div>` : ""}
       <div class="fld"><span>Vehicle</span><span>${esc(x.veh || "Not given")}${edited("veh")}${src.veh && !L.veh ? from(src.veh) : ""}</span></div>
+      <div class="fld"><span>10-28 plate</span><span>${x.plate?.plate ? `<b style="color:#fff;letter-spacing:.06em">${esc([x.plate.state, x.plate.plate].filter(Boolean).join(" "))}</b>` : "Not given"}${edited("plate")}${src.plate && !L.plate ? from(src.plate) : ""}</span></div>
       ${(x.codes || []).length ? `<div class="fld"><span>10-codes</span><span>${x.codes.map(n => `10-${n} ${esc(TEN_CODES[n] || "")}`).join("<br>")}</span></div>` : ""}
       ${j.summary ? `<h3>AI summary</h3><div class="aisum">${esc(j.summary)}<small>Written by AI from the radio log below — check it against the transmissions.</small></div>` : ""}
       ${j.cam ? `<h3>Nearest camera · ${esc(j.cam.mi)} mi</h3><img class="camimg" src="${esc(j.cam.img)}" alt="${esc(j.cam.name)}" loading="lazy"><div class="btnrow"><button type="button" class="live" data-img="${esc(j.cam.img)}" data-name="${esc(j.cam.name)}">⛶ ${esc(j.cam.name)}</button></div>` : ""}
@@ -675,6 +678,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (String(f.mp || "") !== String(x.mp ?? "")) fields.mp = f.mp;
     if ((f.units || "").replace(/\s/g, "") !== (x.units || []).join(",")) fields.units = f.units;
     if ((f.veh || "") !== (x.veh || "")) fields.veh = f.veh;
+    if ((f.plate || "").trim().toUpperCase() !== [x.plate?.state, x.plate?.plate].filter(Boolean).join(" ")) fields.plate = f.plate;
     if (f.status !== (x.status || "Dispatched")) fields.status = f.status;
     if (!Object.keys(fields).length) { c.editing = false; $("cadDetBody").innerHTML = cadDetailHtml(c.data, c); return; }
     $("cadEditMsg").textContent = "Saving…";
@@ -753,6 +757,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${chips ? `<div class="chips">${chips}</div>` : ""}
       <div class="r3">📍 ${esc(where)}</div>
       <div class="meta"><span>🚚 ${units.length ? units.map(u => `P-${esc(u)}`).join(", ") : "No unit yet"}</span><span>🗺 ${zones.length ? esc(zones.join(", ")) : "Zone unknown"}</span>${x.veh ? `<span>🚗 ${esc(x.veh)}</span>` : ""}</div>
+      ${x.plate?.plate ? `<div class="meta"><span>🔖 10-28: <b style="color:#fff;letter-spacing:.06em">${esc([x.plate.state, x.plate.plate].filter(Boolean).join(" "))}</b></span></div>` : ""}
       ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
       ${x.outcome ? `<div class="meta" style="color:#86efac">✔ ${esc(x.outcome)}</div>` : ""}
       <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>

@@ -447,7 +447,9 @@ export default {
       if (fmt === "cam") {
         const hits = (await env.KV.get("camhits", "json")) || [];
         const cl = (await env.KV.get("cleared", "json")) || null;
-        return new Response(hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
+        const L = await camLessons(env).catch(() => ({ rules: [], cams: {} }));
+        const fl = ((await env.KV.get("camfalse", "json")) || []).slice(-8).map(r => `${t(r.at / 1000)} FALSE ${r.camName} by ${r.by || "?"} | ${r.what} | lesson: ${r.lesson || "-"} | note: ${r.camNote || "-"}`);
+        return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
       if (fmt === "radio") {
@@ -638,6 +640,22 @@ export default {
       cleared.push({ id, at: Date.now(), by });
       await env.KV.put("cleared", JSON.stringify(cleared.slice(-200)));
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
+    }
+    if (url.pathname === "/api/cam-false" && req.method === "POST") {
+      // A driver says an AI camera sighting was a false hit: clear it for everyone, and teach the camera AI.
+      const b = await req.json().catch(() => ({}));
+      const id = String(b.id || "");
+      if (!/^cam-[\w.-]{1,80}$/.test(id)) return new Response(JSON.stringify({ error: "Only AI camera sightings can be reported." }), { status: 400, headers: cors });
+      const by = String(b.by || "").slice(0, 40);
+      const cleared = ((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000 && x.id !== id);
+      cleared.push({ id, at: Date.now(), by, falseHit: true });
+      await env.KV.put("cleared", JSON.stringify(cleared.slice(-200)));
+      const hits = (await env.KV.get("camhits", "json")) || [];
+      const hit = hits.find(e => e.ID === id);
+      if (!hit) return new Response(JSON.stringify({ ok: true, learned: false }), { headers: cors });
+      await env.KV.put("camhits", JSON.stringify(hits.filter(e => e !== hit)));
+      const learned = await camLearn(env, hit, by).catch(e => ({ err: String(e?.message || e).slice(0, 120) }));
+      return new Response(JSON.stringify({ ok: true, learned: !!learned?.lesson }), { headers: cors });
     }
     if (url.pathname === "/api/unsubscribe" && req.method === "POST") {
       const b = await req.json().catch(() => ({}));
@@ -1137,15 +1155,16 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   // Dusk and night: headlights and taillights fool the AI, so only blue emergency light bars count,
   // and a sighting must still be there on the next sweep (a real scene stays lit; glare comes and goes).
   const night = sunElevation(36.1, -80.25) < 4;
+  const L = await camLessons(env).catch(() => ({ rules: [], cams: {} }));
   // Second opinion: the stronger model looks at each waiting sighting's camera (2 a minute).
   if (!dry) {
     let changed = false, n = 0;
     // In the dark the stronger model must confirm it on TWO different snapshots (one per sweep), and name the
     // vehicle the lights are on: a static blue glow (dawn sky, LED headlights, signs) fooled one check before.
-    const need = e => e.night ? 2 : 1;
+    const need = e => e.night || e.strict ? 2 : 1;
     for (const e of [...saved].filter(e => e.pending && (e.vcount || 0) < need(e) && (!e.vcount || (e.seen2 && e.vSweep !== e.seenSweep)))) {
       if (n++ >= 2) break;
-      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description.replace(/^🔥 Possible vehicle fire \/ smoke — /, ""), night: e.night, fire: e.fire }).catch(() => ({ seen: "unclear" }));
+      const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description.replace(/^🔥 Possible vehicle fire \/ smoke — /, ""), night: e.night, fire: e.fire, lessons: L, camNotes: L.cams[e.camId]?.notes }).catch(() => ({ seen: "unclear" }));
       // A plain backup isn't an incident for the patrol (congestion alerts cover that).
       if (r.seen === "yes" && !/backup/i.test(r.where || "") && ((!e.night && !e.fire) || r.vehicle)) {
         e.vcount = (e.vcount || 0) + 1; e.vSweep = e.seenSweep || 1; e.verified = e.vcount >= need(e);
@@ -1160,7 +1179,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
       e.pending = false; e.Reported = t; e.LastUpdated = t; e.ID = `cam-${e.camId}-${t}`;
       if (e.fire) { e.kind = "fire"; e.EventSubType = "vehicle fire"; }
       if (e.lightsOn) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + ` ${e.fire ? "Burning / smoking" : "Lights on"}: ${e.lightsOn}. Check the camera before rolling.`;
-      if (e.inLane || e.night) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
+      if (e.inLane || e.night || e.strict) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
       changed = true;
     }
     if (changed) await env.KV.put("camhits", JSON.stringify(saved.slice(-40)));
@@ -1205,14 +1224,14 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     `For a "yes", also say where it is: "where" = right shoulder, left shoulder, median, right lane, middle lane, left lane, two or more lanes, all lanes, on-ramp, off-ramp or gore area — ` +
     `right/left as a driver in that direction of traffic sees it, not as the camera sees it; and "side" = which traffic it's in if you can tell ("traffic moving away from camera" or "traffic coming toward camera"), else "". ` +
     `Answer only with a JSON array of ${pics.length} objects in image order: {"i": number, "seen": "yes" | "no" | "unclear", "what": "at most 8 words", "where": "...", "side": "...", "fire": true if you see smoke or flames, else false}. ` +
-    `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.` +
+    `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.` + lessonText(L) +
     (night ? ` IT IS DUSK OR NIGHT: these pictures are dark and full of headlights. At night say "yes" ONLY for clearly BLUE (or blue and red) ` +
       `emergency light bars on a vehicle on or beside the road, usually seen as a bright blue glow or blue strobe. White or yellow headlights, ` +
       `red taillights and brake lights, street lights, glare and lens flare are normal traffic: answer "no". Not emergency lights: the blue sky at dawn or dusk, blue-white LED or HID headlights, blue highway signs, street lights, reflections, glare and lens flare. ` +
       `Real emergency lights are several very bright blue (often with red) points or strobes in a bar on top of or behind a stopped vehicle. Put "blue lights" in "what" when you see them. ` +
       `Also at night: a vehicle ON FIRE (bright orange or yellow flames, not headlights or street lights) counts — set "fire": true.` : "");
   const parts = [{ text: prompt }];
-  pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
+  pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:${L.cams[x.cam.id]?.notes?.length ? ` (known false alarms at this camera: ${L.cams[x.cam.id].notes.join("; ")})` : ""}` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
   const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 1000 } });
   let out = null, err = "";
   for (const model of [sweepModel]) {   // this sweep's model only, so neither allowance is overspent
@@ -1238,6 +1257,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   for (const { a, x } of hits) {
     const at = camRoadMp(x.cam);
     if (!at || saved.some(e => e.camId === x.cam.id && !e.pending)) continue;   // already on the board
+    if (Date.now() - (L.cams[x.cam.id]?.last || 0) < 60 * 60000) continue;    // reported as a false hit in the last hour
     // Nothing alerts on the patrol model's word alone (it's the quick, cheap one and sometimes imagines
     // flashing lights). Every sighting waits for a second opinion from the stronger model, and one
     // stopped IN a lane must also still be there on the next sweep.
@@ -1246,7 +1266,8 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
     const wait = saved.find(e => e.pending && e.camId === x.cam.id);
     if (wait) { if (!wait.seen2) { wait.seen2 = true; wait.seenSweep = 2; added++; } continue; }
-    saved.push({ pending: true, verified: false, inLane: inLane && !fire, night, fire, seen2: (!inLane || fire) && !night, camImg: x.cam.img, camName: x.cam.name,
+    const strict = (L.cams[x.cam.id]?.week || 0) >= CAMFALSE_STRICT;   // reported false twice this week: needs 2 snapshots
+    saved.push({ pending: true, verified: false, strict, inLane: inLane && !fire, night, fire, seen2: (!inLane || fire) && !night && !strict, camImg: x.cam.img, camName: x.cam.name,
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
       Latitude: x.cam.lat, Longitude: x.cam.lon, County: "", Reported: now, LastUpdated: now, LanesAffected: "", IsFullClosure: false,
@@ -1287,6 +1308,7 @@ async function camConfirm(env, cam, c) {
     : c.claim
     ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
       `Your job is to check that claim strictly. Say "yes" ONLY if you can clearly see it yourself in this picture. Headlights, taillights, ` +
+      lessonText(c.lessons) + (c.camNotes?.length ? `Known false alarms at THIS camera: ${c.camNotes.join("; ")}. ` : "") +
       `brake lights, street lights, sun glare and reflections at dusk or night are NOT emergency lights; normal or heavy moving traffic is NOT an incident. ` +
       (c.fire ? `The claim is smoke or fire: say "yes" only if you clearly see smoke or flames coming FROM a specific vehicle or object on or right beside the road, and can name it. A gray haze, blur, smear or blotch over part of the picture (a dirty, wet or fogged camera lens, spider web, water drops) is NOT smoke: it sits on the glass, covers trees and sky alike and doesn't rise from anything. Real smoke rises in a plume from one visible source and is thickest where it starts. If you can't point to what is burning, answer "no". Not smoke: fog, mist, low cloud, steam or condensation, cold-weather exhaust, dust or road spray behind trucks, haze, and smoke from far-off chimneys or factories. ` +
         `For "vehicle" name what is burning or smoking (e.g. "car on right shoulder"). ` : "") +
@@ -1321,6 +1343,81 @@ async function camConfirm(env, cam, c) {
       vehicle: seen === "yes" ? String(a.vehicle || "").replace(/^(none|unknown|n\/?a)\.?$/i, "").slice(0, 60) : "" };
   }
   throw new Error(err || "no Gemini model");
+}
+// ---------- Learning from "Report false hit" ----------
+// Each report: the stronger Gemini model looks at the camera picture with the AI's claim and the driver's
+// verdict, and writes (1) a general rule and (2) a note about that camera's view. Rules go into every patrol
+// and verification prompt; a camera's notes go next to its picture. A camera reported twice in a week
+// also needs the stronger model to confirm on two different snapshots before it alerts.
+const CAMFALSE_DAYS = 30;
+const CAMFALSE_STRICT = 2;            // reports in 7 days that make a camera "strict"
+async function camLessons(env) {
+  const list = ((await env.KV.get("camfalse", "json")) || []).filter(r => Date.now() - r.at < CAMFALSE_DAYS * 86400000);
+  const rules = (await env.KV.get("camrules", "json")) || [];
+  const cams = {};
+  for (const r of list) {
+    const k = (cams[r.camId] ||= { notes: [], week: 0, last: 0 });
+    if (r.camNote && !k.notes.includes(r.camNote)) k.notes = [r.camNote, ...k.notes].slice(0, 3);
+    if (Date.now() - r.at < 7 * 86400000) k.week++;
+    k.last = Math.max(k.last, r.at);
+  }
+  return { rules: rules.slice(0, 10), cams, count: list.length };
+}
+const lessonText = L => L?.rules?.length ? ` LESSONS FROM FALSE ALARMS that IMAP drivers checked and reported (do not repeat these mistakes): ${L.rules.map(r => `- ${r}`).join(" ")} ` : "";
+async function camLearn(env, hit, by) {
+  const report = { at: Date.now(), id: hit.ID, camId: hit.camId, camName: hit.camName, img: hit.camImg, road: hit.RoadwayName, mp: hit.mp,
+    what: String(hit.Description || "").replace(/^🔥 Possible vehicle fire \/ smoke — /, "").replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 200),
+    night: !!hit.night, fire: !!hit.fire, by };
+  let lesson = "", camNote = "";
+  if (env.GEMINI_KEY && hit.camImg) {
+    const r = await fetch(hit.camImg, { headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" } });
+    const bytes = r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    if (bytes && bytes.length >= 3000 && bytes.length <= 1.5e6) {
+      const prompt = `This is a still image from NCDOT highway traffic camera ${hit.camName}${report.night ? " at dusk or night" : ""}. ` +
+        `An AI that watches these cameras for traffic incidents flagged this camera and said: "${report.what}". ` +
+        `An IMAP highway responder checked it and reported it as a FALSE ALARM: there was no incident. (This picture was taken a few minutes after the AI's.) ` +
+        `Work out what in this camera view most likely fooled the AI. Answer only with JSON {"lesson": "one general rule, at most 30 words, that would stop an AI from making ` +
+        `this kind of mistake on ANY highway camera (e.g. \"A truck parked in a weigh station or rest area lot is not a stopped vehicle on the highway.\")", ` +
+        `"camNote": "at most 20 words about THIS camera's view that caused it (e.g. \"white trailer always parked beside the right shoulder near the sign\"), or \"\" if nothing specific"}.`;
+      const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }, { inline_data: { mime_type: bytes[0] === 0x89 ? "image/png" : "image/jpeg", data: toBase64(bytes) } }] }],
+        generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 300 } });
+      for (const m of CONFIRM_MODELS) {
+        const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+          method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() }, body });
+        if (!g.ok) { if ([404, 429, 500, 502, 503, 504, 524].includes(g.status)) continue; break; }
+        try {
+          const a = JSON.parse(((await g.json()).candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "{}");
+          lesson = String(a.lesson || "").trim().slice(0, 220); camNote = String(a.camNote || "").trim().slice(0, 140);
+        } catch {}
+        break;
+      }
+    }
+  }
+  Object.assign(report, { lesson, camNote });
+  const list = ((await env.KV.get("camfalse", "json")) || []).filter(r => Date.now() - r.at < CAMFALSE_DAYS * 86400000);
+  list.push(report);
+  await env.KV.put("camfalse", JSON.stringify(list.slice(-100)));
+  // Fold the new lesson into the short rule list (at most 10, merged by a Groq text model so it stays short).
+  if (lesson) {
+    let rules = (await env.KV.get("camrules", "json")) || [];
+    if (rules.length < 10 && !rules.includes(lesson)) rules = [...rules, lesson];
+    else if (env.GROQ_KEY) {
+      const sys = `You maintain a short list of rules that stop a traffic-camera AI from raising false incident alerts. ` +
+        `Merge the existing rules and the new one into at most 10 clear, general rules (each under 30 words), combining duplicates and keeping the most useful. ` +
+        `Answer only with JSON {"rules": ["..."]}.`;
+      for (const m of IMAP_AI_MODELS) {
+        const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` },
+          body: JSON.stringify({ model: m, temperature: 0, response_format: { type: "json_object" }, ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
+            messages: [{ role: "system", content: sys }, { role: "user", content: JSON.stringify({ existing: rules, new: lesson }) }] }) });
+        if (!r.ok) continue;
+        try { const j = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}"); if (Array.isArray(j.rules) && j.rules.length) { rules = j.rules.map(x => String(x).slice(0, 220)).slice(0, 10); break; } } catch {}
+      }
+      if (!rules.includes(lesson) && rules.length >= 10) rules = [...rules.slice(1), lesson];   // merge failed: keep the newest
+    }
+    await env.KV.put("camrules", JSON.stringify(rules.slice(0, 10)));
+  }
+  return report;
 }
 const camLane = w => (String(w || "").match(/\b(?:right|left|middle|center)\s+(?:shoulder|lane)s?|\bmedian\b|\b(?:two or more|multiple|all)\s+lanes\b|\b(?:on-|off-)?ramp\b|\bgore(?: area)?\b/i) || [""])[0];
 // Automatic verification: how many independent sources back each incident — official report (DriveNC),

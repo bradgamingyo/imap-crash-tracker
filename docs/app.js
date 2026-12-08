@@ -334,8 +334,28 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const clearable = c => !c.test && /^(scan|cam|sent)-/.test(String(c.id || ""));
   function clearHtml(c) {
     if (!clearable(c)) return "";
-    return `<button type="button" class="clearbtn" data-clear="${esc(String(c.id))}">✓ All clear – no incident found</button>`;
+    return `<button type="button" class="clearbtn" data-clear="${esc(String(c.id))}">✓ All clear – no incident found</button>` +
+      (/^cam-/.test(String(c.id)) ? `<button type="button" class="clearbtn falsebtn" data-false="${esc(String(c.id))}">🚫 Report false hit</button>` : "");
   }
+  // "Report false hit" (AI camera sightings): clears it for everyone and the camera AI learns from it.
+  document.addEventListener("click", async e => {
+    const b = e.target.closest?.("[data-false]"); if (!b) return;
+    const id = b.dataset.false;
+    if (!b.classList.contains("confirm")) {
+      b.classList.add("confirm"); b.textContent = "Tap again: false hit, clear for everyone";
+      setTimeout(() => { if (b.isConnected && b.classList.contains("confirm")) { b.classList.remove("confirm"); b.textContent = "🚫 Report false hit"; } }, 4000);
+      return;
+    }
+    b.disabled = true; b.textContent = "Reporting…";
+    clearedIds.add(id);
+    store.set(CLEARED_KEY, [...clearedIds].map(x => ({ id: x, at: Date.now() })));
+    if (lastAlarm?.c?.id === id) { stopSiren(); $("alarm").hidden = true; }
+    try {
+      await fetch(`${API_BASE}/api/cam-false`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, by: me?.unit ? `P-${me.unit}` : (me ? routeInfo().label : "") }) });
+    } catch {}
+    refresh();
+  });
   document.addEventListener("click", async e => {
     const b = e.target.closest?.("[data-clear]"); if (!b) return;
     const id = b.dataset.clear;

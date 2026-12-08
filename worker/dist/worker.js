@@ -1929,8 +1929,8 @@ const BCFY_MAX_PER_RUN = 8;     // transcriptions per 15-second check (Groq: 20 
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 // IMAP dispatch speaks differently from fire: callsigns to "Triad", "at the 191" locations, 10-codes, plates read phonetically.
 const IMAP_PROMPT = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
-  "Show me 10-23, 40 eastbound at the 191, right shoulder. 285 northbound at the 100 mile marker. Disabled motorist, 10-82. Flat tire, no spare. Show me 10-24. " +
-  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. 85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-50 PD, left lane. 10-4. Copy.";
+  "10-82, I-285 southbound at the 96, left shoulder. Show me 10-23, I-40 eastbound at the 191. I-285 northbound at the 100 mile marker. Flat tire, no spare. Show me 10-24. " +
+  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. I-85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-4. Copy.";
 // Candidate: written like a real stretch of IMAP traffic (Whisper treats the prompt as the text just before the clip).
 // (No details from the clips being tested: Whisper copies prompt text, so the test would be rigged.)
 const IMAP_PROMPT2 = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
@@ -2471,7 +2471,7 @@ const isoDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "Am
 // IMAP radio says locations as "85, northbound at 87" / "40 eastbound at the 191": the comma after the road
 // number throws off the shared parser, so tidy that first.
 function imapLoc(text) {
-  const t = String(text || "").replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ")
+  const t = String(text || "").replace(/\b(?:isolated|i\s*to|i-?\s*2-)\s*-?\s*8?5\b/gi, "I-285")   // "isolated 5" / "I to 85" = I-285.replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ")
     .replace(/\b(?:at\s+)?the\s+(?:one\s+)?hundred\b(?!\s+(?:and|block))/gi, "at the 100");
   const at = scannerRoad(t);
   // "285 northbound, 100 mile" — a number right before "mile" is the mile marker.
@@ -2502,7 +2502,7 @@ async function imapAi(env, notes) {
     .map(r => ({ sec_before: notes[0].at - r.at, text: r.text.slice(0, 200), call: r.cad || null }));
   const sys = "You read machine transcripts of the NCDOT IMAP dispatch radio channel (dispatcher callsign 'Triad', North Carolina). Transcripts can be garbled. " +
     "IMAP units are trucks P-350 to P-400, said 'P-368', '368' or 'three sixty-eight'. 'Triad' is often mis-transcribed as 'try it', 'tribe', 'Tryant', 'Strat', 'trying'. " +
-    "Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
+    "Whisper often mishears 'I-285' as 'isolated 5' or 'I to 85'. Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
     "10-codes (only these; never invent or reinterpret unclear ones): 10-4 OK, 10-8 in service/clear, 10-17 en route, 10-22 disregard, 10-23 arrived on scene, 10-24 assignment completed, " +
     "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
     "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. " +

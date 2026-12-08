@@ -172,7 +172,7 @@ export default {
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
       const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
       const cad = cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json"));
-      return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit))) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+      return new Response(JSON.stringify({ day: cad.day, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
@@ -1384,8 +1384,8 @@ async function bcfyPollOnce(env) {
   st.queue = st.queue.filter(q => {
     const tooOld = now - q.ts > (IMAP_DISPATCH.has(q.groupId) ? 1800 : 600);
     if (q.tries < 4 && !tooOld) return true;
-    H.failed++;
-    if (IMAP_DISPATCH.has(q.groupId)) rlog.push({ ...base(q), status: "failed", note: `${tooOld ? "waited too long" : "4 tries failed"}${q.err ? `: ${q.err}` : ""}`.slice(0, 160) });
+    if (tooOld && !q.tries) H.expired = (H.expired || 0) + 1; else H.failed++;
+    if (IMAP_DISPATCH.has(q.groupId)) rlog.push({ ...base(q), status: tooOld && !q.tries ? "expired" : "failed", note: `${tooOld ? "waited too long" : "4 tries failed"}${q.err ? `: ${q.err}` : ""}`.slice(0, 160) });
     return false;
   }).slice(-300);
   H.queued = st.queue.length;
@@ -1563,10 +1563,10 @@ async function bcfyPollOnce(env) {
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
-  if (notes.length) await cadAdd(env, notes);
+  if (notes.length) { await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); }); await cadAdd(env, notes); }
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
-    zones: n.zones, status: n.result?.status || "chatter", cad: n.result?.no, note: n.result?.note });
+    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, note: n.result?.note });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
@@ -1606,7 +1606,7 @@ function imapNote(c, text) {
   const zones = new Set();
   const byName = new Map(ALL_ROUTES.filter(r => /^\d{3}/.test(String(r.zone || ""))).map(r => [String(r.zone).slice(0, 3), r.id]));
   for (const m of text.matchAll(/(?<!mile marker |mile |mm |exit |the |marker )\b(\d{3})\b/gi)) if (byName.has(m[1])) zones.add(byName.get(m[1]));
-  const at = scannerRoad(text);
+  const at = imapLoc(text);
   if (!zones.size && at?.mp != null) for (const r of ALL_ROUTES) if (!r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === at.road && at.mp >= Math.min(a, b) - 0.5 && at.mp <= Math.max(a, b) + 0.5)) zones.add(r.id);
   // Unit numbers said on the air: "P378", "P-378", "378", "3-7-8" (not mile markers, exits or 10-codes).
   const units = new Set();
@@ -1669,6 +1669,82 @@ function cadWithClears(cad, cl) {
   }
   return cad;
 }
+// IMAP radio says locations as "85, northbound at 87" / "40 eastbound at the 191": the comma after the road
+// number throws off the shared parser, so tidy that first.
+function imapLoc(text) {
+  const t = String(text || "").replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ");
+  return scannerRoad(t);
+}
+const zonesAt = (road, mp) => road && mp != null ? ALL_ROUTES.filter(r => !r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 0.5 && mp <= Math.max(a, b) + 0.5)).map(r => r.id) : [];
+
+// AI reading of IMAP transmissions (Groq, structured JSON). Each transmission gets: what kind it is,
+// unit, location, call type, status, vehicle, which open call it belongs to, and how sure it is.
+// Everything it returns is checked (unit roster, our roads, mile marker on that road) before use.
+const IMAP_AI_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"];
+const AI_TYPES = ["Crash", "Disabled motorist", "Disabled vehicle", "Debris", "Vehicle fire", "Abandoned vehicle", "Road blocked", "Traffic control",
+  "Motorist assist", "Wrecker needed", "Ambulance needed", "Improperly parked vehicle", "Hit and run", "Livestock on highway", "Assist fire with traffic", "Escort"];
+const AI_ROADS = ["I-40", "I-85", "I-74", "I-77", "I-73", "I-285", "US-52", "US-421"];
+let imapAiErr = "";
+async function imapAi(env, notes) {
+  if (!env.GROQ_KEY || !notes.length) return;
+  const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+  const now = notes[notes.length - 1].at;
+  const open = (cad.items || []).filter(x => x.status !== "Cancelled" && now - x.upd < 3 * 3600).slice(-12)
+    .map(x => ({ no: x.no, units: x.units, type: x.type, road: x.road, dir: x.dir, mp: x.mp, status: x.status, min_ago: Math.round((now - x.upd) / 60), last: (x.log || []).slice(-2).map(l => l.text).join(" / ").slice(0, 220) }));
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const before = ((await env.KV.get(`radiolog:${day}`, "json")) || []).filter(r => r.text && r.at < notes[0].at).slice(-6)
+    .map(r => ({ sec_before: notes[0].at - r.at, text: r.text.slice(0, 200), call: r.cad || null }));
+  const sys = "You read machine transcripts of the NCDOT IMAP dispatch radio channel (dispatcher callsign 'Triad', North Carolina). Transcripts can be garbled. " +
+    "IMAP units are trucks P-350 to P-400, said 'P-368', '368' or 'three sixty-eight'. 'Triad' is often mis-transcribed as 'try it', 'tribe', 'Tryant', 'Strat', 'trying'. " +
+    "Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
+    "10-codes (only these; never invent or reinterpret unclear ones): 10-4 OK, 10-8 in service/clear, 10-17 en route, 10-22 disregard, 10-23 arrived on scene, 10-24 assignment completed, " +
+    "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
+    "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. A plate read out ('North Carolina Adam Boy Charles 1234') is not a unit or a mile marker. " +
+    "The transmissions are consecutive and often one conversation (dispatcher and unit taking turns). For EACH transmission return: " +
+    "kind: 'dispatch' (Triad sends a unit to a call), 'self_report' (a unit reports something it found itself, without being sent), 'status' (en route / on scene / clear / cancelled for a call), " +
+    "'info' (more details for a call: vehicle, plate, lanes, location, what was done), 'chatter' (radio checks, mileage, on/off duty, greetings, plain acknowledgements, other talk); " +
+    `unit: 3-digit unit number 350-400 or null; road: one of ${AI_ROADS.join(", ")} or null; dir: Eastbound/Westbound/Northbound/Southbound or ''; mp: mile marker number or null; ` +
+    `type: one of ${AI_TYPES.join(", ")} or ''; status: 'En route', 'On scene', 'Clear', 'Cancelled' or ''; vehicle: color/make/model if said, or ''; ` +
+    "call: the 'no' of the open call this transmission is about (same unit, same place, or the conversation that's going on), or null if it's a new call or none; " +
+    "confidence: 0 to 1, how sure you are of this reading. Only use what was actually said; use null or '' when it wasn't said. Don't guess mile markers or units. " +
+    "Answer only with JSON: {\"items\": [{\"i\": 0, \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"confidence\": 0.0}, ...]}";
+  const user = JSON.stringify({ open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text })) });
+  let items = null;
+  for (const m of IMAP_AI_MODELS) {
+    try {
+      const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` },
+        body: JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 1800, response_format: { type: "json_object" },
+          ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}), messages: [{ role: "system", content: sys }, { role: "user", content: user }] }) });
+      if (!r.ok) { imapAiErr = `${m} ${r.status}`; continue; }
+      items = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}").items;
+      if (Array.isArray(items)) { imapAiErr = ""; break; }
+    } catch (e) { imapAiErr = `${m} ${String(e?.message || e).slice(0, 80)}`; }
+  }
+  if (!Array.isArray(items)) return;
+  const openNos = new Set(open.map(x => x.no));
+  for (const a of items) {
+    const n = notes[a?.i]; if (!n) continue;
+    const conf = Math.max(0, Math.min(1, Number(a.confidence) || 0));
+    const unit = String(a.unit ?? "").match(/^\d{3}$/) && +a.unit >= IMAP_UNIT_MIN && +a.unit <= IMAP_UNIT_MAX ? String(a.unit) : null;
+    const road = AI_ROADS.includes(a.road) ? a.road : null;
+    const mp = road && Number.isFinite(Number(a.mp)) && a.mp !== null && mpFitsAny(road, Number(a.mp)) ? Number(a.mp) : null;
+    const dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(a.dir) ? a.dir : "";
+    n.ai = { kind: ["dispatch", "self_report", "status", "info", "chatter"].includes(a.kind) ? a.kind : "chatter", unit, road, dir, mp,
+      type: AI_TYPES.includes(a.type) ? a.type : "", status: ["En route", "On scene", "Clear", "Cancelled"].includes(a.status) ? a.status : "",
+      vehicle: String(a.vehicle || "").slice(0, 40), call: openNos.has(a.call) ? a.call : null, confidence: Math.round(conf * 100) / 100 };
+    n.kind = n.ai.kind;
+    if (conf < 0.4) continue;   // too unsure to fill anything in (still shown in Radio Activity)
+    if (!n.units.length && unit) n.units = [unit];
+    if (n.mp == null && road && mp != null) { n.road = road; n.dir = n.dir || dir; n.mp = mp; }
+    else if (!n.road && road) { n.road = road; n.dir = n.dir || dir; }
+    if (!n.veh && n.ai.vehicle) n.veh = n.ai.vehicle;
+    if (!n.zones.length && n.mp != null) n.zones = zonesAt(n.road, n.mp);
+    if (n.ai.call && conf >= 0.6) n.match = n.ai.call;
+  }
+}
+const mpFitsAny = (road, mp) => ALL_ROUTES.some(r => r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 15 && mp <= Math.max(a, b) + 15));
+
 // Radio Activity log: one key per day ("radiolog:2026-12-08"), kept 7 days. Text and the Broadcastify
 // link only (no audio is stored here). Replaying a clip updates its line instead of adding another.
 async function radioLogAdd(env, rows) {
@@ -1680,62 +1756,77 @@ async function radioLogAdd(env, rows) {
   }
   await env.KV.put(key, JSON.stringify(list.slice(-2500)));
 }
+// Shift-start check-ins and radio checks: never a call.
+const IMAP_CHATTER_RE = /\b(?:mileage|good (?:morning|afternoon|evening|night)|radio check|loud and clear|on duty|off duty|signing (?:on|off)|10[\s-]?4[12])\b/i;
 async function cadAdd(env, notes) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   let cad = (await env.KV.get("imapcad", "json")) || {};
   if (cad.day !== day) cad = { day, seq: 0, items: [] };
   cad = cadWithClears(cad, await env.KV.get("cadclears", "json"));   // a call cleared in the app stays clear
   const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
+  const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
+  const far = (a, b) => a.mp != null && b.mp != null && (a.road !== b.road || Math.abs(a.mp - b.mp) > 2);
+  // Put one transmission on a call, recording which transmission each field came from.
+  const attach = (item, n, entry, why) => {
+    n.result = { status: "joined", no: item.no, note: why };
+    item.log.push(entry); item.upd = n.at; cad.lastNo = item.no;
+    item.src = item.src || {};
+    if (entry.status) { item.status = entry.status; item.src.status = n.at; }
+    if (n.type && rank(n.type) < rank(item.type)) { item.type = n.type; item.src.type = n.at; }
+    item.codes = [...new Set([...(item.codes || []), ...entry.codes])];
+    if (!item.veh && n.veh) { item.veh = n.veh; item.src.veh = n.at; }
+    if (item.mp == null && n.mp != null) { Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp }); item.src.loc = n.at; }
+    else if (!item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
+    for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
+    for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
+    if (!item.origin && n.kind === "self_report") item.origin = "self";
+    if (!item.origin && n.kind === "dispatch") item.origin = "dispatched";
+  };
   for (const n of notes) {
-    const status = cadStatus(n.text), type = cadType(n.text);
-    // A transmission with no unit, zone or location ("Blue in color, on the right shoulder.") is the
-    // rest of the conversation going on: it joins the call that was just talked about (within 90 seconds).
+    // "P-399 to Triad." … "10-82, 421 South at the 234": the unit that just called in is the one talking (within 60 s).
+    if (!n.units.length && cad.caller && n.at - cad.caller.at <= 60 && n.at >= cad.caller.at && !IMAP_CHATTER_RE.test(n.text)) n.units = [cad.caller.u];
+    if (n.units.length === 1) cad.caller = { u: n.units[0], at: n.at };
+    // Rules first; the AI reading fills in what the rules didn't catch (never the other way round).
+    n.type = cadType(n.text) || n.ai?.type || "";
+    const codes = cadCodes(n.text);
+    const status = cadStatus(n.text) || n.ai?.status || "";
+    const entry = { at: n.at, text: n.text, url: n.url, status, codes, ...(n.ai ? { ai: n.ai } : {}) };
+    const lastNo = cad.items.find(x => x.no === cad.lastNo);
+    const recent = x => x && n.at - x.upd <= 90 && n.at >= x.upd - 5;
+    // 1. The AI tied it to an open call (same conversation or same unit), and nothing contradicts that.
+    const byAi = n.match ? cad.items.find(x => x.no === n.match && x.status !== "Cancelled" && n.at - x.upd < 3 * 3600) : null;
+    if (byAi && !far(byAi, n) && !(n.units.length && byAi.units?.length && !n.units.some(u => byAi.units.includes(u)) && n.type && rank(n.type) < 99 && byAi.type !== n.type)) {
+      attach(byAi, n, entry, `matched by AI (${Math.round((n.ai?.confidence ?? 0) * 100)}% sure)`); continue;
+    }
+    if (!n.kind && IMAP_CHATTER_RE.test(n.text) && !cadType(n.text)) n.kind = "chatter";   // no AI reading: the obvious chatter
+    // Pure chatter (radio checks, mileage, greetings) doesn't start or join calls.
+    if (n.kind === "chatter" && !n.type && !codes.some(c => c !== 4) && n.mp == null && !n.veh) { n.result = { status: "chatter", note: "radio chatter (no call in it)" }; continue; }
+    // 2. No unit, zone or location: the rest of the conversation that's going on (within 90 seconds).
     if (!n.zones.length && !n.units.length && n.mp == null) {
-      const last = cad.items.find(x => x.no === cad.lastNo);
-      if (!(last && n.at - last.upd <= 90 && n.at >= last.upd - 5)) n.result = { status: (type || cadCodes(n.text).length || n.veh) ? "review" : "chatter", note: "no unit, zone or location, and no call in the last 90 seconds to join" };
-      if (last && n.at - last.upd <= 90 && n.at >= last.upd - 5) {
-        n.result = { status: "joined", no: last.no, note: "said right after this call (within 90 s)" };
-        last.log.push({ at: n.at, text: n.text, url: n.url, status, codes: cadCodes(n.text) }); last.upd = n.at;
-        if (status) last.status = status;
-        if (!last.veh && n.veh) last.veh = n.veh;
-        last.codes = [...new Set([...(last.codes || []), ...cadCodes(n.text)])];
-        const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
-        if (type && rank(type) < rank(last.type)) last.type = type;
-      }
+      if (recent(lastNo)) attach(lastNo, n, entry, "said right after this call (within 90 s)");
+      else n.result = { status: (n.type || codes.length || n.veh || ["dispatch", "self_report", "status"].includes(n.kind)) ? "review" : "chatter",
+        note: "no unit, zone or location, and no call in the last 90 seconds to join" };
       continue;
     }
-    const codes = cadCodes(n.text);
-    const entry = { at: n.at, text: n.text, url: n.url, status, codes };
+    // 3. Same unit or zone, open call: same spot, or a status / detail for it.
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
     const open = cad.items.filter(x => x.status !== "Clear" && x.status !== "Cancelled" && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
-    let item = null;
-    if (n.mp != null) item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600);
-    else if (status || !type) item = open[0];   // "302 on scene" / "302, clear" → that zone's open call
-    if (!item) {   // same conversation: a location or vehicle given right after a unit called in (within 90 s)
-      const last = cad.items.find(x => x.no === cad.lastNo);
-      if (last && n.at - last.upd <= 90 && n.at >= last.upd - 5 && !(last.mp != null && n.mp != null && (last.road !== n.road || Math.abs(last.mp - n.mp) > 1))
-          && (!type || !n.units.length || n.units.some(u => (last.units || []).includes(u)))) item = last;   // a new call type for another unit = a new call
-    }
-    if (item) {
-      n.result = { status: "joined", no: item.no };
-      item.log.push(entry); item.upd = n.at; cad.lastNo = item.no;
-      if (status) item.status = status;
-      // A more specific reason replaces a generic one ("Call" → "Disabled motorist"; "Disabled motorist" → "Crash").
-      const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
-      if (type && rank(type) < rank(item.type)) item.type = type;
-      item.codes = [...new Set([...(item.codes || []), ...codes])];
-      if (!item.veh && n.veh) item.veh = n.veh;
-      if (item.mp == null && n.mp != null) Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp });
-      for (const u of n.units) if (!(item.units || []).includes(u)) item.units = [...(item.units || []), u];
-      for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
-    } else {
-      if (!type && !codes.length && n.mp == null && !n.veh) { n.result = { status: "chatter", note: "no call type, 10-code, location or vehicle heard" }; continue; }
-      cad.seq++;
-      cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
-      n.result = { status: "new", no: cad.lastNo };
-      cad.items.push({ no: `${md}-${String(cad.seq).padStart(3, "0")}`, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: type || "Call", codes,
-        road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry] });
-    }
+    let item = null, why = "";
+    if (n.mp != null) { item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600); why = "same unit/zone and location"; }
+    else if (status || !n.type || n.kind === "status" || n.kind === "info") { item = open[0]; why = n.units.length ? `unit ${n.units[0]}'s open call` : "this zone's open call"; }
+    // 4. Same conversation: a location or vehicle given right after a unit called in (within 90 s).
+    if (!item && recent(lastNo) && !far(lastNo, n) && (!n.type || !n.units.length || n.units.some(u => (lastNo.units || []).includes(u)))) { item = lastNo; why = "said right after this call (within 90 s)"; }
+    if (item) { attach(item, n, entry, why); continue; }
+    // 5. A new call — when there's something to it.
+    const real = n.type || codes.length || n.mp != null || n.veh || (["dispatch", "self_report"].includes(n.kind) && (n.ai?.confidence ?? 0) >= 0.6);
+    if (!real) { n.result = { status: n.kind === "status" ? "review" : "chatter", note: n.kind === "status" ? `status for unit ${n.units[0] || "?"} but no open call found` : "no call type, 10-code, location or vehicle heard" }; continue; }
+    cad.seq++;
+    cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
+    n.result = { status: "new", no: cad.lastNo, note: n.kind === "self_report" ? "self-dispatched" : n.kind === "dispatch" ? "dispatched" : "" };
+    cad.items.push({ no: cad.lastNo, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
+      road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry],
+      origin: n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "",
+      src: { first: n.at } });
   }
   cad.items = cad.items.slice(-200);
   await env.KV.put("imapcad", JSON.stringify(cad));

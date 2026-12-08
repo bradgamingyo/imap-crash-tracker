@@ -242,6 +242,19 @@ export default {
         .catch(e => ({ error: String(e?.stack || e).slice(0, 400) }));
       return new Response(JSON.stringify(r, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/cam-video-check") {
+      // Setup: does the DriveNC developer API include a video link for cameras? (signed like the patrol test)
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const r = await fetch(`${CAMERAS}?key=${encodeURIComponent(env.DRIVENC_KEY)}&format=json`);
+      const raw = r.ok ? await r.json() : [];
+      const views = (raw || []).flatMap(c => (c.Views || []).map(v => ({ cam: c.Id, name: v.Description || c.Location, keys: Object.keys(v), video: v.VideoUrl || "" })));
+      const withVideo = views.filter(v => v.video);
+      const host = u => { try { const x = new URL(u); return `${x.protocol}//${x.host}${x.pathname}${x.search ? " (+query)" : ""}`; } catch { return "?"; } };
+      return new Response(JSON.stringify({ status: r.status, cameras: (raw || []).length, views: views.length, viewFields: views[0]?.keys || [],
+        withVideoUrl: withVideo.length, samples: withVideo.slice(0, 3).map(v => ({ cam: v.cam, name: v.name, video: host(v.video) })) }, null, 1),
+        { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/patrol-test") {
       // Setup/debug: run one camera-patrol batch now (signed with path "patrol").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;

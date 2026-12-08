@@ -2301,18 +2301,37 @@ async function cadAdd(env, notes) {
         note: "no unit, zone or location, and no call in the last 90 seconds to join" };
       continue;
     }
-    // 3. Same unit or zone, open call: same spot, or a status / detail for it.
+    // 3. Same unit or zone, open call. A unit with an open call keeps getting it: a new call for that unit
+    //    needs a clearly different place (more than 1.5 miles away) or a fresh dispatch from Triad with a new call type.
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
     const open = cad.items.filter(x => !CAD_CLOSED.has(x.status) && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
+    const near = x => x.road && n.road && x.road === n.road && x.mp != null && n.mp != null && Math.abs(x.mp - n.mp) <= 1.5;
     let item = null, why = "";
-    if (n.mp != null) { item = open.find(x => x.road === n.road && x.mp != null && Math.abs(x.mp - n.mp) <= 1 && n.at - x.upd < 3600); why = "same unit/zone and location"; }
-    else if (status || !n.type || n.kind === "status" || n.kind === "info") { item = open[0]; why = n.units.length ? `unit ${n.units[0]}'s open call` : "this zone's open call"; }
+    if (n.mp != null) {
+      item = open.find(near) || (open[0] && open[0].mp == null && n.at - open[0].upd < 1800 ? open[0] : null);
+      why = item && item.mp != null ? "same unit/zone and location" : "location for this unit's open call";
+    } else if (open[0] && !(n.opener === "dispatched" && n.type && open[0].type !== "Call" && n.type !== open[0].type && n.at - open[0].upd > 120)) {
+      item = open[0]; why = n.units.length ? `unit ${n.units[0]}'s open call` : "this zone's open call";
+    }
+    // Same spot as any open call (another unit on the same wreck): one call, not two.
+    if (!item && n.mp != null) { item = cad.items.find(x => !CAD_CLOSED.has(x.status) && near(x) && n.at - x.upd < 3600); why = "same location as this open call"; }
     // 4. Same conversation: a location or vehicle given right after a unit called in (within 90 s).
     if (!item && recent(lastNo) && !far(lastNo, n) && (!n.type || !n.units.length || n.units.some(u => (lastNo.units || []).includes(u)))) { item = lastNo; why = "said right after this call (within 90 s)"; }
     if (item) { attach(item, n, entry, why); continue; }
-    // 5. A new call — when there's something to it.
-    const real = n.type || codes.length || n.mp != null || n.veh || (["dispatch", "self_report"].includes(n.kind) && (n.ai?.confidence ?? 0) >= 0.6);
-    if (!real) { n.result = { status: n.kind === "status" ? "review" : "chatter", note: n.kind === "status" ? `status for unit ${n.units[0] || "?"} but no open call found` : "no call type, 10-code, location or vehicle heard" }; continue; }
+    // 5. A new call only when it clearly starts one: an opening exchange or a sure AI reading that gives a call type,
+    //    or a call type with a location. Anything less isn't made into a call (it goes to review) —
+    //    a missing call can be added by hand; duplicates were the bigger problem.
+    const conf = n.ai?.confidence ?? 0;
+    const starts = (n.opener && (n.type || codes.length)) || (n.type && n.mp != null)
+      || (["dispatch", "self_report"].includes(n.kind) && conf >= 0.7 && (n.type || n.mp != null));
+    if (!starts) {
+      // Info for a unit whose call just closed (within 20 minutes) goes on that call.
+      const late = n.units.length ? cad.items.filter(x => (x.units || []).some(u => n.units.includes(u)) && n.at - x.upd < 1200).sort((a, b) => b.upd - a.upd)[0] : null;
+      if (late && (n.veh || plateIn(n.text) || cadOutcome(n.text) || status || n.kind === "info" || n.kind === "status")) { attach(late, n, entry, `unit ${n.units[0]}'s latest call`); continue; }
+      const callish = n.type || codes.length || n.mp != null || n.veh || ["dispatch", "self_report", "status"].includes(n.kind);
+      n.result = { status: callish ? "review" : "chatter", note: callish ? "not sure which call this belongs to — not made into a new call" : "no call type, 10-code, location or vehicle heard" };
+      continue;
+    }
     cad.seq++;
     cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
     n.result = { status: "new", no: cad.lastNo, note: (n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "")) === "self" ? "self-dispatched" : n.opener === "dispatched" || n.kind === "dispatch" ? "dispatched" : "" };

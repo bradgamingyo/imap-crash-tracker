@@ -57,7 +57,19 @@ export default {
   async scheduled(evt, env, ctx) {
     env = withStore(env);
     if (evt?.cron === "*/5 * * * *") { ctx.waitUntil(flowRun(env).catch(() => {})); return; }   // TomTom traffic speeds, own run
-    ctx.waitUntil(poll(env));
+    ctx.waitUntil((async () => {
+      const t0 = Date.now();
+      await pollLocked(env).catch(() => {});
+      // Radio every 15 seconds: check Broadcastify again at :15, :30 and :45 (billed per clip read, not per check).
+      // Only when something new came in does the board update and alerts go out.
+      for (const at of [15000, 30000, 45000]) {
+        const wait = t0 + at - Date.now();
+        if (wait < -5000) continue;           // running late: skip this one
+        if (wait > 0) await new Promise(r => setTimeout(r, wait));
+        await bcfyPoll(env).catch(() => {});
+        if (bcfyNews) await pollLocked(env, { quick: true }).catch(() => {});
+      }
+    })());
   },
 
   async fetch(req, env) {
@@ -344,7 +356,19 @@ export default {
   },
 };
 
-async function poll(env) {
+// Board updates one at a time (a quick 15-second update and the next minute's full one must not overlap,
+// or both would send the same alert). The full run waits up to 20 seconds for a quick one to finish.
+async function pollLocked(env, opt = {}) {
+  for (let i = 0; i < 20; i++) {
+    const lk = Number(await env.KV.get("polllock")) || 0;
+    if (Date.now() - lk > 50000) break;
+    if (opt.quick) return;                 // a quick update just skips
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  await env.KV.put("polllock", String(Date.now()));
+  try { return await poll(env, opt); } finally { await env.KV.put("polllock", "0"); }
+}
+async function poll(env, opt = {}) {
   const res = await fetch(`${FEED}?key=${encodeURIComponent(env.DRIVENC_KEY)}&format=json`, {
     headers: { "User-Agent": "IMAP-Crash-Tracker/1.0" },
   });
@@ -354,10 +378,13 @@ async function poll(env) {
 
   const prev = (await env.KV.get("state", "json")) || { crashes: [], alerted: {} };
   const locs = structuredClone(prev.locs || {});
-  const scannerStatus = await bcfyPoll(env).catch(e => `error ${e.message}`);
+  // Quick run (a 15-second radio check found something): the radio was just read, and the camera patrol waits for its minute.
+  const scannerStatus = opt.quick ? bcfyLast : await bcfyPoll(env).catch(e => `error ${e.message}`);
   if (env.GROQ_KEY) await summarizeScanner(env).catch(() => {});
   const scanner = await scannerEvents(env);
-  const patrol = await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
+  const patrol = opt.quick
+    ? { events: ((await env.KV.get("camhits", "json")) || []).filter(e => !e.pending && Date.now() - e.Reported * 1000 < PATROL_TTL_MIN * 60000), status: prev.sources?.Cameras || "" }
+    : await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
   // Reports a driver cleared ("No incident found") stay off the board.
   const cleared = new Set(((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
   const base = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events];
@@ -1117,7 +1144,7 @@ const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.
 const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2" };
 const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
-const BCFY_MAX_PER_RUN = 16;    // transcriptions per minute (Groq allows 20)
+const BCFY_MAX_PER_RUN = 8;     // transcriptions per 15-second check (Groq: 20 a minute per model, large-v3 then Turbo)
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
@@ -1221,7 +1248,17 @@ function fireLearn(st, text) {
   if (keys.length > 80) keys.sort((a, b) => f.codes[a].n - f.codes[b].n).slice(0, keys.length - 80).forEach(k => delete f.codes[k]);
 }
 
+// One radio check at a time (the 15-second checks must never overlap, or a clip could be read, and billed, twice).
+let bcfyNews = 0, bcfyLast = "";
 async function bcfyPoll(env) {
+  bcfyNews = 0;
+  const lk = Number(await env.KV.get("bcfylock")) || 0;
+  if (Date.now() - lk < 50000) return bcfyLast = "busy (previous check still running)";
+  await env.KV.put("bcfylock", String(Date.now()));
+  try { return bcfyLast = await bcfyPollOnce(env); }
+  finally { await env.KV.put("bcfylock", "0"); }
+}
+async function bcfyPollOnce(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
   if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–9:30 PM)";
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
@@ -1417,6 +1454,7 @@ async function bcfyPoll(env) {
   }
   if (notes.length) await cadAdd(env, notes);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
+  bcfyNews = found.length + followups.length + notes.length;
   return `ok: ${calls.length} new calls, ${found.length} highway incidents, ${st.count}/${BCFY_DAILY_MAX} today`;
 }
 

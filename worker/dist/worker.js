@@ -932,12 +932,9 @@ export default {
         const x = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });
         return x.ok ? (await x.json()).text : `error ${x.status}`;
       };
-      const out = { clip: r.url, at: new Date(r.at * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York" }), logged: r.text, dur: r.dur };
-      out.v3_current = await one("whisper-large-v3", IMAP_PROMPT);
-      out.v3_new = await one("whisper-large-v3", IMAP_PROMPT2);
-      out.v3_none = await one("whisper-large-v3", "");
-      out.turbo_new = await one("whisper-large-v3-turbo", IMAP_PROMPT2);
-      try { out.gemini = (await geminiTranscribeImap(env, bytes)) || ""; } catch (e) { out.gemini = `error ${String(e?.message || e).slice(0, 80)}`; }
+      const out = { clip: r.url, at: new Date(r.at * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York" }), logged: r.text, dur: r.dur, bytes: bytes.length };
+      const safe = p => p.catch(e => `error ${String(e?.message || e).slice(0, 80)}`);
+      [out.v3_current, out.v3_new, out.turbo_new] = await Promise.all([safe(one("whisper-large-v3", IMAP_PROMPT)), safe(one("whisper-large-v3", IMAP_PROMPT2)), safe(one("whisper-large-v3-turbo", IMAP_PROMPT2))]);
       return new Response(JSON.stringify(out, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/cad-audit") {

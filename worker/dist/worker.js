@@ -945,6 +945,12 @@ export default {
       const st = (await env.KV.get("bcfy", "json")) || {};
       const t = s => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", second: "2-digit" });
       const fmt = url.searchParams.get("fmt");
+      if (fmt === "cam") {
+        const hits = (await env.KV.get("camhits", "json")) || [];
+        const cl = (await env.KV.get("cleared", "json")) || null;
+        return new Response(hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
+          { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (fmt === "radio") {
         const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
         const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];

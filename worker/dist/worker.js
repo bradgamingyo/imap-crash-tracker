@@ -624,10 +624,15 @@ export default {
       await pollLocked(env).catch(() => {});
       // Radio every 15 seconds: check Broadcastify again at :15, :30 and :45 (billed per clip read, not per check).
       // Only when something new came in does the board update and alerts go out.
+      // Each 15-second check runs as its own small request to this same worker (service binding "SELF"), so
+      // it gets its own allowance of outside requests (the free plan allows 50 per run; one run doing the
+      // whole minute was going over and dropping work).
+      const tick = env.SELF ? await tickSig(env) : null;
       for (const at of [15000, 30000, 45000]) {
         const wait = t0 + at - Date.now();
         if (wait < -5000) continue;           // running late: skip this one
         if (wait > 0) await new Promise(r => setTimeout(r, wait));
+        if (tick) { await env.SELF.fetch(`https://self/api/tick?sig=${tick}`).catch(() => {}); continue; }
         await bcfyPoll(env).catch(() => {});
         if (bcfyNews) await pollLocked(env, { quick: true }).catch(() => {});
       }
@@ -637,6 +642,13 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     env = withStore(env);
+    if (url.pathname === "/api/tick") {
+      // One 15-second radio check (called by the minute's scheduled run through the SELF binding).
+      if (!env.BCFY_SECRET || url.searchParams.get("sig") !== await tickSig(env)) return new Response("no", { status: 403 });
+      await bcfyPoll(env).catch(() => {});
+      if (bcfyNews) await pollLocked(env, { quick: true }).catch(() => {});
+      return new Response("ok");
+    }
     const cors = {
       "Access-Control-Allow-Origin": env.ALLOW_ORIGIN || "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
@@ -2489,7 +2501,7 @@ async function bcfyPollOnce(env) {
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
   if (notes.length) { await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); }); await cadAdd(env, notes); }
-  await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
+  if (new Date().getSeconds() < 12) await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
     zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no,
@@ -2689,6 +2701,9 @@ function imapLoc(text) {
 }
 // Supervisor "Send to zones": the code is derived from the worker's secret (never stored in the app's code).
 const SENT_TTL_MIN = 120;
+async function tickSig(env) {
+  return [...await hmac(String(env.BCFY_SECRET).trim(), "tick-v1")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
+}
 async function supKey(env) {
   return [...await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v1")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
 }

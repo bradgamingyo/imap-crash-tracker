@@ -28,3 +28,9 @@ class_name = "Store"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Store"]
+
+# The worker calls itself for each 15-second radio check, so each check is its own run with its own
+# allowance of outside requests (free plan: 50 per run).
+[[services]]
+binding = "SELF"
+service = "imap-crash-tracker1"

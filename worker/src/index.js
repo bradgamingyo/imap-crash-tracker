@@ -359,6 +359,31 @@ export default {
       out.push("--- calls ---", ...(cad.items || []).map(x => `#${x.no} ${x.origin || "-"} ${x.type} ${x.status} u=${(x.units || []).join("/")} ${x.road || "-"} ${x.dir || ""} ${x.mp ?? "-"} zones=${x.zones.length} veh=${x.veh || "-"} log=${x.log.length}`), `ai: ${imapAiErr || "ok"}`);
       return new Response(out.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/tx-compare") {
+      // Setup: re-transcribe one of today's IMAP clips several ways to compare (signed like the patrol test).
+      const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
+      if (!want || url.searchParams.get("sig") !== want) return new Response("not signed");
+      const q = String(url.searchParams.get("q") || "").toLowerCase();
+      const list = (await env.KV.get(`radiolog:${isoDay()}`, "json")) || [];
+      const r = list.filter(x => x.url && String(x.text || "").toLowerCase().includes(q)).slice(-1)[0];
+      if (!r) return new Response("no clip matches");
+      const bytes = new Uint8Array(await (await fetch(r.url)).arrayBuffer());
+      const one = async (model, prompt) => {
+        const fd = new FormData();
+        fd.append("file", new Blob([bytes], { type: "audio/mp4" }), "call.m4a"); fd.append("model", model); fd.append("language", "en");
+        if (prompt) fd.append("prompt", prompt.slice(0, 800));
+        fd.append("response_format", "json"); fd.append("temperature", "0");
+        const x = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` }, body: fd });
+        return x.ok ? (await x.json()).text : `error ${x.status}`;
+      };
+      const out = { clip: r.url, at: new Date(r.at * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York" }), logged: r.text, dur: r.dur };
+      out.v3_current = await one("whisper-large-v3", IMAP_PROMPT);
+      out.v3_new = await one("whisper-large-v3", IMAP_PROMPT2);
+      out.v3_none = await one("whisper-large-v3", "");
+      out.turbo_new = await one("whisper-large-v3-turbo", IMAP_PROMPT2);
+      try { out.gemini = (await geminiTranscribeImap(env, bytes)) || ""; } catch (e) { out.gemini = `error ${String(e?.message || e).slice(0, 80)}`; }
+      return new Response(JSON.stringify(out, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/cad-audit") {
       // Setup/debug: the day's IMAP CAD as stored, plus the radio poller's recent state (signed like the patrol test).
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "patrol")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
@@ -1336,6 +1361,24 @@ const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 const IMAP_PROMPT = "NCDOT IMAP radio, Triad dispatch, North Carolina. P-368 to Triad. Triad, P-368. P-382, 10-82, 40 eastbound at the 191, right shoulder. " +
   "Show me 10-23. Show me 10-8. 10-24. 10-17. 10-50 PD. 10-28, North Carolina, Adam Boy Charles 1234. Tan Honda Accord on the left shoulder. " +
   "85 northbound at the 87. 52 southbound at the 110. 421 south at the 234. I-74, I-77, I-285, Business 40, Salem Parkway. Switch to Ops 1. 10-4.";
+// Candidate: written like a real stretch of IMAP traffic (Whisper treats the prompt as the text just before the clip).
+const IMAP_PROMPT2 = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
+  "Show me 10-23, 40 eastbound at the 191, right shoulder. Disabled motorist, 10-82. Motorist has a flat tire, no spare. Show me 10-24. " +
+  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. 85 northbound at the 87. 10-50 PD, left lane. 10-4. Copy.";
+async function geminiTranscribeImap(env, bytes) {
+  const parts = [{ text: "Transcribe this NCDOT IMAP radio transmission (Triad dispatch, North Carolina) word for word. Units are P-350 to P-400. " +
+    "Common phrases: '387, Triad', 'Triad, 387, go ahead', 'Motorist has a 10-51, 10-17', 'I'm 10-8', 'Show me 10-23', '40 eastbound at the 191'. " +
+    "Write 10-codes as 10-xx and numbers as digits. Answer only with the transcript text." }, { inline_data: { mime_type: "audio/aac", data: toBase64(bytes) } }];
+  for (const model of ["gemini-flash-latest", "gemini-3.5-flash", "gemini-2.5-flash"]) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": String(env.GEMINI_KEY).trim() },
+      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0 } }) });
+    if (!r.ok) { if ([404, 429, 500, 503].includes(r.status)) continue; throw new Error(`${model} ${r.status}`); }
+    const j = await r.json();
+    return `[${model}] ` + (j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("").trim();
+  }
+  throw new Error("no Gemini model");
+}
 // IMAP operator unit numbers (P-350 to P-400).
 const IMAP_UNIT_MIN = 350, IMAP_UNIT_MAX = 400;
 const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";

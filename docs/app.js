@@ -171,7 +171,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("rlabel").textContent = label;
     paintPush();
     autoPush();   // phone alerts come back on by themselves at sign-in (unless turned off on purpose)
-    if (store.get("imapct.loc") === "on" && typeof locStart === "function") setTimeout(() => locStart(), 0); else $("locOut").hidden = true;
+    // 📍 Mile marker turns on by itself at the start of every shift (it's how the closest unit is picked);
+    // after that it stays the way the driver leaves it.
+    if ((justSignedIn || store.get("imapct.loc") !== "off") && typeof locStart === "function") setTimeout(() => locStart(), 0); else $("locOut").hidden = true;
     await refresh();
     clearInterval(timer);
     timer = setInterval(refresh, POLL_MS);

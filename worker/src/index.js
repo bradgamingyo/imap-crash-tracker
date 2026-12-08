@@ -1376,9 +1376,10 @@ const IMAP_PROMPT = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-
   "Show me 10-23, 40 eastbound at the 191, right shoulder. 285 northbound at the 100 mile marker. Disabled motorist, 10-82. Flat tire, no spare. Show me 10-24. " +
   "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. 85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-50 PD, left lane. 10-4. Copy.";
 // Candidate: written like a real stretch of IMAP traffic (Whisper treats the prompt as the text just before the clip).
+// (No details from the clips being tested: Whisper copies prompt text, so the test would be rigged.)
 const IMAP_PROMPT2 = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
-  "10-82, I-285 southbound at the 103, right shoulder. Show me 10-23, I-40 eastbound at the 191. I-285 northbound at the 100 mile marker. Flat tire, no spare. Show me 10-24. " +
-  "North Carolina 10-28, Mary Adam Boy 1234, gray Dodge ProMaster. I-85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-4. Copy.";
+  "10-82, I-285 southbound at the 96, left shoulder. Show me 10-23, I-40 eastbound at the 191. I-285 northbound at the 100 mile marker. Flat tire, no spare. Show me 10-24. " +
+  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. I-85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-4. Copy.";
 async function geminiTranscribeImap(env, bytes) {
   const parts = [{ text: "Transcribe this NCDOT IMAP radio transmission (Triad dispatch, North Carolina) word for word. Units are P-350 to P-400. " +
     "Common phrases: '387, Triad', 'Triad, 387, go ahead', 'Motorist has a 10-51, 10-17', 'I'm 10-8', 'Show me 10-23', '40 eastbound at the 191'. " +

@@ -1534,11 +1534,17 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
   // Second opinion: the stronger model looks at each waiting sighting's camera (2 a minute).
   if (!dry) {
     let changed = false, n = 0;
-    for (const e of [...saved].filter(e => e.pending && !e.verified)) {
+    // In the dark the stronger model must confirm it on TWO different snapshots (one per sweep), and name the
+    // vehicle the lights are on: a static blue glow (dawn sky, LED headlights, signs) fooled one check before.
+    const need = e => e.night ? 2 : 1;
+    for (const e of [...saved].filter(e => e.pending && (e.vcount || 0) < need(e) && (!e.vcount || (e.seen2 && e.vSweep !== e.seenSweep)))) {
       if (n++ >= 2) break;
       const r = await camConfirm(env, { img: e.camImg, name: e.camName, mi: 0 }, { kind: "camera", road: e.RoadwayName, dir: "", claim: e.Description, night: e.night }).catch(() => ({ seen: "unclear" }));
       // A plain backup isn't an incident for the patrol (congestion alerts cover that).
-      if (r.seen === "yes" && !/backup/i.test(r.where || "")) { e.verified = true; if (r.where) e.spot = r.where; }
+      if (r.seen === "yes" && !/backup/i.test(r.where || "") && (!e.night || r.vehicle)) {
+        e.vcount = (e.vcount || 0) + 1; e.vSweep = e.seenSweep || 1; e.verified = e.vcount >= need(e);
+        if (r.where) e.spot = r.where; if (r.vehicle) e.lightsOn = r.vehicle;
+      }
       else saved.splice(saved.indexOf(e), 1);   // the stronger model doesn't see it: drop
       changed = true;
     }
@@ -1546,6 +1552,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     const t = Math.floor(Date.now() / 1000);
     for (const e of saved) if (e.pending && e.verified && e.seen2) {
       e.pending = false; e.Reported = t; e.LastUpdated = t; e.ID = `cam-${e.camId}-${t}`;
+      if (e.lightsOn) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + ` Lights on: ${e.lightsOn}. Check the camera before rolling.`;
       if (e.inLane || e.night) e.Description = e.Description.replace(/\. Check the camera before rolling\.$/, "") + " — still there on the next camera sweep. Check the camera before rolling.";
       changed = true;
     }
@@ -1591,7 +1598,8 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     `Use "unclear" for dark, blurry, frozen, blocked or "camera unavailable" images. Only say "yes" when you are fairly sure.` +
     (night ? ` IT IS DUSK OR NIGHT: these pictures are dark and full of headlights. At night say "yes" ONLY for clearly BLUE (or blue and red) ` +
       `emergency light bars on a vehicle on or beside the road, usually seen as a bright blue glow or blue strobe. White or yellow headlights, ` +
-      `red taillights and brake lights, street lights, glare and lens flare are normal traffic: answer "no". Put "blue lights" in "what" when you see them.` : "");
+      `red taillights and brake lights, street lights, glare and lens flare are normal traffic: answer "no". Not emergency lights: the blue sky at dawn or dusk, blue-white LED or HID headlights, blue highway signs, street lights, reflections, glare and lens flare. ` +
+      `Real emergency lights are several very bright blue (often with red) points or strobes in a bar on top of or behind a stopped vehicle. Put "blue lights" in "what" when you see them.` : "");
   const parts = [{ text: prompt }];
   pics.forEach((x, i) => parts.push({ text: `Image ${i + 1}:` }, { inline_data: { mime_type: x.type, data: toBase64(x.bytes) } }));
   const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", maxOutputTokens: 1000 } });
@@ -1625,7 +1633,7 @@ async function camPatrol(env, known, forceSlot = null, forceModel = null, dry = 
     if (night && !/blue/i.test(a.what || "")) continue;   // at night only blue lights count
     const inLane = /\blanes?\b/i.test(a.where || "") && !/shoulder|median|ramp|gore/i.test(a.where || "");
     const wait = saved.find(e => e.pending && e.camId === x.cam.id);
-    if (wait) { if (!wait.seen2) { wait.seen2 = true; added++; } continue; }
+    if (wait) { if (!wait.seen2) { wait.seen2 = true; wait.seenSweep = 2; added++; } continue; }
     saved.push({ pending: true, verified: false, inLane, night, seen2: !inLane && !night, camImg: x.cam.img, camName: x.cam.name,
       ID: `cam-${x.cam.id}-${now}`, camId: x.cam.id, source: "Camera – AI, unconfirmed", kind: "camera",
       EventType: "accidentsAndIncidents", EventSubType: "camera", RoadwayName: at.road, DirectionOfTravel: "", mp: at.mp,
@@ -1668,9 +1676,10 @@ async function camConfirm(env, cam, c) {
     ? `This is a still image from NCDOT traffic camera ${cam.name}. Another, weaker AI looked at it and claimed: "${String(c.claim).replace(/^AI spotted on camera [^:]+: /, "").replace(/\. Check the camera before rolling\.$/, "").slice(0, 160)}". ` +
       `Your job is to check that claim strictly. Say "yes" ONLY if you can clearly see it yourself in this picture. Headlights, taillights, ` +
       `brake lights, street lights, sun glare and reflections at dusk or night are NOT emergency lights; normal or heavy moving traffic is NOT an incident. ` +
-      (c.night ? `It is dusk or night: say "yes" only if you clearly see BLUE (or blue and red) emergency lights on a vehicle on or beside the road. ` +
-        `A bright blue glow or blue strobe counts; white, yellow or red lights alone do not. ` : `If it's dark, blurry or you are not sure, answer "no". `) +
-      `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | \"\""}.`
+      (c.night ? `It is dusk or night: say "yes" only if you clearly see BLUE (or blue and red) emergency light bars ON A VEHICLE that is stopped on or beside the road, ` +
+        `and you can say which vehicle they are on. Not emergency lights: the blue sky at dawn or dusk, blue-white LED or HID headlights, blue highway signs, street lights, reflections, glare and lens flare. A blue glow you can't tie to a vehicle is "no". White, yellow or red lights alone are "no". ` : `If it's dark, blurry or you are not sure, answer "no". `) +
+      `Answer only with JSON {"seen": "yes" | "no" | "unclear", "where": "right shoulder | left shoulder | median | right lane | middle lane | left lane | multiple lanes | all lanes | ramp | \"\"", ` +
+      `"vehicle": "the vehicle the emergency lights are on, e.g. \"police SUV on right shoulder\", or \"\" if you can't see one"}.`
     : `This is a still image from NCDOT traffic camera ${cam.name}, about ${cam.mi ?? "?"} miles from a reported ${KINDS[c.kind] || "incident"} on ${c.road}${c.dir ? " " + c.dir : ""}. ` +
     `IMPORTANT: these are single still snapshots, not live video. Each camera only sends a new picture every few minutes, ` +
     `so you cannot see motion. A vehicle in a travel lane is almost always just moving traffic caught mid-drive: only call it stopped ` +
@@ -1694,7 +1703,8 @@ async function camConfirm(env, cam, c) {
     const a = JSON.parse((j.candidates?.[0]?.content?.parts || []).map(x => x.text || "").join("") || "{}");
     const seen = String(a.seen || "").toLowerCase();
     const cause = seen === "yes" ? String(a.cause || "").replace(/^(none|unknown|n\/?a|unclear|not visible)\.?$/i, "").slice(0, 60) : "";
-    return { seen: ["yes", "no"].includes(seen) ? seen : "unclear", where: seen === "yes" ? String(a.where || "").slice(0, 30) : "", cause };
+    return { seen: ["yes", "no"].includes(seen) ? seen : "unclear", where: seen === "yes" ? String(a.where || "").slice(0, 30) : "", cause,
+      vehicle: seen === "yes" ? String(a.vehicle || "").replace(/^(none|unknown|n\/?a)\.?$/i, "").slice(0, 60) : "" };
   }
   throw new Error(err || "no Gemini model");
 }

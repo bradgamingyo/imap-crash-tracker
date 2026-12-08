@@ -399,7 +399,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         <figcaption>
           <span>${esc([k.road, k.dir].filter(Boolean).join(" · "))}${k.mi != null ? ` · ${esc(k.mi)} mi away` : ""}</span>
           <button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}" data-video="${esc(safeUrl(k.video))}">⛶ Full screen</button>
-        </figcaption>
+        </figcaption>${dnLink(k.name) ? `<a class="camdn" href="${esc(dnLink(k.name))}" target="_blank" rel="noopener">Open on DriveNC ↗</a>` : ""}
       </figure>`).join("")}</div>`;
   }
   // Snapshots refresh every 15 seconds while the app is open.
@@ -408,6 +408,11 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     document.querySelectorAll("img.camimg").forEach(img => { img.src = bust(img.dataset.src); });
   }, 15000);
 
+  // DriveNC's camera list filtered to this camera's road and mile marker (same link as the Cameras tab).
+  function dnLink(name) {
+    const nm = /-(I|US|NC)[\s-]?(\d{1,3})[\s-]+(\d{1,3}(?:\.\d+)?)/i.exec(name || "");
+    return nm ? `https://www.drivenc.gov/cctv?start=0&length=10&filters%5B0%5D%5Bi%5D=3&filters%5B0%5D%5Bs%5D=${encodeURIComponent(`${nm[1].toUpperCase()}-${nm[2]}`)}&order%5Bi%5D=1&order%5Bdir%5D=asc&search=${encodeURIComponent(nm[3])}` : "";
+  }
   // Full-screen camera view: the NCDOT snapshot, refreshed every 5 seconds while open.
   // (NCDOT's live video streams don't play outside DriveNC's own player, so we use snapshots.)
   let vidTimer = null;
@@ -418,6 +423,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!url) return;
     $("vidName").textContent = b.dataset.name || "NCDOT camera";
     $("vidCode").textContent = b.dataset.name || "this camera";
+    const dn = dnLink(b.dataset.name);
+    $("vidDn").hidden = !dn; if (dn) $("vidDn").href = dn;
+    $("vidHelp").hidden = !!dn;
     const img = $("vidImg");
     img.src = bust(url);
     clearInterval(vidTimer);

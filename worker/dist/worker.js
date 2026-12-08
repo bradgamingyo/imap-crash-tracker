@@ -2215,6 +2215,12 @@ async function bcfyPollOnce(env) {
   const isImap = c => IMAP_DISPATCH.has(c.groupId);
   const base = c => ({ id: c.id, at: c.ts, dur: c.duration, url: c.url });
   st.queue = st.queue || []; st.done = st.done || [];
+  if (!st.onduty || st.onduty.day !== day) st.onduty = { day, units: {} };
+  // Units seen on duty today (radio check-ins and phones signed in with that unit): Whisper is told these numbers,
+  // so a garbled number leans toward a real truck on the road today.
+  for (const [u, p] of Object.entries((await env.KV.get("unitpos", "json")) || {})) if (Date.now() - p.at < 12 * 3600000) st.onduty.units[u] ||= Math.floor(p.at / 1000);
+  const onduty = Object.keys(st.onduty.units).sort();
+  const imapPrompt = onduty.length ? `Units on duty today: ${onduty.map(u => `P-${u}`).join(", ")}. ${IMAP_PROMPT}` : IMAP_PROMPT;
   if (!st.health || st.health.day !== day) st.health = { day, checks: 0, clips: 0, short: 0, ok: 0, failed: 0, retries: 0 };
   const H = st.health; H.checks++; H.lastCheck = now; dirty = true;
   for (const c of calls) {
@@ -2251,7 +2257,7 @@ async function bcfyPollOnce(env) {
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
     for (const { c, bytes } of clips) {
-      try { texts.set(c, await groqTranscribe(env, bytes, c.url, isImap(c) ? IMAP_PROMPT : SCAN_PROMPT)); }
+      try { texts.set(c, await groqTranscribe(env, bytes, c.url, isImap(c) ? imapPrompt : SCAN_PROMPT)); }
       catch (e) {
         c.err = `groq ${String(e?.message || e).slice(0, 60)}`;
         st.log = [`${new Date().toISOString()} groq ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true;
@@ -2290,8 +2296,15 @@ async function bcfyPollOnce(env) {
     st.heard = [{ at: c.ts, ch: c.display || c.groupId, text: text.slice(0, 200) }, ...(st.heard || [])].slice(0, 15);
     if (/^12693-/.test(c.groupId)) fireLearn(st, text);   // collect fire radio's codes to learn them
     if (IMAP_DISPATCH.has(c.groupId)) {
+      if (IMAP_SKIP_RE.test(text) || IMAP_CHATTER_RE.test(text)) for (const u of imapNote(c, text).units) (st.onduty.units[u] ||= c.ts);   // checked in today
       if (IMAP_SKIP_RE.test(text)) rlog.push({ ...base(c), text, status: "skipped", note: "10-41 / 10-42 on/off duty" });
-      else notes.push({ ...imapNote(c, text), id: c.id, dur: c.duration });
+      else {
+        const n = { ...imapNote(c, text), id: c.id, dur: c.duration, onduty };
+        // A unit number no truck has checked in with today is probably misheard: flagged, not changed.
+        const odd = onduty.length >= 3 ? n.units.filter(u => !st.onduty.units[u]) : [];
+        if (odd.length) n.offDuty = `P-${odd.join(", P-")} hasn't checked in today — number may be misheard`;
+        notes.push(n);
+      }
       continue;
     }
     const hit = parseScanner(text, { codes: /^7118-/.test(c.groupId) });   // VIPER = Highway Patrol / IMAP: use the 10-code card
@@ -2411,7 +2424,8 @@ async function bcfyPollOnce(env) {
   if (notes.length) { await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); }); await cadAdd(env, notes); }
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
-    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, note: n.result?.note });
+    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no,
+    note: [n.result?.note, n.echoFix, n.offDuty].filter(Boolean).join("; ") || undefined });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
@@ -2642,7 +2656,7 @@ async function imapAi(env, notes) {
     "call: the 'no' of the open call this transmission is about (same unit, same place, or the conversation that's going on), or null if it's a new call or none; " +
     "confidence: 0 to 1, how sure you are of this reading. Only use what was actually said; use null or '' when it wasn't said. Don't guess mile markers or units. " +
     "Answer only with JSON: {\"items\": [{\"i\": 0, \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"confidence\": 0.0}, ...]}";
-  const user = JSON.stringify({ open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text })) });
+  const user = JSON.stringify({ units_on_duty_today: notes[0]?.onduty || undefined, open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text })) });
   let items = null;
   for (const m of IMAP_AI_MODELS) {
     try {
@@ -2703,9 +2717,9 @@ const CALL_SELF_RE = new RegExp(`^\\W*${UNIT_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${
 function imapOpener(text) {
   const t = String(text || "").trim();
   let m;
-  if ((m = CALL_SELF_RE.exec(t))) return { origin: "self", unit: m[1] };
-  if ((m = CALL_ANSWER_RE.exec(t))) return { origin: "self", unit: m[1] };
-  if ((m = CALL_DISPATCH_RE.exec(t))) return { origin: "dispatched", unit: m[1] };
+  if ((m = CALL_SELF_RE.exec(t))) return { origin: "self", unit: m[1], form: "unit" };
+  if ((m = CALL_ANSWER_RE.exec(t))) return { origin: "self", unit: m[1], form: "triad" };
+  if ((m = CALL_DISPATCH_RE.exec(t))) return { origin: "dispatched", unit: m[1], form: "triad" };
   return null;
 }
 // Shift-start check-ins and radio checks: never a call.
@@ -2739,6 +2753,7 @@ async function cadAdd(env, notes) {
     if (!L.loc && item.mp == null && n.mp != null) { Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp }); item.src.loc = n.at; }
     else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
     if (!L.units) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
+    if (n.offDuty && !L.units) item.unitCheck = n.offDuty;
     for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
     const pl = plateIn(n.text);
     if (pl && !L.plate) { item.plate = pl; item.src.plate = n.at; }
@@ -2752,7 +2767,15 @@ async function cadAdd(env, notes) {
     // "P-399 to Triad." … "10-82, 421 South at the 234": the unit that just called in is the one talking (within 60 s).
     if (!n.units.length && cad.caller && n.at - cad.caller.at <= 60 && n.at >= cad.caller.at && !IMAP_CHATTER_RE.test(n.text)) n.units = [cad.caller.u];
     const op = imapOpener(n.text);
-    if (op) { cad.caller = { u: op.unit, at: n.at, origin: op.origin }; if (!n.units.includes(op.unit)) n.units = [op.unit, ...n.units]; }
+    // The reply in the same exchange repeats the caller's number ("386 to Triad" … "Triad, 386, go ahead").
+    // When Whisper hears the reply's number differently (386 → "362"), keep the number from the opening call
+    // instead of switching units mid-conversation.
+    if (op && cad.caller?.form && cad.caller.form !== op.form && n.at - cad.caller.at <= 20 && n.at >= cad.caller.at && op.unit !== cad.caller.u) {
+      n.units = n.units.filter(u => u !== op.unit);
+      n.echoFix = `reply heard as ${op.unit}; kept ${cad.caller.u} from the opening call`;
+      op.unit = cad.caller.u; op.origin = cad.caller.origin;
+    }
+    if (op) { cad.caller = { u: op.unit, at: n.at, origin: op.origin, form: op.form }; if (!n.units.includes(op.unit)) n.units = [op.unit, ...n.units]; }
     else if (n.units.length === 1 && cad.caller?.u !== n.units[0]) cad.caller = { u: n.units[0], at: n.at };
     // How this conversation started, by radio protocol (beats the AI's guess).
     const opener = cad.caller && n.at - cad.caller.at <= 120 && n.units.includes(cad.caller.u) ? cad.caller.origin : null;
@@ -2798,6 +2821,7 @@ async function cadAdd(env, notes) {
     cad.items.push({ no: cad.lastNo, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
       road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry],
       origin: n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : ""),
+      ...(n.offDuty ? { unitCheck: n.offDuty } : {}),
       ...(cadOutcome(n.text) ? { outcome: cadOutcome(n.text) } : {}), ...(plateIn(n.text) ? { plate: plateIn(n.text) } : {}),
       src: { first: n.at, ...(cadOutcome(n.text) ? { outcome: n.at } : {}), ...(plateIn(n.text) ? { plate: n.at } : {}) } });
   }

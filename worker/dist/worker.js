@@ -1722,7 +1722,7 @@ async function groqTranscribe(env, bytes, name) {
   const fd = new FormData();
   const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
   fd.append("file", new Blob([bytes], { type: ext === "mp3" ? "audio/mpeg" : "audio/mp4" }), `call.${ext}`);
-  fd.append("model", "whisper-large-v3-turbo");
+  fd.append("model", "whisper-large-v3");
   fd.append("language", "en");
   fd.append("prompt", SCAN_PROMPT.slice(0, 800));
   fd.append("response_format", "json");

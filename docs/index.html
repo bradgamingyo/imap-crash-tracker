@@ -233,6 +233,13 @@ h3.sec{font-size:22px;margin:30px 0 10px;line-height:1.1}
 .cform .full{grid-column:1/-1}.cform .cchk{display:flex;flex-wrap:wrap;gap:6px 16px}.cform .cchk label{flex-direction:row;align-items:center;font-size:15px;color:#eaf1f9}
 .srcs{margin:0 0 10px}.srcs>b{color:#fcd34d}.srcs small{color:#7fa3c7;font-size:12px}
 #sendSrcs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}#sendSrcs label{display:flex;align-items:center;gap:5px;padding:6px 9px;border:1px solid #2d4a6e;border-radius:999px;font-size:14px}
+.waze{margin:10px 0;border:1px solid #2d4a6e;border-radius:12px;background:#0f1b2d;color:#eaf1f9;overflow:hidden}
+.waze>summary{padding:12px 14px;font-weight:800;font-size:16px;cursor:pointer}
+.wazehead{background:#0b1320;border-top:1px solid #2d4a6e;padding:8px 12px}
+#wazeMM{font:800 20px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:#fcd34d}
+#wazeSub{color:#9fb6d0}
+.wazewrap{position:relative;height:60vh;min-height:320px}.wazewrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.waze .locoff{margin:6px 12px 12px}
 .cadempty{padding:18px 6px;text-align:center;color:#7fa3c7;font-size:14px}.pill.camyes{background:#15803d}.pill.camyes,.pill.camno{white-space:normal;max-width:100%;line-height:1.25;overflow-wrap:anywhere}.pill.camno{background:#64748b}.pill.fatal{background:#000;color:#fff}
 .myloc{margin:12px 0 4px;padding:12px 14px;border-radius:12px;background:#fff;border:1px solid #cfdcea;box-shadow:inset 4px 0 0 var(--sky)}
 .locbtn{background:var(--deep);color:#fff;border:0;border-radius:10px;font-weight:800;padding:10px 14px;font-size:15px;width:100%}
@@ -285,6 +292,12 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   </div>
   <p class="small" id="checked">Checking…</p>
 
+  <details id="wazeBox" class="waze">
+    <summary>🗺 Waze live map</summary>
+    <div class="wazehead"><div id="wazeMM">📍 —</div><div id="wazeSub" class="small"></div></div>
+    <div class="wazewrap"><iframe id="wazeMap" title="Waze live map" loading="lazy" allow="geolocation" referrerpolicy="no-referrer-when-downgrade"></iframe></div>
+    <button type="button" id="wazeRecenter" class="locoff" style="margin-top:6px">⌖ Recenter on me</button>
+  </details>
   <div id="incView">
   <h3 class="sec">On your route</h3>
   <div id="mine"></div>
@@ -403,6 +416,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
     and look for <b id="vidCode" style="color:#fff"></b>. DriveNC doesn't offer a link straight to one camera.</div>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261208m"></script>
+<script type="module" src="app.js?v=20261208n"></script>
 </body>
 </html>

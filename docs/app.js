@@ -1230,10 +1230,33 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const LOC_KEY = "imapct.loc";
   const OUR_ROADS = [...new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)))];
   const roadNames = rd => rd === "US-52" ? ["US-52", "I-285"] : [rd];
+  // ---------- Waze live map (Waze's official embed) with your current mile marker on top ----------
+  let wazeAt = null;
+  function wazeHead() {
+    const on = !$("locOut").hidden;
+    $("wazeMM").textContent = on ? `📍 ${$("locRoad").textContent} ${$("locMM").textContent}`.trim() : "📍 Mile marker off";
+    $("wazeSub").textContent = on ? $("locSub").textContent : "Turn on “Show my mile marker” above to see your mile marker here and center the map on you.";
+    // Follow the truck: recenter when it has moved about 3 miles since the map was drawn.
+    if ($("wazeBox").open && lastFix && wazeAt && Math.hypot(lastFix.lat - wazeAt.lat, (lastFix.lon - wazeAt.lon) * 0.81) > 0.043) wazeDraw();
+  }
+  function wazeDraw() {
+    let lat, lon, zoom;
+    if (lastFix) { lat = lastFix.lat; lon = lastFix.lon; zoom = 13; }
+    else {
+      const home = { g1: [36.1, -80.25], g2: [36.07, -79.8] }[me?.group];
+      const g = GROUPS.find(x => x.id === me?.group) || GROUPS[0];
+      [lat, lon] = home || [(g.box.minLat + g.box.maxLat) / 2, (g.box.minLon + g.box.maxLon) / 2]; zoom = home ? 11 : 9;
+    }
+    wazeAt = { lat, lon };
+    $("wazeMap").src = `https://embed.waze.com/iframe?zoom=${zoom}&lat=${lat.toFixed(5)}&lon=${lon.toFixed(5)}&pin=${lastFix ? 1 : 0}`;
+  }
+  $("wazeBox").addEventListener("toggle", () => { if ($("wazeBox").open) { wazeHead(); if (!$("wazeMap").src) wazeDraw(); } });
+  $("wazeRecenter").addEventListener("click", wazeDraw);
+
   let locWatch = null, lastFix = null, lastQuery = { t: 0, lat: 0, lon: 0 }, mmHistory = [];
   const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
     const h = Math.sin(x / 2) ** 2 + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
-  function locShow(on) { $("locBtn").hidden = on; $("locOut").hidden = !on; }
+  function locShow(on) { $("locBtn").hidden = on; $("locOut").hidden = !on; wazeHead(); }
   let lastFixAt = 0, locDog = null;
   function locErr(err) {
     if (lastFix && err.code !== 1) return;   // keep showing the last reading; the watchdog retries
@@ -1295,6 +1318,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("locRoad").textContent = s.road.replace(/^US-/, "US ");
       $("locMM").textContent = `MM ${mp.toFixed(1)}`;
       $("locSub").textContent = [dir, zone ? zoneName(zone) : "outside our zones", s.d > 0.3 ? `${(s.d / 1.609).toFixed(1)} mi from the road` : ""].filter(Boolean).join(" · ");
+      wazeHead();
     } catch { $("locSub").textContent = "Couldn't reach NCDOT — will retry."; lastQuery.t = 0; }
   }
   $("locBtn").addEventListener("click", () => locStart());

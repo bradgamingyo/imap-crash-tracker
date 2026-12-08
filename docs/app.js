@@ -542,9 +542,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const { rs } = routeInfo();
     const zs = rs.map(r => r.id);
     const u = me.unit || "";
-    $("cadZones").textContent = "IMAP CAD · " + [u ? `Unit ${u}` : "", ...rs.map(r => zoneName(r) || r.label)].filter(Boolean).join(" · ");
+    $("cadZones").textContent = "IMAP CAD · " + (supKey ? "Supervisor · all zones" : [u ? `Unit ${u}` : "", ...rs.map(r => zoneName(r) || r.label)].filter(Boolean).join(" · "));
     try {
-      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}`, { cache: "no-store" })).json();
+      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}${supKey ? `&k=${encodeURIComponent(supKey)}` : ""}`, { cache: "no-store" })).json();
       $("cadDay").textContent = j.day || "";
       $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       cadData = j;

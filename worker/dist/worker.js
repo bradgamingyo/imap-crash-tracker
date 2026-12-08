@@ -824,11 +824,13 @@ export default {
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
       const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
       const cad = await cadLoad(env);
+      // Supervisors (with the supervisor code) see every IMAP call, not just their zones.
+      const supAll = !!url.searchParams.get("k") && env.BCFY_SECRET && String(url.searchParams.get("k")).toLowerCase() === await supKey(env);
       const bst = (await env.KV.get("bcfy", "json")) || {};
       const rl = (await env.KV.get(`radiolog:${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`, "json")) || [];
       const radio = { onShift: bcfyOnShift(), lastCheck: bst.health?.lastCheck || null, lastText: bst.health?.lastText || null, waiting: (bst.queue || []).length,
         review: rl.filter(r => r.status === "review").length, heard: rl.length };
-      return new Response(JSON.stringify({ day: cad.day, radio, items: (cad.items || []).filter(x => x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+      return new Response(JSON.stringify({ day: cad.day, radio, items: (cad.items || []).filter(x => supAll || x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.

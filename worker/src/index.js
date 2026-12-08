@@ -254,8 +254,8 @@ export default {
         const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
         const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];
         const by = list.reduce((m, r) => (m[r.status] = (m[r.status] || 0) + 1, m), {});
-        const lines = [`Radio activity ${d}: ${list.length} transmissions ${JSON.stringify(by)} | health ${JSON.stringify(st.health || {})} | waiting ${(st.queue || []).length}`];
-        for (const r of list) lines.push(`${t(r.at)} ${r.status}${r.cad ? " #" + r.cad : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
+        const lines = [`Radio activity ${d}: ${list.length} transmissions ${JSON.stringify(by)} | health ${JSON.stringify(st.health || {})} | waiting ${(st.queue || []).length} | ai ${imapAiErr || "ok"}`];
+        for (const r of list) lines.push(`${t(r.at)} ${r.status}${r.cad ? " #" + r.cad : ""}${r.kind ? ` [${r.kind} ${r.conf ?? ""}]` : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
         return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
       if (fmt === "text") {

@@ -407,6 +407,7 @@ export function scannerRoad(text) {
     const num = parseInt(m[2], 10);
     // A bare number only counts when a direction follows it ("85 north"), so "Engine 40" isn't a road.
     if (!prefix && !m[3]) continue;
+    if (num === 40 && /\b(?:business|bus\.?)\s*(?:i-?\s*)?$/i.test(t.slice(0, m.index))) continue;   // Business 40 = US 421 (below)
     const us = /^(us|highway|hwy)$/.test(prefix) || [421, 52, 74].includes(num) && !/^i|interstate$/.test(prefix);
     let rd = `${us ? "US" : "I"}-${num}`;
     if (num === 74 && /^(i|interstate)$/.test(prefix)) rd = "I-74";
@@ -420,6 +421,14 @@ export function scannerRoad(text) {
     // Direction said before the road ("westbound I-40") also counts.
     const pre = d || (/\b(east|west|north|south)bound\b/i.exec(t)?.[1] || "").toLowerCase();
     return { road: rd, dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound", i: "Inner Loop", o: "Outer Loop" }[pre[0]] || "", mp: mm ? parseFloat(mm[1]) : null };
+  }
+  // Roads said by name: Salem Parkway / Business 40 is US 421 through Winston-Salem (same mile markers).
+  const named = /\bsalem\s*(?:parkway|pkwy)\b|\b(?:business|bus\.?)\s*(?:i-?\s*)?40\b/i.exec(t);
+  if (named) {
+    let mm = SCAN_MP.exec(t.slice(named.index)) || SCAN_MP.exec(t);
+    if (mm && !mpFits("US-421", parseFloat(mm[1]))) mm = null;
+    const pre = (/\b(east|west|north|south)bound\b/i.exec(t)?.[1] || "").toLowerCase();
+    return { road: "US-421", dir: { e: "Eastbound", w: "Westbound", n: "Northbound", s: "Southbound" }[pre[0]] || "", mp: mm ? parseFloat(mm[1]) : null };
   }
   return null;
 }

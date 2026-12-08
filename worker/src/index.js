@@ -719,16 +719,22 @@ async function poll(env, opt = {}) {
     : await camPatrol(env, prev.crashes || []).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 100)}` }));
   // Reports a driver cleared ("No incident found") stay off the board.
   const cleared = new Set(((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
-  const base = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events];
-  const flow = await flowEvents(env, base.map(ev => ({ kind: ev.kind, road: ALIASES[ev.RoadwayName] || ev.RoadwayName, mp: ev.mp ?? locs[String(ev.ID)]?.mp ?? null })))
-    .catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 80)}` }));
-  const raw = [...base, ...flow.events].filter(ev => !cleared.has(String(ev.ID)));
+  const base = [...events.filter(ev => kindOf(ev)), ...cmpd, ...scanner, ...patrol.events].filter(ev => !cleared.has(String(ev.ID)));
   // Find the mile marker for crashes we haven't located yet (cached by crash id).
-  await Promise.allSettled(raw.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
+  const locate = list => Promise.allSettled(list.filter(ev => !(String(ev.ID) in locs)).slice(0, 20).map(async ev => {
     // Scanner calls already carry the spoken mile marker, so no lookup is needed.
     locs[String(ev.ID)] = ev.mp != null ? { road: ev.RoadwayName, mp: ev.mp } : await nearestMarker(ev);
   }));
+  await locate(base);
+  // TomTom slowdowns are matched against incidents AFTER they're located, so a new DriveNC report and the
+  // slowdown behind it become one incident (backed by both) on the very first run.
+  const dirOf = ev => (/^(North|South|East|West)bound$/i.test(ev.DirectionOfTravel || "") ? ev.DirectionOfTravel : String(ev.Description || "").match(/\b(North|South|East|West)bound\b/i)?.[0] || "").toLowerCase();
+  const flow = await flowEvents(env, base.map(ev => ({ id: String(ev.ID), kind: ev.kind, road: ALIASES[ev.RoadwayName] || ev.RoadwayName, dir: dirOf(ev), mp: ev.mp ?? locs[String(ev.ID)]?.mp ?? null })))
+    .catch(e => ({ events: [], backs: {}, status: `error ${String(e?.message || e).slice(0, 80)}` }));
+  const raw = [...base, ...flow.events.filter(ev => !cleared.has(String(ev.ID)))];
+  await locate(flow.events);
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
+  for (const c of crashes) if (flow.backs?.[String(c.id)]) c.flow = flow.backs[String(c.id)];   // TomTom slowdown behind it
   // Fatalities warn every zone in the area, not just the zone it's on.
   crashes.forEach((c, i) => {
     if (c.fatal) c.entrap = false;   // fatality is the higher level
@@ -1085,12 +1091,18 @@ async function flowRun(env) {
 async function flowEvents(env, known) {
   const st = await env.KV.get("flowstate", "json");
   if (!st || Date.now() - st.at > 22 * 60000) return { events: [], status: env.TOMTOM_KEY ? "no recent sweep" : "off (TOMTOM_KEY not set)" };
-  const events = [];
+  const events = [], backs = {};
   for (const x of st.runs || []) {
     if (x.n < 2) continue;
-    // A slowdown right behind an incident we already have is explained by it: no separate alert.
-    if (known.some(c => c.kind !== "slow" && c.road === x.road && c.mp != null && c.mp >= Math.min(x.from, x.to) - 2.5 && c.mp <= Math.max(x.from, x.to) + 2.5)) continue;
     const len = Math.round((x.to - x.from) * 10) / 10, pct = Math.round(x.avg * 100), low = Math.round(x.min * 100);
+    // A slowdown right behind an incident we already have is explained by it: no separate alert —
+    // it's merged into that incident as a second source ("Traffic speeds").
+    // (A slowdown on the other side — rubbernecking — is still explained by it, but doesn't count as a source.)
+    const near = known.filter(c => c.kind !== "slow" && c.road === x.road && c.mp != null && c.mp >= Math.min(x.from, x.to) - 2.5 && c.mp <= Math.max(x.from, x.to) + 2.5);
+    if (near.length) {
+      for (const c of near) if (!c.dir || !x.dir || c.dir === String(x.dir).toLowerCase()) backs[c.id] ||= { pct, len, from: x.from, to: x.to, dir: x.dir, id: `flow-${x.road}-${x.dir}-${x.first}` };
+      continue;
+    }
     events.push({
       ID: `flow-${x.road}-${x.dir}-${x.first}`, source: "TomTom traffic speeds", kind: "slow", EventType: "congestion", EventSubType: "slow",
       RoadwayName: x.road, DirectionOfTravel: x.dir, mp: x.head, Latitude: x.lat, Longitude: x.lon, County: "",
@@ -1099,7 +1111,7 @@ async function flowEvents(env, known) {
         `Backup starts near MM ${x.head} — possible crash, stall or debris there. Check the cameras.`,
     });
   }
-  return { events, status: `${(st.runs || []).length} slow stretch(es), ${events.length} alerting · ${st.read}/${st.tiles} tiles` };
+  return { events, backs, status: `${(st.runs || []).length} slow stretch(es), ${events.length} alerting, ${Object.keys(backs).length} merged into incidents · ${st.read}/${st.tiles} tiles` };
 }
 
 // ---------- Camera patrol (Google Gemini, free tier) ----------
@@ -1430,6 +1442,7 @@ function verifySources(crashes) {
     if (c.sent) continue;   // sent calls show the sources the supervisor picked
     const types = new Set([srcType(c)]);
     if (c.cam?.seen === "yes") types.add("camera");
+    if (c.flow) types.add("traffic");   // TomTom slowdown merged into this incident
     if (c.mp != null) for (const o of crashes) {
       if (o === c || o.mp == null || rd(o) !== rd(c) || Math.abs(o.mp - c.mp) > 1.5) continue;
       if (c.dir && o.dir && c.dir[0] !== o.dir[0]) continue;   // other side of the highway
@@ -1439,7 +1452,7 @@ function verifySources(crashes) {
     c.verify = types.size >= 2 ? [...types].map(t => SRC_LABEL[t]) : undefined;
   }
 }
-const verifyLine = c => c.verify ? `\n✅ Confirmed by ${c.verify.length} sources: ${c.verify.join(" + ")}` : "";
+const verifyLine = c => (c.verify ? `\n✅ Confirmed by ${c.verify.length} sources: ${c.verify.join(" + ")}` : "") + (c.flow ? `\n🚦 TomTom: traffic at ${c.flow.pct}% of normal for ${c.flow.len} mi behind it` : "");
 const camLine = c => c.cam?.seen === "yes" ? `\n📷 Incident verified with cameras${camLane(c.cam.where) ? ` – ${camLane(c.cam.where)}` : ""}${c.cam.cause ? `\n🔎 Camera shows: ${c.cam.cause}` : ""}`
   : c.cam?.seen === "no" ? (c.kind === "slow" ? "\n📷 Traffic looks normal on the nearest camera" : "\n📷 Not visible on the nearest camera") : "";
 

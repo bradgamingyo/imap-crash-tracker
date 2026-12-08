@@ -346,7 +346,9 @@ export function matchEvent(ev, loc) {
   return {
     id: String(ev.ID),
     road: ev.RoadwayName || roads[0] || "Unknown road",
-    dir: ev.DirectionOfTravel || "",
+    // DriveNC often sends "Unknown" while the text says "I-40 Westbound": take it from the text then.
+    dir: /^(North|South|East|West)bound$/i.test(ev.DirectionOfTravel || "") ? ev.DirectionOfTravel
+      : (String(ev.Description || "").match(/\b(North|South|East|West)bound\b/i)?.[0]?.replace(/^./, m => m.toUpperCase()) || (ev.DirectionOfTravel === "Unknown" ? "" : ev.DirectionOfTravel || "")),
     mp,
     desc: ev.Description || "",
     summary: ev.summary || undefined,

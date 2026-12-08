@@ -1355,9 +1355,9 @@ const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 8;     // transcriptions per 15-second check (Groq: 20 a minute per model, large-v3 then Turbo)
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 // IMAP dispatch speaks differently from fire: callsigns to "Triad", "at the 191" locations, 10-codes, plates read phonetically.
-const IMAP_PROMPT = "NCDOT IMAP radio, Triad dispatch, North Carolina. P-368 to Triad. Triad, P-368. P-382, 10-82, 40 eastbound at the 191, right shoulder. " +
-  "Show me 10-23. Show me 10-8. 10-24. 10-17. 10-50 PD. 10-28, North Carolina, Adam Boy Charles 1234. Tan Honda Accord on the left shoulder. " +
-  "85 northbound at the 87. 52 southbound at the 110. 421 south at the 234. I-74, I-77, I-285, Business 40, Salem Parkway. Switch to Ops 1. 10-4.";
+const IMAP_PROMPT = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
+  "Show me 10-23, 40 eastbound at the 191, right shoulder. 285 northbound at the 100 mile marker. Disabled motorist, 10-82. Flat tire, no spare. Show me 10-24. " +
+  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. 85 northbound at the 87. 10-78, white Chevy S-10. 10-50 PD, left lane. 10-4. Copy.";
 // Candidate: written like a real stretch of IMAP traffic (Whisper treats the prompt as the text just before the clip).
 const IMAP_PROMPT2 = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
   "Show me 10-23, 40 eastbound at the 191, right shoulder. Disabled motorist, 10-82. Motorist has a flat tire, no spare. Show me 10-24. " +
@@ -1769,12 +1769,12 @@ function imapNote(c, text) {
   const units = new Set();
   // Tags read phonetically ("Sam X-Ray Charles 5022") are license plates, not units: drop them first.
   const PHON = "adam|alpha|boy|bravo|charles|charlie|david|delta|edward|echo|frank|foxtrot|george|golf|henry|hotel|ida|india|john|juliet|king|kilo|lincoln|lima|mary|mike|nora|november|ocean|oscar|paul|papa|queen|quebec|robert|romeo|sam|sierra|tom|tango|union|uniform|victor|william|whiskey|x-?ray|young|yankee|zebra|zulu";
-  const t2 = text.replace(new RegExp(`\\b(?:(?:${PHON})[\\s,-]+){1,6}[\\d\\s-]{2,8}\\b`, "gi"), " ").replace(/\b(\d)-(\d)-(\d)\b/g, "$1$2$3");
+  const t2 = text.replace(new RegExp(`\\b(?:(?:${PHON})[\\s,.-]+){1,6}[\\d\\s-]{2,8}\\b`, "gi"), " ").replace(/\b(\d)-(\d)-(\d)\b/g, "$1$2$3");
   // Not a unit: our 3-digit road numbers (285, 421, 485, 277, 540) or a 10-code run together ("1028").
   const ROADNUMS = new Set(["285", "421", "485", "277", "540"]);
   for (const m of t2.matchAll(/(?<![\w-])(?<!mile marker |mile |mm |exit |the |marker |10 |ten |I-|I |US |US-|interstate |highway )(?:[Pp][\s-]?)?(\d{3,4})\b(?!\s*(?:mile|mm|block))/gi))
     if (!ROADNUMS.has(m[1]) && !/^10\d\d$/.test(m[1]) && +m[1] >= IMAP_UNIT_MIN && +m[1] <= IMAP_UNIT_MAX) units.add(m[1]);   // only real IMAP unit numbers
-  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], units: [...units], veh: vehicleIn(text),
+  return { at: c.ts, text: text.slice(0, 300), url: c.url, ch: c.display || c.groupId, zones: [...zones], units: [...units], veh: vehicleIn(t2),
     road: at?.road || null, dir: at?.dir || "", mp: at?.mp ?? null };
 }
 
@@ -1857,8 +1857,15 @@ const isoDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "Am
 // IMAP radio says locations as "85, northbound at 87" / "40 eastbound at the 191": the comma after the road
 // number throws off the shared parser, so tidy that first.
 function imapLoc(text) {
-  const t = String(text || "").replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ");
-  return scannerRoad(t);
+  const t = String(text || "").replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ")
+    .replace(/\b(?:at\s+)?the\s+(?:one\s+)?hundred\b(?!\s+(?:and|block))/gi, "at the 100");
+  const at = scannerRoad(t);
+  // "285 northbound, 100 mile" — a number right before "mile" is the mile marker.
+  if (at && at.mp == null) {
+    const m = /\b(\d{1,3}(?:\.\d)?)\s*-?\s*mile\b/i.exec(t);
+    if (m && mpFitsAny(at.road, parseFloat(m[1]))) at.mp = parseFloat(m[1]);
+  }
+  return at;
 }
 const zonesAt = (road, mp) => road && mp != null ? ALL_ROUTES.filter(r => !r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 0.5 && mp <= Math.max(a, b) + 0.5)).map(r => r.id) : [];
 

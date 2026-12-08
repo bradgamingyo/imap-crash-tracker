@@ -615,6 +615,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (src.veh) ev.push({ at: src.veh, tx: src.veh, text: `Vehicle information received${x.veh ? `: ${x.veh}` : ""}` });
     const SL = { "En route": "en route (10-17)", "On scene": "arrived on scene (10-23)", Completed: "assignment completed (10-24)", Clear: "cleared / in service (10-8)", Cancelled: "call cancelled (10-22)" };
     for (const l of log) if (l.status && !l.app && log.indexOf(l) > -1) ev.push({ at: l.at, tx: l.at, cls: "st", text: `${(l.ai?.unit || (x.units || [])[0]) ? `Unit P-${l.ai?.unit || x.units[0]} ` : ""}${SL[l.status] || l.status}` });
+    if (src.outcome && x.outcome) ev.push({ at: src.outcome, tx: src.outcome, cls: "st", text: x.outcome });
     for (const l of log) if (l.app) ev.push({ at: l.at, cls: "st", text: l.text });
     const FN = { type: "call type", road: "road", dir: "direction", mp: "mile marker", units: "units", veh: "vehicle", status: "status" };
     for (const a of x.audit || []) ev.push({ at: a.at, cls: "ed", text: `${a.by || "Someone"} corrected ${FN[a.field] || a.field}: “${a.from || "—"}” → “${a.to || "—"}”` });
@@ -646,6 +647,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${nav}
       <h3>Units &amp; vehicle</h3>
       <div class="fld"><span>Units</span><span>${(x.units || []).length ? x.units.map(u => `P-${esc(u)}${src.units?.[u] && !L.units ? from(src.units[u]) : ""}`).join("<br>") : "None heard yet"}${edited("units")}</span></div>
+      ${x.outcome ? `<div class="fld"><span>Outcome</span><span style="color:#86efac">✔ ${esc(x.outcome)}${src.outcome ? from(src.outcome) : ""}</span></div>` : ""}
       <div class="fld"><span>Vehicle</span><span>${esc(x.veh || "Not given")}${edited("veh")}${src.veh && !L.veh ? from(src.veh) : ""}</span></div>
       ${(x.codes || []).length ? `<div class="fld"><span>10-codes</span><span>${x.codes.map(n => `10-${n} ${esc(TEN_CODES[n] || "")}`).join("<br>")}</span></div>` : ""}
       ${j.summary ? `<h3>AI summary</h3><div class="aisum">${esc(j.summary)}<small>Written by AI from the radio log below — check it against the transmissions.</small></div>` : ""}
@@ -752,6 +754,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <div class="r3">📍 ${esc(where)}</div>
       <div class="meta"><span>🚚 ${units.length ? units.map(u => `P-${esc(u)}`).join(", ") : "No unit yet"}</span><span>🗺 ${zones.length ? esc(zones.join(", ")) : "Zone unknown"}</span>${x.veh ? `<span>🚗 ${esc(x.veh)}</span>` : ""}</div>
       ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
+      ${x.outcome ? `<div class="meta" style="color:#86efac">✔ ${esc(x.outcome)}</div>` : ""}
       <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>
     </summary><div class="clog">${(x.log || []).map(l => `<div class="le"><div class="lt">${esc(t(l.at))}${l.status ? " · " + esc(l.status.toUpperCase()) : ""}${(l.codes || []).map(n => ` · 10-${n} ${esc(TEN_CODES[n] || "")}`).join("")}</div>“${esc(l.text)}”${okUrl(l.url) ? `<audio controls preload="none" src="${okUrl(l.url)}"></audio>` : ""}</div>`).join("")}</div></details>${!/^(clear|completed|cancelled)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><span>▶ ${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span><audio controls preload="none" src="${main}"></audio></div>` : ""}</div>`;
   }

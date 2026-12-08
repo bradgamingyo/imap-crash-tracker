@@ -1373,7 +1373,7 @@ const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 // IMAP dispatch speaks differently from fire: callsigns to "Triad", "at the 191" locations, 10-codes, plates read phonetically.
 const IMAP_PROMPT = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
   "Show me 10-23, 40 eastbound at the 191, right shoulder. 285 northbound at the 100 mile marker. Disabled motorist, 10-82. Flat tire, no spare. Show me 10-24. " +
-  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. 85 northbound at the 87. 10-78, white Chevy S-10. 10-50 PD, left lane. 10-4. Copy.";
+  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. 85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-50 PD, left lane. 10-4. Copy.";
 // Candidate: written like a real stretch of IMAP traffic (Whisper treats the prompt as the text just before the clip).
 const IMAP_PROMPT2 = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
   "Show me 10-23, 40 eastbound at the 191, right shoulder. Disabled motorist, 10-82. Motorist has a flat tire, no spare. Show me 10-24. " +
@@ -1801,6 +1801,7 @@ const CAD_STATUS = [
   ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],
   ["Clear", /\b(?:clear(?:ed|ing)?|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?)\b/i],
   ["Completed", /\bassignment complete(?:d)?\b/i],
+  ["Clear", /\b(?:vehicle|car|truck|it(?:'s| is)?)\s+(?:has been\s+|was\s+|is\s+)?tagged\b|\btagged (?:it|the (?:vehicle|car))\b/i],
   ["On scene", /\b(?:on scene|on location|arrived|out with)\b/i],
   ["En route", /\b(?:en route|enroute|responding|headed|on the way|copy (?:that|the call))\b/i],
 ];
@@ -1808,6 +1809,17 @@ const CAD_STATUS = [
 // 10-24 = assignment completed (still on the road), 10-8 = in service / clear.
 const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Completed", 7: "Clear", 23: "On scene", 17: "En route" };
 const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled"]);
+// How a call ended, when it's said on the radio ("10-8, vehicle tagged" = a 303 sticker went on an abandoned vehicle).
+const CAD_OUTCOMES = [
+  ["Vehicle tagged (303 sticker)", /\b(?:vehicle|car|truck|it(?:'s| is)?)\s+(?:has been\s+|was\s+|is\s+)?tagged\b|\btagged (?:it|the (?:vehicle|car))\b|\b303 sticker\b/i],
+  ["Gone on arrival", /\bgone on arrival\b|\bg\.?o\.?a\.?\b/i],
+  ["Unable to locate", /\bunable to locate\b|\bu\.?t\.?l\.?\b/i],
+  ["Towed", /\b(?:been |got |getting )?towed\b|\bwrecker (?:has it|hooked|on scene)\b/i],
+  ["Tire changed", /\b(?:changed|put on) (?:the |a |his |her )?(?:tire|spare)\b/i],
+  ["Fuel provided", /\b(?:gave|provided|put in) (?:him |her |them )?(?:some )?(?:gas|fuel)\b/i],
+  ["Jump start", /\bjump(?:ed| started)\b/i],
+];
+const cadOutcome = t => (CAD_OUTCOMES.find(([, re]) => re.test(t)) || [null])[0];
 const CODE_TYPE = [[79, "Vehicle fire"], [67, "Report of death"], [50, "Crash"], [54, "Hit and run"], [53, "Road blocked"], [77, "Assist fire with traffic"],
   [63, "Debris"], [68, "Livestock on highway"], [82, "Disabled motorist"], [78, "Abandoned vehicle"], [70, "Improperly parked vehicle"],
   [58, "Traffic control"], [55, "Intoxicated driver"], [80, "Reckless driver"], [81, "High-speed driver"], [56, "Intoxicated pedestrian"],
@@ -1907,7 +1919,8 @@ async function imapAi(env, notes) {
     "Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
     "10-codes (only these; never invent or reinterpret unclear ones): 10-4 OK, 10-8 in service/clear, 10-17 en route, 10-22 disregard, 10-23 arrived on scene, 10-24 assignment completed, " +
     "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
-    "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. A plate read out ('North Carolina Adam Boy Charles 1234') is not a unit or a mile marker. " +
+    "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. " +
+    "'Vehicle tagged' (often '10-8, vehicle tagged') means the unit put a 303 sticker on an abandoned vehicle and the call is finished (status Clear). A plate read out ('North Carolina Adam Boy Charles 1234') is not a unit or a mile marker. " +
     "The transmissions are consecutive and often one conversation (dispatcher and unit taking turns). For EACH transmission return: " +
     "kind: 'dispatch' (Triad sends a unit to a call), 'self_report' (a unit reports something it found itself, without being sent), 'status' (en route / on scene / clear / cancelled for a call), " +
     "'info' (more details for a call: vehicle, plate, lanes, location, what was done), 'chatter' (radio checks, mileage, on/off duty, greetings, plain acknowledgements, other talk); " +
@@ -1996,6 +2009,8 @@ async function cadAdd(env, notes) {
     else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
     if (!L.units) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
     for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
+    const oc = cadOutcome(n.text);
+    if (oc) { item.outcome = oc; item.src.outcome = n.at; }
     if (!item.origin && n.kind === "self_report") item.origin = "self";
     if (!item.origin && n.kind === "dispatch") item.origin = "dispatched";
   };
@@ -2043,7 +2058,7 @@ async function cadAdd(env, notes) {
     cad.items.push({ no: cad.lastNo, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
       road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry],
       origin: n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "",
-      src: { first: n.at } });
+      ...(cadOutcome(n.text) ? { outcome: cadOutcome(n.text) } : {}), src: { first: n.at, ...(cadOutcome(n.text) ? { outcome: n.at } : {}) } });
   }
   cad.items = cad.items.slice(-200);
   await env.KV.put("imapcad", JSON.stringify(cad));

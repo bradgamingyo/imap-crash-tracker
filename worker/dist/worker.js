@@ -1031,6 +1031,26 @@ export default {
         return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
+      if (fmt === "cadsplit") {
+        // One-off repair: move a call's transmissions from time `from` on into a new call for `unit` at road/dir/mp.
+        const q = k => url.searchParams.get(k) || "";
+        const cad = (await env.KV.get("imapcad", "json")) || {};
+        const x = (cad.items || []).find(i => i.no === q("no"));
+        const from = +q("from"), unit = q("unit");
+        if (!x || !from || !unit) return new Response("need no, from, unit", { status: 400 });
+        const moved = x.log.filter(l => l.at >= from); x.log = x.log.filter(l => l.at < from);
+        if (!moved.length) return new Response("nothing to move");
+        x.units = (x.units || []).filter(u => u !== unit); if (x.src?.units) delete x.src.units[unit];
+        const road = q("road") || null, mp = q("mp") ? +q("mp") : null;
+        x.zones = road && mp != null ? x.zones.filter(z => !zonesAt(road, mp).includes(z) || zonesAt(x.road, x.mp).includes(z)) : x.zones;
+        cad.seq++;
+        const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
+        const no = `${md}-${String(cad.seq).padStart(3, "0")}`;
+        cad.items.push({ no, at: moved[0].at, upd: moved[moved.length - 1].at, zones: road && mp != null ? zonesAt(road, mp) : [], units: [unit], type: q("type") || "Call", codes: [],
+          road, dir: q("dir") || "", mp, status: q("status") || "Dispatched", log: moved, origin: "self", src: { first: moved[0].at } });
+        await env.KV.put("imapcad", JSON.stringify(cad));
+        return new Response(`moved ${moved.length} to #${no}; #${x.no} now ${x.log.length} entries, units ${x.units.join("/")}`);
+      }
       if (fmt === "ridbackfill") {
         // One-off: learn radio IDs from a day's radio log (the ID is the last part of each clip's id).
         const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });

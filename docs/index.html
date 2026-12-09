@@ -257,7 +257,7 @@ nav.bnav button[aria-current=page]::before{content:"";position:absolute;top:0;le
 .tile.red b{color:var(--redInk)}.tile.orange b{color:var(--orangeInk)}.tile.green b{color:var(--greenInk)}.tile.blue b{color:var(--blueInk)}
 button.tile{cursor:pointer}button.tile:hover{border-color:var(--line2)}
 .qa{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
-@media (min-width:700px){.qa{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media (min-width:700px){.qa{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .qa button{display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--ink);font-weight:600;font-size:14px;text-align:left}
 .qa button:hover{background:var(--panel2)}
 .qa button svg.i{color:var(--blueInk)}
@@ -300,7 +300,6 @@ button.tile{cursor:pointer}button.tile:hover{border-color:var(--line2)}
     <button type="button" data-go="cad"><svg class="i"><use href="#i-cad"/></svg>View CAD</button>
     <button type="button" data-go="cams"><svg class="i"><use href="#i-cam"/></svg>Cameras</button>
     <button type="button" data-go="map"><svg class="i"><use href="#i-map"/></svg>Map</button>
-    <button type="button" id="qaReport" class="hot"><svg class="i"><use href="#i-plus"/></svg>Report incident</button>
     <button type="button" id="qaMM"><svg class="i"><use href="#i-target"/></svg>Find mile marker</button>
   </div>
 
@@ -763,6 +762,6 @@ details.cad>summary::-webkit-details-marker{display:none}
 
 <div id="toast" hidden style="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--navH) + var(--sab) + 14px);z-index:90;max-width:min(92vw,440px);background:var(--panel3);border:1px solid var(--line2);color:var(--ink);padding:10px 14px;border-radius:12px;font-size:14px;font-weight:600;box-shadow:var(--sh)"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer></script>
-<script type="module" src="app.js?v=redesign3"></script>
+<script type="module" src="app.js?v=redesign4"></script>
 </body>
 </html>

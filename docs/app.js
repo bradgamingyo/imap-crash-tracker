@@ -654,10 +654,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   $("pfLoc").addEventListener("change", e => { if (e.target.checked) locStart(); else locStop(); });
   $("pfDing").addEventListener("change", e => store.set("imapct.ding", e.target.checked ? "on" : "off"));
   $("qaMM").addEventListener("click", () => { locStart(); $("myLoc").scrollIntoView({ behavior: "smooth", block: "center" }); });
-  $("qaReport").addEventListener("click", () => {
-    if (!supKey) { toast("Reporting a call needs supervisor access — enter the code in Profile."); return; }
-    $("createBtn").click();
-  });
   let lastData = null, homeCounts = {}, lists = { mine: [], maybe: [], other: [] };
   // Home: radio status, latest transcription and unassigned calls come from the same CAD feed.
   async function homeCad() {

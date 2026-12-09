@@ -1000,6 +1000,30 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
+    if (url.pathname === "/api/asr-jobs" || (url.pathname === "/api/asr-result" && req.method === "POST")) {
+      // The NVIDIA NeMo transcriber on the supervisor's PC: it asks for IMAP clips waiting to be transcribed
+      // and sends the text back. Signed with a key derived from the server secret (never in the app's code).
+      const b = req.method === "POST" ? await req.json().catch(() => ({})) : {};
+      const key = String(b.key || url.searchParams.get("key") || "");
+      if (!env.BCFY_SECRET || key !== await asrKey(env)) return new Response(JSON.stringify({ error: "bad key" }), { status: 403, headers: cors });
+      const seen = (await env.KV.get("asrseen", "json")) || {};
+      const info = { at: Date.now(), model: String(b.model || url.searchParams.get("model") || seen.model || "").slice(0, 80), gpu: String(url.searchParams.get("gpu") || seen.gpu || "").slice(0, 80) };
+      if (Date.now() - (seen.at || 0) > 15000 || info.model !== seen.model) await env.KV.put("asrseen", JSON.stringify({ ...seen, ...info }));
+      if (url.pathname === "/api/asr-result") {
+        const res = (await env.KV.get("asrres", "json")) || {};
+        res[String(b.id || "").slice(0, 80)] = { t: String(b.text || "").slice(0, 1000), at: Math.floor(Date.now() / 1000), ms: Math.round(+b.ms || 0) };
+        const keep = Object.entries(res).sort((x, y) => y[1].at - x[1].at).slice(0, 300);
+        await env.KV.put("asrres", JSON.stringify(Object.fromEntries(keep)));
+        return new Response(JSON.stringify({ ok: true }), { headers: cors });
+      }
+      const et = new Date(new Date().toLocaleString("en-US", { timeZone: "America/New_York" }));
+      const m = et.getHours() * 60 + et.getMinutes(), wk = et.getDay() >= 1 && et.getDay() <= 5;
+      const st = (await env.KV.get("bcfy", "json")) || {};
+      const res = (await env.KV.get("asrres", "json")) || {};
+      const now = Math.floor(Date.now() / 1000);
+      const jobs = (st.queue || []).filter(q => IMAP_DISPATCH.has(q.groupId) && !res[q.id] && now - q.ts < 1800).map(q => ({ id: q.id, url: q.url, dur: q.duration }));
+      return new Response(JSON.stringify({ jobs, units: Object.keys(st.onduty?.units || {}), sleep: jobs.length ? 1 : (wk && m >= 5 * 60 + 15 && m < 21 * 60 + 45 ? 3 : 60) }), { headers: cors });
+    }
     if (url.pathname === "/api/sup-set" && req.method === "POST") {
       // Change the supervisor code. Needs the current supervisor token (or the old v1 code, once, to move over).
       const b = await req.json().catch(() => ({}));
@@ -1106,6 +1130,12 @@ export default {
         return new Response(h.slice(-60).reverse().map(a => `${t(a.at)} ${a.day} #${a.no} by ${a.by || "?"}: "${a.text}"\n   rules said: ${a.rulesSaid}\n   AI why: ${a.why}\n   rule idea: ${a.rule}\n   changed: ${(a.changed || []).join("; ") || "-"}`).join("\n") || "none yet",
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
+      if (fmt === "asrkey") return new Response(await asrKey(env));
+      if (fmt === "asr") {
+        const seen = (await env.KV.get("asrseen", "json")) || {};
+        const res = Object.entries((await env.KV.get("asrres", "json")) || {}).sort((a, b) => b[1].at - a[1].at);
+        return new Response([`PC last seen: ${seen.at ? t(seen.at / 1000) : "never"} model=${seen.model || "?"} gpu=${seen.gpu || "?"}`, `NeMo today: ${st.health?.nemo || 0} used, ${st.health?.second || 0} second opinions (${st.health?.secondUsed || 0} replaced)`, ...res.slice(0, 40).map(([id, r]) => `${t(r.at)} ${r.ms}ms ${id} | ${r.t}`)].join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (fmt === "units") {
         // Debug: when each unit's phone last checked in with the app.
         const pos = (await env.KV.get("unitpos", "json")) || {};
@@ -1185,7 +1215,7 @@ export default {
         const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];
         const by = list.reduce((m, r) => (m[r.status] = (m[r.status] || 0) + 1, m), {});
         const lines = [`Radio activity ${d}: ${list.length} transmissions ${JSON.stringify(by)} | health ${JSON.stringify(st.health || {})} | waiting ${(st.queue || []).length} | ai ${imapAiErr || "ok"}`];
-        for (const r of list) lines.push(`${t(r.at)}${r.rid ? ` rid=${r.rid}` : ""} ${r.status}${r.cad ? " #" + r.cad : ""}${r.kind ? ` [${r.kind} ${r.conf ?? ""}]` : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
+        for (const r of list) lines.push(`${t(r.at)}${r.rid ? ` rid=${r.rid}` : ""}${r.eng === "nemo" ? " [NeMo]" : ""} ${r.status}${r.cad ? " #" + r.cad : ""}${r.kind ? ` [${r.kind} ${r.conf ?? ""}]` : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
         return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
       if (fmt === "text") {
@@ -2597,7 +2627,7 @@ async function bcfyPollOnce(env) {
     // IMAP: 1-second clips are transcribed too — "Triad to 378" / "378 to Triad" is often only a second long and
     // carries the unit number (it's read as chatter, but it tells the app who's talking). Under 1 s is a key-up.
     if ((c.duration || 0) < (isImap(c) ? 1 : 3)) { H.short++; if (isImap(c)) rlog.push({ ...base({ ...c, id }), status: "short", note: "under 1 second, not transcribed" }); continue; }
-    st.queue.push({ id, ts: c.ts, groupId: c.groupId, url: c.url, duration: c.duration, display: c.display, src: c.src ?? null, tries: 0 });
+    st.queue.push({ id, ts: c.ts, groupId: c.groupId, url: c.url, duration: c.duration, display: c.display, src: c.src ?? null, tries: 0, qAt: now });
     H.clips++;
   }
   st.queue = st.queue.filter(q => {
@@ -2608,8 +2638,13 @@ async function bcfyPollOnce(env) {
     return false;
   }).slice(-300);
   H.queued = st.queue.length;
+  // NVIDIA NeMo on the supervisor's PC transcribes IMAP clips first. While the PC is online, a new IMAP clip
+  // waits up to 40 s for its text; if none comes, Whisper (below) does it as before.
+  const asrRes = (await env.KV.get("asrres", "json")) || {};
+  const pcOn = Date.now() - (((await env.KV.get("asrseen", "json")) || {}).at || 0) < 45000;
+  H.pc = pcOn;
   // IMAP first, then oldest first.
-  const batch = [...st.queue].sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts)
+  const batch = [...st.queue].filter(q => !(pcOn && IMAP_DISPATCH.has(q.groupId) && !asrRes[q.id] && now - (q.qAt ?? 0) < 40)).sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts)
     .slice(0, aiOut ? 6 : BCFY_MAX_PER_RUN).sort((a, b) => a.ts - b.ts);
   const clips = [];
   for (const q of batch) {
@@ -2622,9 +2657,11 @@ async function bcfyPollOnce(env) {
     } catch (e) { q.tries++; q.err = `download ${String(e?.message || e).slice(0, 60)}`; H.retries++; }
   }
   const texts = new Map();
+  for (const { c } of clips) if (isImap(c) && asrRes[c.id]?.t?.trim()) {   // NeMo heard nothing → Whisper tries it
+    texts.set(c, fixImapCodes(asrRes[c.id].t || "")); c.engine = "nemo"; H.nemo = (H.nemo || 0) + 1; }
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
-    for (const { c, bytes } of clips) {
+    for (const { c, bytes } of clips.filter(x => !texts.has(x.c))) {
       try { const tx = await groqTranscribe(env, bytes, c.url, isImap(c) ? imapPrompt : SCAN_PROMPT); texts.set(c, isImap(c) ? fixImapCodes(tx) : tx); }
       catch (e) {
         c.err = `groq ${String(e?.message || e).slice(0, 60)}`;
@@ -2669,12 +2706,13 @@ async function bcfyPollOnce(env) {
       if (!s1.doubt) continue;
       extra++;
       try {
-        const t2 = await groqTranscribe(env, bytes, c.url, imapPrompt, ["whisper-large-v3-turbo"]);
+        // NeMo's doubtful ones get Whisper v3 (with today's roster as a hint) as the second opinion.
+        const t2 = fixImapCodes(await groqTranscribe(env, bytes, c.url, imapPrompt, c.engine === "nemo" ? GROQ_TX_MODELS : ["whisper-large-v3-turbo"]));
         const s2 = imapTxScore(t2, st.onduty.units, onduty.length);
         H.second = (H.second || 0) + 1;
         // Turbo sometimes invents 10-codes ("360, Triad." → "10-36, C-R-O-T-R-I-P."), so it has to be clearly better,
         // and never replaces a first version that already had a known unit calling Triad.
-        if (t2 && s2.score >= s1.score + 2 && !(imapOpener(t1) && s1.score > 0)) { texts.set(c, t2); c.second = `2nd transcription used (first heard: "${t1.slice(0, 80)}")`; H.secondUsed = (H.secondUsed || 0) + 1; }
+        if (t2 && s2.score >= s1.score + 2 && !(imapOpener(t1) && s1.score > 0)) { texts.set(c, t2); c.second = `2nd transcription used (${c.engine === "nemo" ? "NeMo" : "first"} heard: "${t1.slice(0, 80)}")`; if (c.engine === "nemo") c.engine = "whisper"; H.secondUsed = (H.secondUsed || 0) + 1; }
       } catch (e) { if (/429|rate limit/i.test(String(e?.message || e))) break; }
     }
   }
@@ -2702,6 +2740,7 @@ async function bcfyPollOnce(env) {
         const odd = onduty.length >= 3 ? n.units.filter(u => !st.onduty.units[u]) : [];
         if (odd.length) n.offDuty = `P-${odd.join(", P-")} hasn't checked in today — number may be misheard`;
         if (c.second) n.second = c.second;
+        n.eng = c.engine || "whisper";
         notes.push(n);
       }
       continue;
@@ -2826,7 +2865,7 @@ async function bcfyPollOnce(env) {
   if (new Date().getSeconds() < 12) await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
-    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, rid: n.rid ?? null,
+    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, rid: n.rid ?? null, eng: n.eng,
     note: [n.result?.note, n.echoFix, n.offDuty, n.second, n.ridNote || ""].filter(Boolean).join("; ") || undefined });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
@@ -3049,6 +3088,7 @@ async function tickSig(env) {
 // keyed hash). Typing it returns a device token (supKey) that the app sends with supervisor requests.
 // v2 token: changing from the old v1 code means every device signs in again with the new code.
 const hexOf = a => [...a].map(b => b.toString(16).padStart(2, "0")).join("");
+async function asrKey(env) { return hexOf(await hmac(String(env.BCFY_SECRET).trim(), "asr-v1")).slice(0, 24); }
 async function supKey(env) { return hexOf(await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v2")).slice(0, 16); }
 async function supKeyV1(env) { return hexOf(await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v1")).slice(0, 12); }
 const supCodeHash = async (env, code) => hexOf(await hmac(String(env.BCFY_SECRET).trim(), `supcode:${code}`));

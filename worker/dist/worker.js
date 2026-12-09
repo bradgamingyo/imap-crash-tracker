@@ -749,7 +749,7 @@ export default {
       // Today's IMAP radio traffic that isn't on any call (review items and anything with content left as chatter).
       const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
       const list = ((await env.KV.get(`radiolog:${day}`, "json")) || [])
-        .filter(r => r.text && !r.cad && (r.status === "review" || (r.status === "chatter" && !/^call-up/.test(r.note || ""))))
+        .filter(r => r.text && !r.cad && (r.status === "review" || (r.status === "chatter" && !/^call-up/.test(r.note || "") && !IMAP_ACK_RE.test(r.text) && !IMAP_CHATTER_RE.test(r.text))))
         .sort((a, b) => b.at - a.at).slice(0, 200)
         .map(r => ({ id: r.id, at: r.at, text: r.text, url: r.url, status: r.status, note: r.note || "", units: r.units || [], loc: r.loc || "" }));
       return new Response(JSON.stringify({ day, items: list }), { headers: { ...cors, "Cache-Control": "no-store" } });
@@ -2827,7 +2827,7 @@ async function bcfyPollOnce(env) {
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
     zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, rid: n.rid ?? null,
-    note: [n.result?.note, n.echoFix, n.offDuty, n.second, n.ridUnit ? `P-${n.ridUnit} from radio ID (no number spoken)` : ""].filter(Boolean).join("; ") || undefined });
+    note: [n.result?.note, n.echoFix, n.offDuty, n.second, n.ridNote || ""].filter(Boolean).join("; ") || undefined });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
@@ -3244,10 +3244,14 @@ async function radioIds(env, notes, extra = []) {
     if (!n.rid) continue;
     const op = imapOpener(n.text);
     if (op) learn(n.rid, op.origin === "self" ? op.unit : "Triad", n.at);
-    // No unit spoken (and none found by the AI): the unit whose radio this is.
-    if (!n.units.length) {
-      const u = ridUnit(rids, n.rid, n.at);
-      if (u && u !== "Triad" && +u >= IMAP_UNIT_MIN && +u <= IMAP_UNIT_MAX) { n.units = [u]; n.ridUnit = u; }
+    // Radio ID first: the driver whose radio keyed up is the one talking — that beats whatever number was heard
+    // (misheard numbers). Units they say they're joining stay. Triad's console (or an unknown radio): the spoken numbers.
+    const u = ridUnit(rids, n.rid, n.at);
+    if (u && u !== "Triad" && +u >= IMAP_UNIT_MIN && +u <= IMAP_UNIT_MAX) {
+      const said = n.units.filter(x => x !== u && !assistUnits(n.text).includes(x));
+      n.ridNote = said.length ? (imapOpener(n.text)?.origin === "self" ? `heard ${said.map(x => "P-" + x).join(", ")}, but the radio is P-${u}'s` : "") : !n.units.length ? `P-${u} from radio ID (no number spoken)` : "";
+      n.units = [u, ...n.units.filter(x => x !== u && assistUnits(n.text).includes(x))];
+      n.ridUnit = u;
     }
   }
   // Radios not heard in 90 days are forgotten.
@@ -3279,6 +3283,8 @@ function imapOpener(text) {
   return null;
 }
 // Shift-start check-ins and radio checks: never a call.
+// Nothing but acknowledgements, greetings, numbers and call-ups ("10-4, sir.", "Okay.", "Triad 394, go ahead.").
+const IMAP_ACK_RE = /^\W*(?:(?:10[\s-]?4|okay|ok|copy(?: that)?|roger|go ahead|good|yes|no|yeah|sir|ma'am|thank you|thanks|appreciate (?:it|you(?: looking)?)|sorry(?: about that)?|good (?:morning|afternoon|evening|night)|triad|tried|p-?\s*\d{3}|\d[\d-]{1,6}|on|to)[\s,.!?-]*)+$/i;
 const IMAP_CHATTER_RE = /\b(?:mileage|good (?:morning|afternoon|evening|night)|radio check|loud and clear|on duty|off duty|signing (?:on|off)|10[\s-]?4[12])\b/i;
 async function cadAdd(env, notes) {
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
@@ -3329,11 +3335,12 @@ async function cadAdd(env, notes) {
     // "P-399 to Triad." … "10-82, 421 South at the 234": the unit that just called in is the one talking (within 60 s).
     if (!n.units.length && cad.caller && n.at - cad.caller.at <= 60 && n.at >= cad.caller.at && !IMAP_CHATTER_RE.test(n.text)) n.units = [cad.caller.u];
     const op = imapOpener(n.text);
+    if (op && n.ridUnit && op.origin === "self") op.unit = n.ridUnit;   // the radio says who's calling in
     // The reply in the same exchange repeats the caller's number ("386 to Triad" … "Triad, 386, go ahead").
     // When Whisper hears the reply's number differently (386 → "362"), keep the number from the opening call
     // instead of switching units mid-conversation.
     // Only Triad's reply gets this treatment — a unit saying its own number ("378, Triad") is a new caller.
-    if (op && op.form === "triad" && cad.caller?.form === "unit" && n.at - cad.caller.at <= 20 && n.at >= cad.caller.at && op.unit !== cad.caller.u) {
+    if (op && !n.ridUnit && op.form === "triad" && cad.caller?.form === "unit" && n.at - cad.caller.at <= 20 && n.at >= cad.caller.at && op.unit !== cad.caller.u) {
       n.units = n.units.filter(u => u !== op.unit);
       n.echoFix = `reply heard as ${op.unit}; kept ${cad.caller.u} from the opening call`;
       op.unit = cad.caller.u; op.origin = cad.caller.origin;
@@ -3373,6 +3380,13 @@ async function cadAdd(env, notes) {
       attach(byAi, n, entry, `matched by AI (${Math.round((n.ai?.confidence ?? 0) * 100)}% sure)`); continue;
     }
     if (!n.kind && IMAP_CHATTER_RE.test(n.text) && !cadType(n.text)) n.kind = "chatter";   // no AI reading: the obvious chatter
+    // A driver (known by radio ID) saying something with substance goes on their own call that's going on —
+    // "I checked off the ramp, didn't see any metal" is about the call they're on, even without a 10-code.
+    if (n.ridUnit && !op && !IMAP_ACK_RE.test(n.text) && !IMAP_CHATTER_RE.test(n.text) && n.text.trim().split(/\s+/).length >= 4) {
+      const own = cad.items.filter(x => (x.units || []).includes(n.ridUnit) && x.status !== "Cancelled"
+        && (CAD_CLOSED.has(x.status) ? n.at - x.upd <= 600 : n.at - x.upd <= 1800)).sort((a, b) => b.upd - a.upd)[0];
+      if (own && !far(own, n)) { attach(own, n, entry, `P-${n.ridUnit} talking (radio ID) about their call`); continue; }
+    }
     // Pure chatter (radio checks, mileage, greetings) doesn't start or join calls.
     if (n.kind === "chatter" && !n.type && !codes.some(c => c !== 4) && n.mp == null && !n.veh) { n.result = { status: "chatter", note: "radio chatter (no call in it)" }; continue; }
     // 2. No unit, zone or location: the rest of the conversation that's going on (within 90 seconds).

@@ -469,12 +469,25 @@ export default {
         return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
+      if (fmt === "radioids") {
+        // What the app has learned: each driver's radios (and Triad's consoles).
+        const rids = (await env.KV.get("radioids", "json")) || {};
+        const now = Math.floor(Date.now() / 1000), by = {};
+        for (const [rid, e] of Object.entries(rids)) {
+          const u = ridUnit(rids, rid, now) || "unsure";
+          const shared = e.c?.[SHARED_TRUCK.am] && e.c?.[SHARED_TRUCK.pm];
+          (by[shared ? `${SHARED_TRUCK.am}/${SHARED_TRUCK.pm} (shared truck)` : u] ||= []).push(`${rid} ${JSON.stringify(e.c)} last ${t(e.last)}`);
+        }
+        const lines = [`Radio IDs learned: ${Object.keys(rids).length}`];
+        for (const k of Object.keys(by).sort()) lines.push(`${k}: ${by[k].join(" · ")}`);
+        return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (fmt === "radio") {
         const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
         const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];
         const by = list.reduce((m, r) => (m[r.status] = (m[r.status] || 0) + 1, m), {});
         const lines = [`Radio activity ${d}: ${list.length} transmissions ${JSON.stringify(by)} | health ${JSON.stringify(st.health || {})} | waiting ${(st.queue || []).length} | ai ${imapAiErr || "ok"}`];
-        for (const r of list) lines.push(`${t(r.at)} ${r.status}${r.cad ? " #" + r.cad : ""}${r.kind ? ` [${r.kind} ${r.conf ?? ""}]` : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
+        for (const r of list) lines.push(`${t(r.at)}${r.rid ? ` rid=${r.rid}` : ""} ${r.status}${r.cad ? " #" + r.cad : ""}${r.kind ? ` [${r.kind} ${r.conf ?? ""}]` : ""} u=${(r.units || []).join("/") || "-"} loc=${r.road || "-"} ${r.dir || ""} ${r.mp ?? "-"} | ${r.text || ""}${r.note ? " (" + r.note + ")" : ""}`);
         return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
       if (fmt === "text") {
@@ -1866,7 +1879,8 @@ async function bcfyPollOnce(env) {
   // tries / too long a wait, which is recorded). Clips over this check's limit wait for the next check.
   const cid = c => `${c.groupId}-${c.ts}-${c.src ?? c.id ?? ""}`;
   const isImap = c => IMAP_DISPATCH.has(c.groupId);
-  const base = c => ({ id: c.id, at: c.ts, dur: c.duration, url: c.url });
+  const base = c => ({ id: c.id, at: c.ts, dur: c.duration, url: c.url, rid: c.src ?? null });
+  const idLearn = [];   // check-ins ("378, 10-41") also teach which radio is whose
   st.queue = st.queue || []; st.done = st.done || [];
   if (!st.onduty || st.onduty.day !== day) st.onduty = { day, units: {} };
   // Units seen on duty today (radio check-ins and phones signed in with that unit): Whisper is told these numbers,
@@ -1884,7 +1898,7 @@ async function bcfyPollOnce(env) {
     // IMAP: 1-second clips are transcribed too — "Triad to 378" / "378 to Triad" is often only a second long and
     // carries the unit number (it's read as chatter, but it tells the app who's talking). Under 1 s is a key-up.
     if ((c.duration || 0) < (isImap(c) ? 1 : 3)) { H.short++; if (isImap(c)) rlog.push({ ...base({ ...c, id }), status: "short", note: "under 1 second, not transcribed" }); continue; }
-    st.queue.push({ id, ts: c.ts, groupId: c.groupId, url: c.url, duration: c.duration, display: c.display, tries: 0 });
+    st.queue.push({ id, ts: c.ts, groupId: c.groupId, url: c.url, duration: c.duration, display: c.display, src: c.src ?? null, tries: 0 });
     H.clips++;
   }
   st.queue = st.queue.filter(q => {
@@ -1973,14 +1987,16 @@ async function bcfyPollOnce(env) {
     if (IMAP_DISPATCH.has(c.groupId)) {
       if (IMAP_SKIP_RE.test(text) || IMAP_CHATTER_RE.test(text)) {   // checked in (10-41) / out (10-42) today
         const off = /\b(?:10[\s-]?42|1042|ten[\s-]?forty[\s-]?two|off duty|signing off)\b/i.test(text);
-        for (const u of imapNote(c, text).units) {
+        const us = imapNote(c, text).units;
+        if (us.length === 1 && c.src) idLearn.push({ rid: c.src, unit: us[0], at: c.ts });
+        for (const u of us) {
           if (off) { (st.onduty.off ||= {})[u] = c.ts; dirty = true; }
           else { st.onduty.units[u] ||= c.ts; if (st.onduty.off?.[u] && st.onduty.off[u] < c.ts) delete st.onduty.off[u]; }
         }
       }
       if (IMAP_SKIP_RE.test(text)) rlog.push({ ...base(c), text, status: "skipped", note: "10-41 / 10-42 on/off duty" });
       else {
-        const n = { ...imapNote(c, text), id: c.id, dur: c.duration, onduty };
+        const n = { ...imapNote(c, text), id: c.id, dur: c.duration, onduty, rid: c.src ?? null };
         // A unit number no truck has checked in with today is probably misheard: flagged, not changed.
         const odd = onduty.length >= 3 ? n.units.filter(u => !st.onduty.units[u]) : [];
         if (odd.length) n.offDuty = `P-${odd.join(", P-")} hasn't checked in today — number may be misheard`;
@@ -2103,12 +2119,14 @@ async function bcfyPollOnce(env) {
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
-  if (notes.length) { await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); }); await cadAdd(env, notes); }
+  if (notes.length) await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); });
+  if (notes.length || idLearn.length) await radioIds(env, notes, idLearn).catch(e => { st.log = [`${new Date().toISOString()} radioids ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
+  if (notes.length) await cadAdd(env, notes);
   if (new Date().getSeconds() < 12) await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
-    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no,
-    note: [n.result?.note, n.echoFix, n.offDuty, n.second].filter(Boolean).join("; ") || undefined });
+    zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, rid: n.rid ?? null,
+    note: [n.result?.note, n.echoFix, n.offDuty, n.second, n.ridUnit ? `P-${n.ridUnit} from radio ID (no number spoken)` : ""].filter(Boolean).join("; ") || undefined });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
@@ -2487,6 +2505,45 @@ const UNIT_W = "(?:p\\s*-?\\s*)?(3[5-9]\\d|400)";
 const CALL_DISPATCH_RE = new RegExp(`^\\W*${TRIAD_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${UNIT_W}\\b(?!\\W*(?:go ahead|go))`, "i");
 const CALL_ANSWER_RE = new RegExp(`^\\W*${TRIAD_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${UNIT_W}\\W+go\\b`, "i");
 const CALL_SELF_RE = new RegExp(`^\\W*${UNIT_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${TRIAD_W}\\b`, "i");
+// ---------- Radio IDs (VIPER source IDs) → units ----------
+// Every IMAP transmission comes with the ID of the radio that keyed up. When a driver names themself
+// ("378 to Triad", "378, 10-41") the app learns that radio is 378's; Triad's console IDs are learned from
+// "Triad to 378". Each driver has two radios (truck + handheld). Exception: 363 and 360 share a truck —
+// that truck radio is 363 before 1:30 PM and 360 after. A transmission with no unit spoken is given the
+// unit its radio belongs to (marked as such), so "10-8, vehicle tagged" lands on the right call.
+const SHARED_TRUCK = { am: "363", pm: "360" };
+const etMinutes = ts => { const d = new Date(new Date(ts * 1000).toLocaleString("en-US", { timeZone: "America/New_York" })); return d.getHours() * 60 + d.getMinutes(); };
+function ridUnit(rids, rid, at) {
+  const e = rids[String(rid)]; if (!e) return null;
+  const c = e.c || {};
+  if (c[SHARED_TRUCK.am] && c[SHARED_TRUCK.pm]) return etMinutes(at) < 13 * 60 + 30 ? SHARED_TRUCK.am : SHARED_TRUCK.pm;   // the shared truck radio
+  const tot = Object.values(c).reduce((a, b) => a + b, 0);
+  const [u, n] = Object.entries(c).sort((a, b) => b[1] - a[1])[0] || [];
+  return u && n >= 2 && n / tot >= 0.8 ? u : null;   // sure only after 2 self-IDs, and 80% of them the same unit
+}
+async function radioIds(env, notes, extra = []) {
+  const rids = (await env.KV.get("radioids", "json")) || {};
+  let changed = false;
+  const learn = (rid, unit, at) => {
+    if (!rid || !unit) return;
+    const e = (rids[String(rid)] ||= { c: {}, first: at });
+    e.c[unit] = (e.c[unit] || 0) + 1; e.last = at; changed = true;
+  };
+  for (const x of extra) learn(x.rid, x.unit, x.at);
+  for (const n of notes.sort((a, b) => a.at - b.at)) {
+    if (!n.rid) continue;
+    const op = imapOpener(n.text);
+    if (op) learn(n.rid, op.origin === "self" ? op.unit : "Triad", n.at);
+    // No unit spoken (and none found by the AI): the unit whose radio this is.
+    if (!n.units.length) {
+      const u = ridUnit(rids, n.rid, n.at);
+      if (u && u !== "Triad" && +u >= IMAP_UNIT_MIN && +u <= IMAP_UNIT_MAX) { n.units = [u]; n.ridUnit = u; }
+    }
+  }
+  // Radios not heard in 90 days are forgotten.
+  for (const [k, e] of Object.entries(rids)) if (Date.now() / 1000 - (e.last || 0) > 90 * 86400) { delete rids[k]; changed = true; }
+  if (changed) await env.KV.put("radioids", JSON.stringify(rids));
+}
 function imapOpener(text) {
   const t = String(text || "").trim();
   let m;

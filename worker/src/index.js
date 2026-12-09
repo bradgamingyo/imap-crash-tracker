@@ -2615,6 +2615,12 @@ function fixImapCodes(text) {
   return String(text || "").replace(/^(\s*(?:P-?)?(?:3[5-9]\d|400)(?:,| to)\s*Triad[,.]?\s+|\s*Triad(?:,| to)\s*(?:P-?)?(?:3[5-9]\d|400)[,.]?\s+)2-?(\d\d)\b/i,
     (m, head, nn) => TEN_NUMS.has(+nn) ? `${head}10-${nn}` : m);
 }
+// "I'll be out with 385", "assisting 385", "backing up P-385", "10-76 to 385": units this one is joining.
+function assistUnits(text) {
+  const out = new Set();
+  for (const m of String(text || "").matchAll(/\b(?:out with|en route to|10[\s-]?76 (?:to|with)|assist(?:ing)?|back(?:ing)? up|help(?:ing)?|with)\s+(?:unit\s+)?(?:P-?\s*)?(3[5-9]\d|400)\b/gi)) out.add(m[1]);
+  return [...out];
+}
 function imapOpener(text) {
   const t = String(text || "").trim();
   let m;
@@ -2656,7 +2662,9 @@ async function cadAdd(env, notes) {
     else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
     // A unit known only from its radio ID (nothing spoken) talking on another unit's call is helping or relaying,
     // not assigned: the transmission goes on the call, the unit isn't added to it.
-    const relay = n.ridUnit && (item.units || []).length && !item.units.includes(n.ridUnit);
+    // A call's units are the ones it started with; another unit is added only when it says it's joining
+    // ("378, Triad, I'll be out with 385").
+    const relay = (item.units || []).length && !assistUnits(n.text).some(u => item.units.includes(u));
     if (!L.units && !relay) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
     if (n.offDuty && !L.units) item.unitCheck = n.offDuty;
     for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
@@ -2700,7 +2708,12 @@ async function cadAdd(env, notes) {
     // Same for a unit calling in a new call of a different kind ("378, Triad, 10-82" while 378 is listed on a
     // 10-78): that's a new call, not an update to the old one.
     const newKind = x => op && op.origin === "self" && n.type && x.type && x.type !== "Call" && n.type !== x.type && rank(n.type) < 99;
-    const otherUnits = x => (n.opener && n.units.length && (x.units || []).length && !n.units.some(u => x.units.includes(u))) || newKind(x);
+    // Another unit's call is off limits unless this transmission says it's joining that unit ("out with 385").
+    const helps = assistUnits(n.text);
+    const foreign = x => n.units.length && (x.units || []).length && !n.units.some(u => x.units.includes(u)) && !helps.some(u => x.units.includes(u));
+    const otherUnits = x => foreign(x) || newKind(x);
+    const assisted = helps.length ? cad.items.filter(x => !CAD_CLOSED.has(x.status) && (x.units || []).some(u => helps.includes(u)) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd)[0] : null;
+    if (assisted) { attach(assisted, n, entry, `joining P-${helps.find(u => assisted.units.includes(u))}`); continue; }
     // A unit that called in within the last 2 minutes ("369, Triad, …") is reporting something now: it never goes
     // onto one of its calls that's already cleared (that hid new calls in History).
     const freshCall = (cad.pend && cad.pend.entry !== entry && n.units.includes(cad.pend.u) && n.at - cad.pend.at <= 120) || (op && op.origin === "self");
@@ -2722,7 +2735,7 @@ async function cadAdd(env, notes) {
     // 3. Same unit or zone, open call. A unit with an open call keeps getting it: a new call for that unit
     //    needs a clearly different place (more than 1.5 miles away) or a fresh dispatch from Triad with a new call type.
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
-    const open = cad.items.filter(x => !CAD_CLOSED.has(x.status) && mine(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
+    const open = cad.items.filter(x => !CAD_CLOSED.has(x.status) && mine(x) && !foreign(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
     const near = x => x.road && n.road && x.road === n.road && x.mp != null && n.mp != null && Math.abs(x.mp - n.mp) <= 1.5;
     let item = null, why = "";
     if (n.mp != null) {
@@ -2732,7 +2745,7 @@ async function cadAdd(env, notes) {
       item = open[0]; why = n.units.length ? `unit ${n.units[0]}'s open call` : "this zone's open call";
     }
     // Same spot as any open call (another unit on the same wreck): one call, not two.
-    if (!item && n.mp != null) { item = cad.items.find(x => !CAD_CLOSED.has(x.status) && near(x) && n.at - x.upd < 3600); why = "same location as this open call"; }
+    if (!item && n.mp != null) { item = cad.items.find(x => !CAD_CLOSED.has(x.status) && near(x) && !foreign(x) && n.at - x.upd < 3600); why = "same location as this open call"; }
     // 4. Same conversation: a location or vehicle given right after a unit called in (within 90 s).
     if (!item && recent(lastNo) && !far(lastNo, n) && !otherUnits(lastNo) && (!n.type || !n.units.length || n.units.some(u => (lastNo.units || []).includes(u)))) { item = lastNo; why = "said right after this call (within 90 s)"; }
     if (item) { attach(item, n, entry, why); continue; }

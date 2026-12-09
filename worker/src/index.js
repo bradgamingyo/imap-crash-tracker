@@ -434,7 +434,7 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
-    if (url.pathname === "/api/asr-jobs" || url.pathname === "/api/asr-bench" || (url.pathname === "/api/asr-result" && req.method === "POST")) {
+    if (url.pathname === "/api/asr-jobs" || url.pathname === "/api/asr-bench" || url.pathname === "/api/asr-export" || (url.pathname === "/api/asr-result" && req.method === "POST")) {
       // The NVIDIA NeMo transcriber on the supervisor's PC: it asks for IMAP clips waiting to be transcribed
       // and sends the text back. Signed with a key derived from the server secret (never in the app's code).
       const b = req.method === "POST" ? await req.json().catch(() => ({})) : {};
@@ -443,6 +443,13 @@ export default {
       const seen = (await env.KV.get("asrseen", "json")) || {};
       const info = { at: Date.now(), model: String(b.model || url.searchParams.get("model") || seen.model || "").slice(0, 80), gpu: String(url.searchParams.get("gpu") || seen.gpu || "").slice(0, 80) };
       if (Date.now() - (seen.at || 0) > 15000 || info.model !== seen.model) await env.KV.put("asrseen", JSON.stringify({ ...seen, ...info }));
+      if (url.pathname === "/api/asr-export") {
+        // Dataset collector on the PC: every IMAP transmission of a day (audio link + the app's Whisper draft,
+        // which is NOT a verified transcript). Radio logs are kept 7 days.
+        const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+        const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];
+        return new Response(JSON.stringify(list.filter(r => r.url).map(r => ({ id: r.id, at: r.at, dur: r.dur, url: r.url, whisper: r.text || "", status: r.status, rid: r.rid ?? null, units: r.units || [], road: r.road || null, dir: r.dir || null, mp: r.mp ?? null, cad: r.cad || null, eng: r.eng || "whisper", note: r.note || "" }))), { headers: cors });
+      }
       if (url.pathname === "/api/asr-bench") {
         // Comparison: earlier IMAP clips Whisper already transcribed, for the PC to run through NeMo.
         const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });

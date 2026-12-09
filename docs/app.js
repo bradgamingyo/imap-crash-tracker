@@ -1759,12 +1759,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   function mapInit() {
     if (!map) {
       map = window.L.map("mapBox", { zoomControl: true, attributionControl: true, preferCanvas: true }).setView([36.0, -80.0], 8);
-      const tiles = window.L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, subdomains: "abcd",
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
-      // If the dark map tiles are blocked, fall back to standard OpenStreetMap tiles.
+      // Esri's dark grey basemap (no key needed) with its labels on top; standard OpenStreetMap if it fails.
+      const ESRI = "https://services.arcgisonline.com/arcgis/rest/services/Canvas/";
+      const tiles = window.L.tileLayer(`${ESRI}World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" }).addTo(map);
+      const labels = window.L.tileLayer(`${ESRI}World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16 }).addTo(map);
       tiles.on("tileload", () => { tileOk++; });
       tiles.on("tileerror", () => {
-        if (++tileErrs === 6 && !tileOk) { map.removeLayer(tiles); window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map); }
+        if (++tileErrs === 6 && !tileOk) { map.removeLayer(tiles); map.removeLayer(labels); window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map); }
       });
       for (const k of ["zones", "inc", "cad", "cam", "me"]) mapLayers[k] = window.L.layerGroup().addTo(map);
       map.removeLayer(mapLayers.cam);

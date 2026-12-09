@@ -2932,9 +2932,16 @@ const isoDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "Am
 // IMAP radio says locations as "85, northbound at 87" / "40 eastbound at the 191": the comma after the road
 // number throws off the shared parser, so tidy that first.
 function imapLoc(text) {
-  const t = String(text || "").replace(/\b(?:isolated|i\s*to|i-?\s*2-)\s*-?\s*8?5\b/gi, "I-285")   // "isolated 5" / "I to 85" = I-285.replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ")
+  const t = String(text || "").replace(/\b(?:isolated|i\s*to|i-?\s*2-)\s*-?\s*8?5\b/gi, "I-285")   // "isolated 5" / "I to 85" = I-285
+    // "285, gonna be south at the 100" / "421 going to be westbound" → "285 southbound at the 100"
+    .replace(/\b(40|85|77|74|73|285|421|52)\s*,?\s*(?:(?:it's|it is|i'm|i am|we're)\s+)?(?:gonna|going to|will)\s+be\s+(?:on\s+)?(?:the\s+)?(north|south|east|west)(?:bound)?\b/gi, "$1 $2bound")
+    .replace(/\b(40|85|77|74|73|285|421|52)\s*,\s*(?=(?:east|west|north|south)(?:bound)?\b)/gi, "$1 ")
+    .replace(/\b(north|south|east|west)\s+(?=at\s+the\b)/gi, "$1bound ")
+    .replace(/\b(\d)-(\d)(?:-(\d))?(?=\s*-?\s*mile)/gi, "$1$2$3")   // "8-6 mile marker" → 86
     .replace(/\b(?:at\s+)?the\s+(?:one\s+)?hundred\b(?!\s+(?:and|block))/gi, "at the 100")
-    .replace(/\bbetween\s+(?:the\s+|miles?\s+|mile markers?\s+)?(\d{1,3})\s+and\s+(?:the\s+)?\d{1,3}\b/gi, "at the $1");   // "between miles 109 and 110" → 109
+    .replace(/\bbetween\s+(?:the\s+|miles?\s+|mile markers?\s+)?(\d{1,3})\s+and\s+(?:the\s+)?\d{1,3}\b/gi, "at the $1")   // "between miles 109 and 110" → 109
+    // "at the 100. Correction, at the 98" → the corrected mile marker
+    .replace(/\bat\s+the\s+\d{1,3}(?:\.\d)?\b([^.]*\.?\s*correction,?\s*(?:at\s+)?(?:the\s+)?)(\d{1,3}(?:\.\d)?)\b/gi, "$1at the $2");
   const at = scannerRoad(t);
   // "285 northbound, 100 mile" — a number right before "mile" is the mile marker.
   if (at && at.mp == null) {
@@ -3201,6 +3208,7 @@ async function cadAdd(env, notes) {
     item.codes = [...new Set([...(item.codes || []), ...entry.codes])];
     if (!L.veh && !item.veh && n.veh) { item.veh = n.veh; item.src.veh = n.at; }
     if (!L.loc && item.mp == null && n.mp != null) { Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp }); item.src.loc = n.at; }
+    else if (!L.loc && n.mp != null && /\bcorrection\b/i.test(n.text) && (!item.road || item.road === n.road)) { Object.assign(item, { road: n.road, dir: n.dir || item.dir, mp: n.mp }); item.src.loc = n.at; }   // "correction, at the 98"
     else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
     // A unit known only from its radio ID (nothing spoken) talking on another unit's call is helping or relaying,
     // not assigned: the transmission goes on the call, the unit isn't added to it.
@@ -3249,7 +3257,11 @@ async function cadAdd(env, notes) {
     // 10-78): that's a new call, not an update to the old one.
     const newKind = x => op && op.origin === "self" && n.type && x.type && x.type !== "Call" && n.type !== x.type && rank(n.type) < 99;
     const otherUnits = x => (n.opener && n.units.length && (x.units || []).length && !n.units.some(u => x.units.includes(u))) || newKind(x);
-    const byAi = n.match ? cad.items.find(x => x.no === n.match && x.status !== "Cancelled" && n.at - x.upd < 3 * 3600) : null;
+    // A unit that called in within the last 2 minutes ("369, Triad, …") is reporting something now: it never goes
+    // onto one of its calls that's already cleared (that hid new calls in History).
+    const freshCall = (cad.pend && cad.pend.entry !== entry && n.units.includes(cad.pend.u) && n.at - cad.pend.at <= 120) || (op && op.origin === "self");
+    const byAi0 = n.match ? cad.items.find(x => x.no === n.match && x.status !== "Cancelled" && n.at - x.upd < 3 * 3600) : null;
+    const byAi = byAi0 && !(freshCall && CAD_CLOSED.has(byAi0.status)) ? byAi0 : null;
     if (byAi && !far(byAi, n) && !otherUnits(byAi) && !(n.units.length && byAi.units?.length && !n.units.some(u => byAi.units.includes(u)) && n.type && rank(n.type) < 99 && byAi.type !== n.type)) {
       attach(byAi, n, entry, `matched by AI (${Math.round((n.ai?.confidence ?? 0) * 100)}% sure)`); continue;
     }
@@ -3291,7 +3303,7 @@ async function cadAdd(env, notes) {
     if (!starts) {
       // Info for a unit whose call just closed (within 20 minutes) goes on that call.
       const late = n.units.length ? cad.items.filter(x => (x.units || []).some(u => n.units.includes(u)) && n.at - x.upd < 1200).sort((a, b) => b.upd - a.upd)[0] : null;
-      if (late && (n.veh || plateIn(n.text) || cadOutcome(n.text) || status || n.kind === "info" || n.kind === "status")) { attach(late, n, entry, `unit ${n.units[0]}'s latest call`); continue; }
+      if (late && !(freshCall && n.mp != null) && (n.veh || plateIn(n.text) || cadOutcome(n.text) || status || n.kind === "info" || n.kind === "status")) { attach(late, n, entry, `unit ${n.units[0]}'s latest call`); continue; }
       const callish = n.type || codes.length || n.mp != null || n.veh || ["dispatch", "self_report", "status"].includes(n.kind);
       n.result = { status: callish ? "review" : "chatter", note: callish ? "not sure which call this belongs to — not made into a new call" : "no call type, 10-code, location or vehicle heard" };
       continue;

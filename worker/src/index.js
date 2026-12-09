@@ -179,6 +179,71 @@ export default {
       catch (e) { return new Response(JSON.stringify({ error: String(e?.message || e).slice(0, 120) }), { status: 500, headers: cors }); }
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
+    if (url.pathname === "/api/radio-unassigned") {
+      // Today's IMAP radio traffic that isn't on any call (review items and anything with content left as chatter).
+      const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const list = ((await env.KV.get(`radiolog:${day}`, "json")) || [])
+        .filter(r => r.text && !r.cad && (r.status === "review" || (r.status === "chatter" && !/^call-up/.test(r.note || ""))))
+        .sort((a, b) => b.at - a.at).slice(0, 200)
+        .map(r => ({ id: r.id, at: r.at, text: r.text, url: r.url, status: r.status, note: r.note || "", units: r.units || [], loc: r.loc || "" }));
+      return new Response(JSON.stringify({ day, items: list }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/api/radio-assign" && req.method === "POST") {
+      // Someone put a transmission on a call by hand: add it, let the AI update the call from it, and record
+      // why the automatic rules didn't place it (so the rules can be fixed).
+      const b = await req.json().catch(() => ({}));
+      const id = String(b.id || "").slice(0, 80), no = String(b.no || "").slice(0, 20), by = String(b.by || "").replace(/[<>]/g, "").slice(0, 40);
+      const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const rlog = (await env.KV.get(`radiolog:${day}`, "json")) || [];
+      const r = rlog.find(x => x.id === id);
+      const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+      const x = (cad.items || []).find(i => i.no === no);
+      if (!r || !x) return new Response(JSON.stringify({ error: !r ? "That transmission isn't in today's log." : "Call not found (today's calls only)." }), { status: 404, headers: cors });
+      if (!x.log.some(l => l.at === r.at && l.text === r.text)) {
+        x.log.push({ at: r.at, text: r.text, url: r.url, status: "", codes: cadCodes(r.text), assigned: by || "by hand" });
+        x.log.sort((a, c) => a.at - c.at); x.upd = Math.max(x.upd, r.at);
+      }
+      // AI: what this transmission changes on the call, and why the rules missed it.
+      let ai = null;
+      if (env.GROQ_KEY) {
+        const i = rlog.indexOf(r), around = rlog.slice(Math.max(0, i - 3), i + 3).map(z => ({ sec: z.at - r.at, text: String(z.text || "").slice(0, 160), call: z.cad || null }));
+        const sys = "You help maintain a CAD built automatically from the NCDOT IMAP dispatch radio (dispatcher 'Triad'; units P-350 to P-400; transcripts can be garbled). " +
+          "A person just attached a radio transmission to a call because the automatic rules hadn't. Using only what was said: " +
+          "(1) what the transmission changes on the call — status ('En route','On scene','Completed','Clear' for 10-8 / vehicle tagged,'Cancelled' for 10-22, or ''), road (" + AI_ROADS.join(", ") + " or null), dir, mp (number or null), vehicle ('' if none), plate {state, plate} or null; " +
+          "(2) why the rules likely didn't attach it (e.g. no unit number spoken, unit misheard, garbled location, said long after the call, another unit talking) — one or two plain sentences, and one short suggestion for a rule that would have caught it. " +
+          "Answer only with JSON {\"status\":\"\",\"road\":null,\"dir\":\"\",\"mp\":null,\"vehicle\":\"\",\"plate\":null,\"why\":\"...\",\"rule\":\"...\"}.";
+        const user = JSON.stringify({ call: { no: x.no, type: x.type, units: x.units, road: x.road, dir: x.dir, mp: x.mp, status: x.status, veh: x.veh, plate: x.plate, log: x.log.slice(-8).map(l => l.text.slice(0, 160)) },
+          transmission: r.text, rules_said: r.note || r.status, radio_around_it: around });
+        for (const m of IMAP_AI_MODELS) {
+          try {
+            const g = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` },
+              body: JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 600, response_format: { type: "json_object" }, ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
+                messages: [{ role: "system", content: sys }, { role: "user", content: user }] }) });
+            if (!g.ok) continue;
+            ai = JSON.parse((await g.json()).choices?.[0]?.message?.content || "{}"); break;
+          } catch {}
+        }
+      }
+      const changed = [];
+      if (ai) {
+        if (["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(ai.status) && ai.status !== x.status) { x.status = ai.status; x.statusAt = r.at; changed.push(`status ${ai.status}`); }
+        if (AI_ROADS.includes(ai.road) && Number.isFinite(+ai.mp) && ai.mp !== null && (x.road !== ai.road || x.mp !== +ai.mp)) {
+          x.road = ai.road; x.mp = Math.round(+ai.mp * 10) / 10; if (["Eastbound", "Westbound", "Northbound", "Southbound"].includes(ai.dir)) x.dir = ai.dir;
+          x.zones = [...new Set([...(x.zones || []), ...zonesAt(x.road, x.mp)])]; changed.push(`location ${x.road} ${x.dir || ""} MM ${x.mp}`.replace(/\s+/g, " "));
+        }
+        if (ai.vehicle && !x.veh) { x.veh = String(ai.vehicle).slice(0, 60); changed.push(`vehicle ${x.veh}`); }
+        if (ai.plate?.plate && !x.plate) { x.plate = { state: String(ai.plate.state || "").slice(0, 2).toUpperCase(), plate: String(ai.plate.plate).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10) }; changed.push(`plate ${x.plate.state} ${x.plate.plate}`); }
+      }
+      const why = ai?.why ? String(ai.why).slice(0, 300) : "";
+      const entry = x.log.find(l => l.at === r.at && l.text === r.text); if (entry && why) entry.why = why;
+      await env.KV.put("imapcad", JSON.stringify(cad));
+      Object.assign(r, { status: "joined", cad: x.no, note: `put on #${x.no} by ${by || "hand"}${why ? ` — ${why}` : ""}` });
+      await env.KV.put(`radiolog:${day}`, JSON.stringify(rlog));
+      const hist = ((await env.KV.get("cadassign", "json")) || []).filter(h => Date.now() / 1000 - h.at < 30 * 86400);
+      hist.push({ at: Math.floor(Date.now() / 1000), day, id, no: x.no, by, text: r.text, rulesSaid: r.note || "", why, rule: ai?.rule ? String(ai.rule).slice(0, 200) : "", changed });
+      await env.KV.put("cadassign", JSON.stringify(hist.slice(-300)));
+      return new Response(JSON.stringify({ ok: true, why, changed }), { headers: cors });
+    }
     if (url.pathname === "/api/cad-edit" && req.method === "POST") {
       // A correction made by hand. Recorded field by field (old → new, who, when).
       const b = await req.json().catch(() => ({}));
@@ -468,6 +533,11 @@ export default {
         const L = await camLessons(env).catch(() => ({ rules: [], cams: {} }));
         const fl = ((await env.KV.get("camfalse", "json")) || []).slice(-8).map(r => `${t(r.at / 1000)} FALSE ${r.camName} by ${r.by || "?"} | ${r.what} | lesson: ${r.lesson || "-"} | note: ${r.camNote || "-"}`);
         return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
+          { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
+      if (fmt === "assigns") {
+        const h = (await env.KV.get("cadassign", "json")) || [];
+        return new Response(h.slice(-60).reverse().map(a => `${t(a.at)} ${a.day} #${a.no} by ${a.by || "?"}: "${a.text}"\n   rules said: ${a.rulesSaid}\n   AI why: ${a.why}\n   rule idea: ${a.rule}\n   changed: ${(a.changed || []).join("; ") || "-"}`).join("\n") || "none yet",
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
       if (fmt === "units") {

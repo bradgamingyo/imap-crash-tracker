@@ -593,11 +593,12 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       $("cadDay").textContent = j.day || "";
       $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       cadData = j;
+      await radioLoad();
       if (cadQ) return;   // showing search results
       // Don't redraw (and cut off) a radio call that's playing.
       if (!cadAu.paused && !cadAu.ended) return;
       // Nothing changed since the last refresh: leave the page alone (no redraw, no jump).
-      const sig = JSON.stringify([j.items, j.radio?.waiting, j.radio?.review, Math.floor(Date.now() / 60000)]);
+      const sig = JSON.stringify([j.items, j.radio?.waiting, j.radio?.review, (radioData?.items || []).length, radioPick, Math.floor(Date.now() / 60000)]);
       if (sig === cadSig) return;
       cadSig = sig;
       cadRender();
@@ -916,7 +917,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("cadRadio").innerHTML = !r.onShift ? `<span class="warn">● Radio off shift (weekdays 5:30 AM–9:30 PM)</span>`
       : `<span class="${fresh ? "ok" : "bad"}">● Radio ${fresh ? "connected" : "not checking"}</span><span>Last transcription ${esc(ago(r.lastText))}</span>`
         + `<span${r.waiting ? ' class="warn"' : ""}>${r.waiting || 0} waiting</span><span${r.review ? ' class="warn"' : ""}>${r.review || 0} to review</span>`;
+    sets.radio = radioData?.items || [];
     document.querySelectorAll("#cadTabs [data-ct]").forEach(b => { const n = sets[b.dataset.ct]?.length; b.querySelector("i").textContent = b.dataset.ct === "mine" && !myU ? "" : n ? `(${n})` : ""; });
+    if (cadView === "radio") { $("cadUnitBar").hidden = true; radioRender(items); return; }
     const list = sets[cadView] || open;
     $("cadUnitBar").hidden = cadView !== "hist";
     if (cadView === "hist") {
@@ -944,6 +947,45 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("cadList").innerHTML = list.length ? list.map(x => cadHtml(x, myU)).join("") : `<div class="cadempty">${empty}</div>`;
   }
   document.addEventListener("click", e => { if (e.target.id === "cadMore") { cadHistMax += 40; cadRender(); } });
+  // ---------- Unassigned radio: transmissions that aren't on any call; put one on a call by hand ----------
+  let radioData = null, radioAt = 0, radioPick = null;
+  async function radioLoad(force) {
+    if (!force && Date.now() - radioAt < 25000) return;
+    try { radioData = await (await fetch(`${API_BASE}/api/radio-unassigned`, { cache: "no-store" })).json(); radioAt = Date.now(); } catch {}
+  }
+  function radioRender(items) {
+    const list = radioData?.items || [];
+    const t = s => new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
+    const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
+    if (!radioData) { $("cadList").innerHTML = `<div class="cadempty">Loading radio traffic…</div>`; radioLoad(true).then(() => cadView === "radio" && cadRender()); return; }
+    const calls = items.slice(0, 60);   // today's calls, newest first
+    const opt = x => `<option value="${esc(x.no)}">#${esc(x.no)} · ${esc(x.type || "Call")} · ${esc([x.road, x.dir, x.mp != null ? `MM ${x.mp}` : ""].filter(Boolean).join(" ") || "no location")} · ${esc((x.units || []).map(u => "P-" + u).join(", ") || "unassigned")} · ${esc(x.status || "")}</option>`;
+    $("cadList").innerHTML = `<p class="small" style="grid-column:1/-1;margin:0 2px 6px">IMAP radio that wasn't put on any call today. Tap <b>Put on a call</b> to add one — the AI then updates that call from it and notes why it was missed.</p>` +
+      (list.length ? list.map(r => `<div class="rx" data-rid="${esc(r.id)}">
+        <div class="rxt">${esc(t(r.at))}${(r.units || []).length ? ` · P-${esc(r.units.join(", P-"))}` : ""}${r.loc ? ` · ${esc(r.loc)}` : ""}</div>
+        “${esc(r.text)}”${r.note ? `<div class="rxn">Why it wasn't placed: ${esc(r.note)}</div>` : ""}
+        <div class="rxb">${okUrl(r.url) ? `<button type="button" class="aplay" data-au="${esc(okUrl(r.url))}">▶ Play</button>` : ""}
+          ${radioPick === r.id ? `<select class="rsel">${calls.map(opt).join("")}</select><button type="button" class="go" data-rgo="${esc(r.id)}">Put it on this call</button><button type="button" data-rcancel>Cancel</button>`
+            : `<button type="button" data-rpick="${esc(r.id)}">Put on a call</button>`}</div></div>`).join("")
+        : `<div class="cadempty">Nothing unassigned — every transmission with content is on a call.</div>`);
+  }
+  document.addEventListener("click", async e => {
+    const pick = e.target.closest?.("[data-rpick]"), go = e.target.closest?.("[data-rgo]"), cancel = e.target.closest?.("[data-rcancel]");
+    if (pick) { radioPick = pick.dataset.rpick; cadRender(); return; }
+    if (cancel) { radioPick = null; cadRender(); return; }
+    if (!go) return;
+    const box = go.closest(".rx"), no = box.querySelector(".rsel")?.value;
+    if (!no) return;
+    go.disabled = true; go.textContent = "Adding…";
+    try {
+      const r = await fetch(`${API_BASE}/api/radio-assign`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: go.dataset.rgo, no, by: me?.unit ? `P-${me.unit}` : "" }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(j.error || "Couldn't add it."); go.disabled = false; go.textContent = "Put it on this call"; return; }
+      alert(`Added to #${no}.${j.changed?.length ? `\nCall updated: ${j.changed.join(", ")}.` : ""}${j.why ? `\nWhy it was missed: ${j.why}` : ""}`);
+      radioPick = null; await radioLoad(true); cadRender(); loadCad();
+    } catch { alert("No connection — try again."); go.disabled = false; go.textContent = "Put it on this call"; }
+  });
   // "Clear call": tap once to arm, again to mark the call clear for everyone.
   document.addEventListener("click", async e => {
     const b = e.target.closest?.("[data-cadclear]"); if (!b) return;

@@ -31,6 +31,11 @@ button,.btn{font:600 15px Overpass,system-ui,sans-serif;min-height:44px;padding:
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 .camdn{display:block;margin:6px 2px 0;color:#9fd3ff;font-weight:800;font-size:13px;text-decoration:underline}
 .supfoot{text-align:center;margin:28px 0 8px;font-size:11px;line-height:1.5;color:#8aa0b8}.supfoot a{display:inline-block;padding:3px 10px;border:1px solid #3a5068;border-radius:999px;color:#b9cde2;font-size:11px;font-weight:600;text-decoration:none}.supfoot .costline{display:block;margin-top:4px}
+.rx{background:#0f2133;border:1px solid #2a4258;border-radius:10px;padding:10px 12px;margin:8px 0;color:#e8f2fb}
+.rx .rxt{font-size:12px;color:#9fb6cc;margin-bottom:4px}.rx .rxn{font-size:12px;color:#fcd34d;margin-top:4px}
+.rx .rxb{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center}
+.rx .rxb button,.rx select{min-height:40px;border-radius:8px;border:1px solid #2f6f8f;background:#12304a;color:#e8f2fb;font-weight:700;font-size:14px;padding:0 12px;font-family:inherit}
+.rx select{flex:1 1 100%;font-weight:500}.rx .go{background:#15803d;border-color:#15803d}
 </style>
 </head>
 <body>
@@ -380,6 +385,7 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
       <button type="button" data-ct="self">Self-dispatched <i></i></button>
       <button type="button" data-ct="unas">Unassigned <i></i></button>
       <button type="button" data-ct="hist">History <i></i></button>
+      <button type="button" data-ct="radio">Unassigned radio <i></i></button>
     </nav>
     <div id="cadUnitBar" class="cunit" hidden><label for="cadUnit">Unit</label><select id="cadUnit"><option value="">All units</option></select></div>
     <div id="cadList"></div>
@@ -440,6 +446,6 @@ summary{cursor:pointer;font-weight:800;font-size:18px;min-height:52px;display:fl
   <a id="vidDn" hidden target="_blank" rel="noopener" style="min-width:160px;text-align:center;padding:12px 18px;border-radius:10px;background:#12304a;border:1px solid #2f6f8f;color:#fff;font-weight:800;text-decoration:none">▶ Live video on DriveNC ↗</a>
   <button id="vidClose" type="button" style="min-width:160px;background:#fff;color:#003e7e;font-weight:800">Close</button>
 </div>
-<script type="module" src="app.js?v=20261209nc"></script>
+<script type="module" src="app.js?v=20261209ra"></script>
 </body>
 </html>

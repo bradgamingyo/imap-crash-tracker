@@ -2092,7 +2092,7 @@ async function bcfyPollOnce(env) {
   }
   const texts = new Map();
   for (const { c } of clips) if (isImap(c) && asrRes[c.id]?.t?.trim()) {   // NeMo heard nothing → Whisper tries it
-    texts.set(c, fixImapCodes(asrRes[c.id].t || "")); c.engine = "nemo"; H.nemo = (H.nemo || 0) + 1; }
+    texts.set(c, fixImapCodes(spokenNums(asrRes[c.id].t || ""))); c.engine = "nemo"; H.nemo = (H.nemo || 0) + 1; }
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
     for (const { c, bytes } of clips.filter(x => !texts.has(x.c))) {
@@ -2736,6 +2736,51 @@ async function radioIds(env, notes, extra = []) {
 // Whisper often writes "ten sixty-three" right after the call-up as "263" ("385, Triad, 263."). A 2xx number
 // straight after "unit, Triad" / "unit to Triad" / "Triad to unit" whose last two digits are a 10-code is that 10-code.
 const TEN_NUMS = new Set([4, 7, 8, 17, 22, 23, 24, 28, 41, 42, ...CODE_TYPE.map(([n]) => n)]);
+// NeMo (Parakeet) writes numbers as words: "three seventy eight", "ten eight", "seventeen sixty nine",
+// and sometimes "mile marker, 1, 90, 1". Radio style reads numbers in pieces, so the pieces are joined:
+// "three seventy eight" → 378, "one ninety one" → 191, "ten eight" → 10-8, "two eighty five" → 285.
+const NUM_ONES = { zero: 0, oh: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
+const NUM_TEENS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
+const NUM_TENS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const NUM_WORD = `(?:${[...Object.keys(NUM_ONES), ...Object.keys(NUM_TEENS), ...Object.keys(NUM_TENS), "hundred"].join("|")})`;
+function numPieces(words) {
+  const out = []; let i = 0;
+  while (i < words.length) {
+    const w = words[i];
+    if (w in NUM_TENS) { const n = NUM_TENS[w] + (words[i + 1] in NUM_ONES && words[i + 1] !== "oh" ? NUM_ONES[words[++i]] : 0); out.push(String(n)); }
+    else if (w in NUM_TEENS) out.push(String(NUM_TEENS[w]));
+    else if (w in NUM_ONES && words[i + 1] === "hundred") {
+      let n = NUM_ONES[w] * 100; i++;
+      const rest = numPieces(words.slice(i + 1, i + 3));
+      if (rest.length && rest[0].length <= 2) { n += +rest[0]; i += rest[0].length === 2 && !(words[i + 1] in NUM_TEENS) && words[i + 2] in NUM_ONES ? 2 : 1; }
+      out.push(String(n));
+    }
+    else if (w === "hundred") out.push("100");
+    else out.push(String(NUM_ONES[w]));
+    i++;
+  }
+  return out;
+}
+function spokenNums(text) {
+  let t = String(text || "").replace(new RegExp(`\\b${NUM_WORD}(?:(?:[\\s,-]|,\\s)+${NUM_WORD})*\\b`, "gi"), m => {
+    const words = m.toLowerCase().split(/[\s,-]+/).filter(Boolean);
+    if (words.length === 1 && (words[0] === "one" || words[0] === "oh")) return m;   // "this one", "oh"
+    if (words[0] === "oh") return m.replace(/^oh[\s,-]+/i, "oh ") === m ? m : "oh " + spokenNums(m.replace(/^oh[\s,-]+/i, ""));
+    const k = words.indexOf("ten", 1);   // "three seven eight, ten eight" → "378, 10-8"
+    if (k > 0) return `${spokenNums(words.slice(0, k).join(" "))}, ${spokenNums(words.slice(k).join(" "))}`;
+    if (words[0] === "ten" && words.length > 1) { const r = numPieces(words.slice(1)).join(""); return r.length <= 3 ? `10-${r}` : `10-${r.slice(0, 2)} ${r.slice(2)}`; }
+    return numPieces(words).join("");
+  });
+  // "mile marker, 1, 90, 1" / "at the 1, 90" → 191
+  t = t.replace(/\b(mile marker|marker|mile|at the|the)([\s,]+)(\d{1,2}(?:,?\s\d{1,2}){1,3})\b/gi, (m, k, sp, d) => {
+    const parts = d.split(/,?\s/); if (parts.join("").length > 4) return m;
+    const pieces = []; for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]; if (/^[2-9]0$/.test(p) && /^\d$/.test(parts[i + 1] || "")) { pieces.push(String(+p + +parts[++i])); } else pieces.push(p);
+    }
+    return `${k} ${pieces.join("")}`;
+  });
+  return t;
+}
 function fixImapCodes(text) {
   return String(text || "")
     // "ten-eight" heard as "tonight": "I'll be back tonight" / "going to be tonight" = "I'll be back 10-8"

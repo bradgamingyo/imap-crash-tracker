@@ -1724,6 +1724,7 @@ const BCFY_GROUPS = [
   "7118-52170",   // NC Highway Patrol Troop D District 2 (Guilford Co) dispatch, on VIPER
   "7118-51830",   // NCDOT IMAP Dispatch Forsyth (IMDspFDR), on VIPER — call notes only (see IMAP_DISPATCH)
   "7118-52185",   // NC Highway Patrol Troop E District 7 (Yadkin / Davie), on VIPER (2nd request: 5 channels per request)
+  "7118-15504",   // Davie County Fire Dispatch (DAVIEFIRE), on VIPER
 ];
 // IMAP dispatch: not used for crash alerts. When dispatch sends a unit somewhere, the call note is
 // shown on that zone's board (single zones only, not supervisors).
@@ -1732,9 +1733,9 @@ const NOTE_TTL_MIN = 120;
 // IMAP status callouts that aren't call notes: 10-41 (on duty) and 10-42 (off duty).
 const IMAP_SKIP_RE = /\b(?:10[\s-]?4[12]|104[12]|ten[\s-]?forty[\s-]?(?:one|two))\b/i;
 // Which county / zone group each channel covers (for cross-street look-ups and the fatality fallback area).
-const BCFY_COUNTY = { "7118-52170": "Guilford", "7118-52185": "Davie / Yadkin" };
-const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90" };
-const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2" };
+const BCFY_COUNTY = { "7118-52170": "Guilford", "7118-52185": "Davie / Yadkin", "7118-15504": "Davie" };
+const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90", Davie: "-80.73,36.07,-80.35,35.78" };
+const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2", Davie: "g1" };
 const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 // What Broadcastify charges per call read, worked out from the account: $5.39 for Dec 7–8, 2026 (≈4,700 calls).
 const BCFY_PER_CALL = 0.00115;
@@ -1766,7 +1767,7 @@ async function geminiTranscribeImap(env, bytes) {
 }
 // IMAP operator unit numbers (P-350 to P-400).
 const IMAP_UNIT_MIN = 350, IMAP_UNIT_MAX = 400;
-const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina. NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
+const SCAN_PROMPT = "Fire and EMS dispatch, Forsyth County and Winston-Salem, North Carolina; Davie County Fire (Mocksville, Advance, Bermuda Run, Farmington, Cooleemee, Fork, Smith Grove). NC Highway Patrol Troop E and Troop D, NCDOT IMAP dispatch, IMAP units, Triad TMC, STOC, Greensboro, Guilford County, High Point, Jamestown, Wendover Avenue, Gate City Boulevard, Guilford College Road, Sandy Ridge Road, Mount Hope Church Road, Rock Creek Dairy Road, Elm-Eugene Street, Urban Loop, I-840, I-73, I-85 Business. MVA, motor vehicle accident, 10-50 PI, 10-50 PD, rollover, entrapment, I-40, I-74, I-285, US 52, US 421, Business 40, Salem Parkway, mile marker, exit, eastbound, westbound, northbound, southbound. Kernersville, Kernersville Medical Parkway, Union Cross Road, Clemmons, Lewisville, Walkertown, Rural Hall, Pfafftown, Tobaccoville, Peters Creek Parkway, Silas Creek Parkway, Hanes Mall Boulevard, Stratford Road, Jonestown Road, University Parkway, Germanton Road, Linville Road, Old Hollow Road, Macy Grove Road, Highway 66, Lowes Foods Drive, Main Street.";
 
 // ---------- One-line incident summaries (Groq text model, free tier) ----------
 // For scanner incidents: every time a new radio call is attached, the calls so far are summed up
@@ -2752,11 +2753,12 @@ async function scannerEvents(env) {
 // ---------- Street address → is it within a mile of one of our routes? ----------
 // Free geocoding by OpenStreetMap (Nominatim), limited to Forsyth County; then the nearest
 // NCDOT mile-marker sign on one of our zones within a mile.
-async function addressNearRoute(addr) {
+async function addressNearRoute(addr, county = "Forsyth") {
   if (!addr) return null;
+  if (!COUNTY_BOX[county]) county = "Forsyth";
   try {
-    const q = new URLSearchParams({ q: `${addr.replace(/\bblock of\s+/i, "")}, Forsyth County, North Carolina`, format: "json", limit: "1", countrycodes: "us",
-      viewbox: "-80.56,36.27,-80.02,35.95", bounded: "1" });
+    const q = new URLSearchParams({ q: `${addr.replace(/\bblock of\s+/i, "")}, ${county} County, North Carolina`, format: "json", limit: "1", countrycodes: "us",
+      viewbox: COUNTY_BOX[county], bounded: "1" });
     const g = await (await fetch(`https://nominatim.openstreetmap.org/search?${q}`, {
       headers: { "User-Agent": "IMAP-Crash-Tracker/1.0 (https://bradgamingyo.github.io/imap-crash-tracker/)", "Accept-Language": "en" } })).json();
     if (!g?.[0]) return null;

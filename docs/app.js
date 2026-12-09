@@ -609,7 +609,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   async function loadUnits() {
     if (!supKey) return;
     try {
-      const j = await (await fetch(`${API_BASE}/api/units?k=${encodeURIComponent(supKey)}`, { cache: "no-store" })).json();
+      const r = await fetch(`${API_BASE}/api/units?k=${encodeURIComponent(supKey)}`, { cache: "no-store" });
+      const j = await r.json();
+      if (r.status === 403) {   // the supervisor code was changed: this phone's old key no longer works
+        $("unitsList").innerHTML = `<div class="cadempty">The supervisor code was changed — tap <b>Supervisor code</b> above and enter the new code.</div>`;
+        supKey = ""; store.del("imapct.supkey"); supLabel(); $("unitsBox").hidden = false; $("unitsBox").open = true;
+        return;
+      }
       if (j.error) return;
       const t = s => s ? new Date(s * (s > 1e12 ? 1 : 1000)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
       const mins = ms => Math.round((Date.now() - ms) / 60000);

@@ -1031,6 +1031,13 @@ export default {
         return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
+      if (fmt === "units") {
+        // Debug: when each unit's phone last checked in with the app.
+        const pos = (await env.KV.get("unitpos", "json")) || {};
+        const lines = Object.entries(pos).sort((a, b) => (b[1].seen || b[1].at || 0) - (a[1].seen || a[1].at || 0))
+          .map(([u, p]) => `P-${u} seen ${Math.round((Date.now() - (p.seen || p.at || 0)) / 60000)} min ago · position ${p.at ? Math.round((Date.now() - p.at) / 60000) + " min ago" : "never"}`);
+        return new Response([`units known ${lines.length}`, ...lines].join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (fmt === "cadfix") {
         // One-off repair: re-read a call's transmissions with fixImapCodes and set its type from them.
         const cad = (await env.KV.get("imapcad", "json")) || {};

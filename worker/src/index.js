@@ -2036,7 +2036,9 @@ async function bcfyPollOnce(env) {
         const t2 = await groqTranscribe(env, bytes, c.url, imapPrompt, ["whisper-large-v3-turbo"]);
         const s2 = imapTxScore(t2, st.onduty.units, onduty.length);
         H.second = (H.second || 0) + 1;
-        if (t2 && s2.score > s1.score) { texts.set(c, t2); c.second = `2nd transcription used (first heard: "${t1.slice(0, 80)}")`; H.secondUsed = (H.secondUsed || 0) + 1; }
+        // Turbo sometimes invents 10-codes ("360, Triad." → "10-36, C-R-O-T-R-I-P."), so it has to be clearly better,
+        // and never replaces a first version that already had a known unit calling Triad.
+        if (t2 && s2.score >= s1.score + 2 && !(imapOpener(t1) && s1.score > 0)) { texts.set(c, t2); c.second = `2nd transcription used (first heard: "${t1.slice(0, 80)}")`; H.secondUsed = (H.secondUsed || 0) + 1; }
       } catch (e) { if (/429|rate limit/i.test(String(e?.message || e))) break; }
     }
   }

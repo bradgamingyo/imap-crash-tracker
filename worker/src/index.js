@@ -13,7 +13,7 @@ import { DurableObject } from "cloudflare:workers";
 import { CLIPS } from "../../docs/voice.js";
 import { isFatal as isFatalText, isEntrapment as isEntrapText, isVehicleFire as isVehicleFireText } from "../../docs/routes.js";
 import { TEN_CODES, TEN_CODES_ROUTINE, tenCodesIn } from "../../docs/routes.js";
-import { GROUPS, ALL_ROUTES, ALIASES, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, scannerRoad, hasStreetAddress, streetAddress, streetName, notCrash, isCrashTalk, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
+import { GROUPS, ALL_ROUTES, ALIASES, roadNames, NS_ROADS, isCrash, kindOf, KINDS, matchEvent, parseScanner, nearbyRoutes, scannerRoad, hasStreetAddress, streetAddress, streetName, notCrash, isCrashTalk, zoneName, blocksLanes, isWeekendNow, roadsIn } from "../../docs/routes.js";
 
 const FEED = "https://www.drivenc.gov/api/v2/get/event";
 const CAMERAS = "https://www.drivenc.gov/api/v2/get/cameras";
@@ -1001,13 +1001,13 @@ const FLOW_NEAR_M = 90;          // a zone point matches road lines within this 
 // Zone points: quarter-mile spots along every Triad zone road, cached a week.
 async function flowPoints(env) {
   const cached = await env.KV.get("flowpts", "json");
-  if (cached && cached.v === 3 && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
+  if (cached && cached.v === 4 && Date.now() - cached.at < 7 * 86400000 && cached.pts?.length) return cached.pts;
   const zones = GROUPS.find(g => g.id === FLOW_GROUP)?.routes || [];
   const segs = [];
   for (const r of zones) for (const [rd, a, b] of r.seg) segs.push([rd, Math.min(a, b), Math.max(a, b)]);
   const pts = [], seen = new Set();
   for (const [rd, a, b] of segs) {
-    const names = rd === "US-52" ? ["US-52", "I-285"] : [rd];
+    const names = roadNames(rd);
     const body = new URLSearchParams({ where: `RouteName IN (${names.map(n => `'${n}'`).join(",")}) AND SignMP>=${a - 0.3} AND SignMP<=${b + 0.3}`,
       outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json", resultRecordCount: "4000" });
     const j = await (await fetch(MILE_MARKERS, { method: "POST", body })).json();
@@ -1024,7 +1024,7 @@ async function flowPoints(env) {
     if (r1 === r2 && m2 - m1 === 1 && !seen.has(`${r1}|${(m1 + 0.5).toFixed(1)}`)) pts.push([r1, m1 + 0.5, Math.round((a1 + a2) / 2 * 1e5) / 1e5, Math.round((o1 + o2) / 2 * 1e5) / 1e5]);
   }
   pts.sort((p, q) => p[0] < q[0] ? -1 : p[0] > q[0] ? 1 : p[1] - q[1]);
-  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ v: 3, at: Date.now(), pts }));
+  if (pts.length) await env.KV.put("flowpts", JSON.stringify({ v: 4, at: Date.now(), pts }));
   return pts;
 }
 

@@ -123,7 +123,11 @@ export const ALIASES = {
   "I-277": "I-277",
   "US-74": "US-74",
   "I-74": "I-74",
+  // Part of I-74 in Forsyth (around MM 49.5–53) is still listed as NC 74 in NCDOT's mile-marker data.
+  "NC-74": "I-74",
 };
+// Every name NCDOT's mile-marker data may use for one of our roads (US-52 → US-52, I-285; I-74 → I-74, NC-74).
+export const roadNames = rd => [rd, ...Object.keys(ALIASES).filter(k => k !== rd && ALIASES[k] === rd)];
 
 // Which way a road is signed: north/south or east/west (inner/outer for loops).
 export const NS_ROADS = new Set(["US-52", "I-85", "I-77", "I-73", "I-74", "US-421", "I-485"]);

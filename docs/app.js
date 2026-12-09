@@ -1,5 +1,5 @@
 // IMAP Crash Tracker — driver app
-import { GROUPS, ALL_ROUTES, zoneName, KINDS, NS_ROADS, TEN_CODES } from "./routes.js";
+import { GROUPS, ALL_ROUTES, zoneName, KINDS, NS_ROADS, TEN_CODES, ALIASES, roadNames } from "./routes.js";
 import { alertKeys } from "./voice.js";
 
 // Address of your alert worker, e.g. "https://imap-crash-tracker.yourname.workers.dev".
@@ -1365,7 +1365,6 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const MM_URL = "https://services.arcgis.com/NuWFvHYDMVmmxMeM/ArcGIS/rest/services/NCDOT_Mile_Markers_Published_View/FeatureServer/0/query";
   const LOC_KEY = "imapct.loc";
   const OUR_ROADS = [...new Set(ALL_ROUTES.flatMap(r => r.seg.map(([rd]) => rd)))];
-  const roadNames = rd => rd === "US-52" ? ["US-52", "I-285"] : [rd];
   let posSentAt = 0;
   let locWatch = null, lastFix = null, lastQuery = { t: 0, lat: 0, lon: 0 }, mmHistory = [];
   const kmBetween = (a, b, c, d) => { const R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180;
@@ -1412,7 +1411,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         where: `RouteName IN (${names})`, outFields: "RouteName,SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
       const j = await (await fetch(`${MM_URL}?${q}`)).json();
       const signs = (j.features || []).map(f => f.attributes)
-        .map(a => ({ road: a.RouteName === "I-285" ? "US-52" : a.RouteName, mp: a.SignMP, d: kmBetween(lat, lon, a.Latitude, a.Longitude) }))
+        .map(a => ({ road: ALIASES[a.RouteName] || a.RouteName, mp: a.SignMP, d: kmBetween(lat, lon, a.Latitude, a.Longitude) }))
         .sort((x, y) => x.d - y.d);
       const s = signs[0];
       if (!s) { $("locRoad").textContent = "Not on a zone road"; $("locMM").textContent = ""; $("locSub").textContent = "No mile marker within a mile on our highways."; return; }

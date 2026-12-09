@@ -831,9 +831,10 @@ export default {
       return new Response(JSON.stringify({ items: out.slice(0, 100) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/units") {
-      // Supervisor only: every unit active today — checked in on the radio and/or phone reporting its position,
+      // Every unit active today — checked in on the radio and/or phone reporting its position,
       // where it is, and the IMAP CAD call it's on.
-      if (!env.BCFY_SECRET || String(url.searchParams.get("k") || "").toLowerCase() !== await supKey(env)) return new Response(JSON.stringify({ error: "supervisor only" }), { status: 403, headers: cors });
+      // Everyone on the app can see it. A supervisor key that's sent must still be valid (tells the app to ask again).
+      if (url.searchParams.get("k") && String(url.searchParams.get("k")).toLowerCase() !== await supKey(env)) return new Response(JSON.stringify({ error: "supervisor code changed" }), { status: 403, headers: cors });
       const st = (await env.KV.get("bcfy", "json")) || {};
       const pos = (await env.KV.get("unitpos", "json")) || {};
       const cad = await cadLoad(env);

@@ -219,7 +219,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     $("cadBtn").style.display = myZones.size || myUnit ? "" : "none";
     $("camsBtn").style.display = "";
     if (cadTab === "cad") loadCad();
-    if (supKey && $("unitsBox").open) loadUnits();
+    if ($("unitsBox").open) loadUnits();
     // "On the app" heartbeat for the supervisors' Active units list (position is sent separately when the mile marker is on).
     if (me?.unit && Date.now() - posSentAt > 120000 && Date.now() - (window.__hereAt || 0) > 120000) {
       window.__hereAt = Date.now();
@@ -604,16 +604,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
   // Supervisor code: entered once from the board (or the sign-in page), checked by the server, kept on this phone.
-  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; $("supSetBtn").hidden = !supKey; $("unitsBox").hidden = !supKey; if (supKey) loadUnits(); };
+  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; $("supSetBtn").hidden = !supKey; if ($("unitsBox").open) loadUnits(); };
   // Supervisor: all active units, where they are and what call they're on (refreshed with the board).
   async function loadUnits() {
-    if (!supKey) return;
     try {
-      const r = await fetch(`${API_BASE}/api/units?k=${encodeURIComponent(supKey)}`, { cache: "no-store" });
+      const r = await fetch(`${API_BASE}/api/units${supKey ? `?k=${encodeURIComponent(supKey)}` : ""}`, { cache: "no-store" });
       const j = await r.json();
-      if (r.status === 403) {   // the supervisor code was changed: this phone's old key no longer works
+      if (r.status === 403 && supKey) {   // the supervisor code was changed: this phone's old key no longer works
         $("unitsList").innerHTML = `<div class="cadempty">The supervisor code was changed — tap <b>Supervisor code</b> above and enter the new code.</div>`;
-        supKey = ""; store.del("imapct.supkey"); supLabel(); $("unitsBox").hidden = false; $("unitsBox").open = true;
+        supKey = ""; store.del("imapct.supkey"); supLabel();
         return;
       }
       if (j.error) return;

@@ -2680,7 +2680,10 @@ async function cadAdd(env, notes) {
     // 1. The AI tied it to an open call (same conversation or same unit), and nothing contradicts that.
     // A unit that just opened its own exchange ("385, Triad") is starting something of its own: it doesn't
     // join a call that's only for other units.
-    const otherUnits = x => n.opener && n.units.length && (x.units || []).length && !n.units.some(u => x.units.includes(u));
+    // Same for a unit calling in a new call of a different kind ("378, Triad, 10-82" while 378 is listed on a
+    // 10-78): that's a new call, not an update to the old one.
+    const newKind = x => op && op.origin === "self" && n.type && x.type && x.type !== "Call" && n.type !== x.type && rank(n.type) < 99;
+    const otherUnits = x => (n.opener && n.units.length && (x.units || []).length && !n.units.some(u => x.units.includes(u))) || newKind(x);
     const byAi = n.match ? cad.items.find(x => x.no === n.match && x.status !== "Cancelled" && n.at - x.upd < 3 * 3600) : null;
     if (byAi && !far(byAi, n) && !otherUnits(byAi) && !(n.units.length && byAi.units?.length && !n.units.some(u => byAi.units.includes(u)) && n.type && rank(n.type) < 99 && byAi.type !== n.type)) {
       attach(byAi, n, entry, `matched by AI (${Math.round((n.ai?.confidence ?? 0) * 100)}% sure)`); continue;
@@ -2702,9 +2705,9 @@ async function cadAdd(env, notes) {
     const near = x => x.road && n.road && x.road === n.road && x.mp != null && n.mp != null && Math.abs(x.mp - n.mp) <= 1.5;
     let item = null, why = "";
     if (n.mp != null) {
-      item = open.find(near) || (open[0] && open[0].mp == null && n.at - open[0].upd < 1800 ? open[0] : null);
+      item = open.find(near) || (open[0] && open[0].mp == null && !newKind(open[0]) && n.at - open[0].upd < 1800 ? open[0] : null);
       why = item && item.mp != null ? "same unit/zone and location" : "location for this unit's open call";
-    } else if (open[0] && !(n.opener === "dispatched" && n.type && open[0].type !== "Call" && n.type !== open[0].type && n.at - open[0].upd > 120)) {
+    } else if (open[0] && !newKind(open[0]) && !(n.opener === "dispatched" && n.type && open[0].type !== "Call" && n.type !== open[0].type && n.at - open[0].upd > 120)) {
       item = open[0]; why = n.units.length ? `unit ${n.units[0]}'s open call` : "this zone's open call";
     }
     // Same spot as any open call (another unit on the same wreck): one call, not two.

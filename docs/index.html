@@ -469,40 +469,26 @@ details.cad>summary::-webkit-details-marker{display:none}
 .cedit button{grid-column:1/-1;min-height:48px;border-radius:10px;border:0;background:var(--blue);color:#fff;font-weight:700}
 .audit{font-size:13px;color:var(--ink2);margin:4px 0}
 .srcbadge{display:inline-flex;align-items:center;gap:6px;margin:6px 0 0}
-.cbar{display:flex;align-items:center;gap:8px;margin-bottom:4px}
-.cstat{flex:1;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;color:var(--mute)}
-.cstat span{display:inline-flex;align-items:center;gap:6px}.cstat .ok{color:var(--greenInk);font-weight:600}.cstat .bad{color:var(--redInk);font-weight:600}.cstat .warn{color:var(--orangeInk)}
-#cadSearch{margin-top:6px}
-.cadi{position:relative;display:flex;align-items:stretch}
-.cadi>details{flex:1}
-.cadi.mine{background:linear-gradient(90deg,rgba(34,197,94,.07),transparent 60%),var(--panel)}
-.cad .c1{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.cad .c1 b{font-size:16px;font-weight:700}
-.cad .c2{font-size:15px;font-weight:600;color:var(--ink2);margin-top:2px}
-.cad .c3{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:13px;color:var(--mute);margin-top:4px}
-.cad .c3 .unas{color:var(--orangeInk);font-weight:600}.cad .c3 .you{color:var(--greenInk);font-weight:600}
-.cad .c4{font-size:12px;color:var(--orangeInk);margin-top:4px}
-.cadi>.aplay{flex:none;align-self:center;width:44px;height:44px;min-height:0;padding:0;margin-right:10px;border-radius:50%;font-size:15px}
-.cadclear.big{border:1px solid rgba(34,197,94,.45);border-radius:10px;background:var(--greenBg);margin:10px 0;min-height:46px}
 </style>
 <section id="cadPage" class="scr" data-scr="cad" aria-label="IMAP CAD" hidden>
-  <span id="cadZones" hidden></span><span id="cadDay" hidden></span><span id="cadUpd" hidden></span><div id="cadDash" hidden></div>
-  <div class="cbar"><div id="cadRadio" class="cstat"></div><button type="button" id="cadSearchBtn" class="iconbtn" aria-label="Search calls"><svg class="i"><use href="#i-search"/></svg></button></div>
-  <form id="cadSearch" class="csearch" role="search" hidden>
-    <div class="sw"><svg class="i"><use href="#i-search"/></svg><input id="cadQ" type="search" placeholder="Unit, road, MM, type, plate" autocomplete="off"></div>
+  <div class="cadhead"><span id="cadZones">IMAP CAD</span><span><span id="cadDay"></span> · <span id="cadUpd"></span></span></div>
+  <div id="cadDash" class="cdash"></div>
+  <div id="cadRadio" class="cradio"></div>
+  <form id="cadSearch" class="csearch" role="search">
+    <div class="sw"><svg class="i"><use href="#i-search"/></svg><input id="cadQ" type="search" placeholder="Unit, road, MM, type, vehicle, call #" autocomplete="off"></div>
     <select id="cadDays" aria-label="How far back"><option value="1">Today</option><option value="7">7 days</option><option value="30">30 days</option></select>
   </form>
   <div id="cadSearchInfo" class="csinfo" hidden></div>
   <nav id="cadTabs" class="ctabs" aria-label="CAD views">
     <button type="button" data-ct="all" class="on">Active <i></i></button>
-    <button type="button" data-ct="mine">Mine <i></i></button>
-    <button type="button" data-ct="self">Self <i></i></button>
+    <button type="button" data-ct="mine">Assigned <i></i></button>
+    <button type="button" data-ct="self">Self-dispatched <i></i></button>
     <button type="button" data-ct="unas">Unassigned <i></i></button>
     <button type="button" data-ct="hist">History <i></i></button>
   </nav>
   <div id="cadUnitBar" class="cunit" hidden><label for="cadUnit">Unit</label><select id="cadUnit"><option value="">All units</option></select></div>
   <div id="cadList"></div>
-  <p class="cadfoot">Tap a call for details, the timeline and every radio recording.</p>
+  <p class="cadfoot">Calls are created automatically from IMAP radio by AI. Tap a call for its timeline, transcriptions and original audio.</p>
   <button id="cadBack" type="button" hidden></button>
   <button id="cadBtn" type="button" hidden></button><span id="cadCount" hidden></span>
 </section>
@@ -769,6 +755,6 @@ details.cad>summary::-webkit-details-marker{display:none}
 
 <div id="toast" hidden style="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--navH) + var(--sab) + 14px);z-index:90;max-width:min(92vw,440px);background:var(--panel3);border:1px solid var(--line2);color:var(--ink);padding:10px 14px;border-radius:12px;font-size:14px;font-weight:600;box-shadow:var(--sh)"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" defer></script>
-<script type="module" src="app.js?v=redesign7"></script>
+<script type="module" src="app.js?v=redesign6"></script>
 </body>
 </html>

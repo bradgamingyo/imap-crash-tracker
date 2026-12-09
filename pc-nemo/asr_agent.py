@@ -9,8 +9,9 @@ LOG = os.path.join(HERE, "agent_log.txt")
 # Model and caches live on drive G: (drive C: is nearly full).
 BIG = CFG.get("big_dir", r"G:\IMAP NeMo")
 for k, sub in (("HF_HOME", "hf"), ("NEMO_CACHE_DIR", "nemo"), ("TORCH_HOME", "torch"), ("TMP", "tmp"), ("TEMP", "tmp")):
-    if k.startswith("T") and k != "TORCH_HOME": os.environ.setdefault(k, os.path.join(BIG, sub))
-    else: os.environ[k] = os.path.join(BIG, sub)
+    os.environ[k] = os.path.join(BIG, sub)   # temp too: NeMo unpacks the 2 GB model into temp, and C: is full
+os.makedirs(os.path.join(BIG, "tmp"), exist_ok=True)
+import tempfile; tempfile.tempdir = os.path.join(BIG, "tmp")
 
 def log(*a):
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + " ".join(str(x) for x in a)

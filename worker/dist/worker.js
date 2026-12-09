@@ -1028,8 +1028,8 @@ export default {
       const st = (await env.KV.get("bcfy", "json")) || {};
       const res = (await env.KV.get("asrres", "json")) || {};
       const now = Math.floor(Date.now() / 1000);
-      const jobs = (st.queue || []).filter(q => IMAP_DISPATCH.has(q.groupId) && !res[q.id] && now - q.ts < 1800).map(q => ({ id: q.id, url: q.url, dur: q.duration }));
-      return new Response(JSON.stringify({ jobs, units: Object.keys(st.onduty?.units || {}), sleep: jobs.length ? 1 : (wk && m >= 5 * 60 + 15 && m < 21 * 60 + 45 ? 3 : 60) }), { headers: cors });
+      const jobs = !ASR_PRIMARY ? [] : (st.queue || []).filter(q => IMAP_DISPATCH.has(q.groupId) && !res[q.id] && now - q.ts < 1800).map(q => ({ id: q.id, url: q.url, dur: q.duration }));
+      return new Response(JSON.stringify({ jobs, units: Object.keys(st.onduty?.units || {}), sleep: !ASR_PRIMARY ? 600 : jobs.length ? 1 : (wk && m >= 5 * 60 + 15 && m < 21 * 60 + 45 ? 3 : 60) }), { headers: cors });
     }
     if (url.pathname === "/api/sup-set" && req.method === "POST") {
       // Change the supervisor code. Needs the current supervisor token (or the old v1 code, once, to move over).
@@ -2499,6 +2499,9 @@ async function groqSummaries(env, items) {
 // Groq Whisper (OpenAI-style API, free plan per model: 20 a minute, 2,000 a day).
 // Full large-v3 first (more accurate on radio); Turbo has its own separate limit, so it takes over
 // when large-v3 runs out or is busy.
+// NeMo on the PC as the first transcriber. Off: on 120 of 12/9's clips Whisper (with the IMAP prompt and today's
+// roster) did better on 55 and NeMo on 3 — Parakeet doesn't know 10-codes, "Triad" or call-ups ("10-4" → "Yeah").
+const ASR_PRIMARY = false;
 const GROQ_TX_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
 async function groqTranscribe(env, bytes, name, prompt = SCAN_PROMPT, models = GROQ_TX_MODELS) {
   const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
@@ -2648,7 +2651,7 @@ async function bcfyPollOnce(env) {
   // NVIDIA NeMo on the supervisor's PC transcribes IMAP clips first. While the PC is online, a new IMAP clip
   // waits up to 40 s for its text; if none comes, Whisper (below) does it as before.
   const asrRes = (await env.KV.get("asrres", "json")) || {};
-  const pcOn = Date.now() - (((await env.KV.get("asrseen", "json")) || {}).at || 0) < 45000;
+  const pcOn = ASR_PRIMARY && Date.now() - (((await env.KV.get("asrseen", "json")) || {}).at || 0) < 45000;
   H.pc = pcOn;
   // IMAP first, then oldest first.
   const batch = [...st.queue].filter(q => !(pcOn && IMAP_DISPATCH.has(q.groupId) && !asrRes[q.id] && now - (q.qAt ?? 0) < 40)).sort((a, b) => (IMAP_DISPATCH.has(b.groupId) - IMAP_DISPATCH.has(a.groupId)) || a.ts - b.ts)
@@ -2664,7 +2667,7 @@ async function bcfyPollOnce(env) {
     } catch (e) { q.tries++; q.err = `download ${String(e?.message || e).slice(0, 60)}`; H.retries++; }
   }
   const texts = new Map();
-  for (const { c } of clips) if (isImap(c) && asrRes[c.id]?.t?.trim()) {   // NeMo heard nothing → Whisper tries it
+  for (const { c } of clips) if (ASR_PRIMARY && isImap(c) && asrRes[c.id]?.t?.trim()) {   // NeMo heard nothing → Whisper tries it
     texts.set(c, fixImapCodes(spokenNums(asrRes[c.id].t || ""))); c.engine = "nemo"; H.nemo = (H.nemo || 0) + 1; }
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {

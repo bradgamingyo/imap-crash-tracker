@@ -1709,19 +1709,23 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   let map = null, mapLayers = {}, mapFitted = false;
   const mapOn = { inc: true, cad: true, cam: false };
   const signCache = new Map();
-  function roadSigns(road) {
+  // NCDOT mile-marker signs for one road between two mile markers (small queries, cached).
+  function roadSigns(road, a, b) {
     const rd = road === "I-285" ? "US-52" : road;
-    if (!signCache.has(rd)) {
+    const lo = Math.floor(Math.min(a, b)) - 1, hi = Math.ceil(Math.max(a, b)) + 1, key = `${rd}|${lo}|${hi}`;
+    if (!signCache.has(key)) {
       const names = rd === "US-52" ? "'US-52','I-285'" : `'${rd.replace(/'/g, "")}'`;
-      const q = new URLSearchParams({ where: `RouteName IN (${names})`, outFields: "SignMP,Latitude,Longitude", returnGeometry: "false", resultRecordCount: "2000", f: "json" });
-      signCache.set(rd, fetch(`${MM_URL}?${q}`).then(r => r.json()).then(j => (j.features || []).map(f => f.attributes)
-        .filter(a => Number.isFinite(a.Latitude) && Number.isFinite(a.SignMP)).sort((a, b) => a.SignMP - b.SignMP)).catch(() => { signCache.delete(rd); return []; }));
+      const q = new URLSearchParams({ where: `RouteName IN (${names}) AND SignMP >= ${lo} AND SignMP <= ${hi}`, outFields: "SignMP,Latitude,Longitude", returnGeometry: "false", f: "json" });
+      signCache.set(key, fetch(`${MM_URL}?${q}`).then(r => r.json()).then(j => (j.features || []).map(f => f.attributes)
+        .filter(x => Number.isFinite(x.Latitude) && Number.isFinite(x.SignMP)).sort((x, y) => x.SignMP - y.SignMP)).catch(() => { signCache.delete(key); return []; }));
     }
-    return signCache.get(rd);
+    return signCache.get(key);
   }
   async function mmPoint(road, mp) {
     if (!road || mp == null || !Number.isFinite(+mp)) return null;
-    const signs = await roadSigns(road);
+    mp = +mp;
+    const base = Math.floor(mp / 5) * 5;            // share one query per 5-mile stretch
+    const signs = await roadSigns(road, base, base + 5);
     if (!signs.length) return null;
     let lo = null, hi = null;
     for (const a of signs) { if (a.SignMP <= mp && (!lo || a.SignMP > lo.SignMP)) lo = a; if (a.SignMP >= mp && (!hi || a.SignMP < hi.SignMP)) hi = a; }
@@ -1731,18 +1735,41 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     return [a.Latitude + (b.Latitude - a.Latitude) * f, a.Longitude + (b.Longitude - a.Longitude) * f];
   }
   const mk = (cls, txt = "", size = 22) => window.L.divIcon({ className: "", html: `<div class="mk ${cls}" style="width:${size}px;height:${size}px">${txt}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+  let leafletTries = 0;
+  function loadLeaflet() {
+    // Main copy comes from cdnjs (in the page); if that didn't arrive, try a second CDN.
+    if (window.L || loadLeaflet.on) return;
+    loadLeaflet.on = true;
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.append(css);
+    const sc = document.createElement("script"); sc.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"; document.head.append(sc);
+  }
+  let tileErrs = 0, tileOk = 0;
   async function mapOpen() {
-    if (!window.L) { $("mapNote").textContent = "Map is loading…"; setTimeout(() => { if (cadTab === "map") mapOpen(); }, 600); return; }
+    if (!window.L) {
+      leafletTries++;
+      if (leafletTries === 8) loadLeaflet();
+      $("mapNote").textContent = leafletTries > 25 ? "The map library couldn't load — check your connection, then reopen Map." : "Map is loading…";
+      if (leafletTries <= 25) setTimeout(() => { if (cadTab === "map") mapOpen(); }, 600);
+      return;
+    }
+    try { mapInit(); } catch (e) { $("mapNote").textContent = `Map error: ${String(e?.message || e).slice(0, 120)}`; return; }
+    setTimeout(() => { map.invalidateSize(); mapDraw(); }, 80);
+    setTimeout(() => map.invalidateSize(), 600);
+  }
+  function mapInit() {
     if (!map) {
       map = window.L.map("mapBox", { zoomControl: true, attributionControl: true, preferCanvas: true }).setView([36.0, -80.0], 8);
-      window.L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, subdomains: "abcd",
+      const tiles = window.L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 19, subdomains: "abcd",
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>' }).addTo(map);
+      // If the dark map tiles are blocked, fall back to standard OpenStreetMap tiles.
+      tiles.on("tileload", () => { tileOk++; });
+      tiles.on("tileerror", () => {
+        if (++tileErrs === 6 && !tileOk) { map.removeLayer(tiles); window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map); }
+      });
       for (const k of ["zones", "inc", "cad", "cam", "me"]) mapLayers[k] = window.L.layerGroup().addTo(map);
       map.removeLayer(mapLayers.cam);
       map.on("popupopen", e => { const el = e.popup.getElement(); el?.querySelector("[data-opencad]")?.addEventListener("click", ev => openCadDetail(ev.currentTarget.dataset.opencad, "")); });
     }
-    setTimeout(() => map.invalidateSize(), 50);
-    mapDraw();
   }
   document.querySelectorAll("[data-layer]").forEach(b => b.addEventListener("click", () => {
     const k = b.dataset.layer; mapOn[k] = !mapOn[k]; b.setAttribute("aria-pressed", String(mapOn[k]));
@@ -1758,53 +1785,61 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   async function mapDraw() {
     if (!map || mapBusy || !me) return;
     mapBusy = true;
+    const L = window.L, bounds = [];
+    const where = c => [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
+    let nInc = 0, nCad = 0, step = "incidents";
     try {
-      const L = window.L, bounds = [];
-      const where = c => [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
-      // Your zones as lines along the highway.
-      if (!mapFitted) {
-        mapLayers.zones.clearLayers();
-        for (const r of routeInfo().rs) for (const [road, a, b] of r.seg) {
-          const signs = (await roadSigns(road)).filter(x => x.SignMP >= Math.min(a, b) && x.SignMP <= Math.max(a, b));
-          if (signs.length > 1) { const ll = signs.map(x => [x.Latitude, x.Longitude]); L.polyline(ll, { color: "#3b82f6", weight: 6, opacity: .55 }).bindTooltip(zoneName(r) || r.label).addTo(mapLayers.zones); bounds.push(...ll); }
-        }
-      }
-      // Incidents with a confirmed point.
+      // 1) Incidents with their own coordinates — instant.
       mapLayers.inc.clearLayers();
-      let nInc = 0;
       for (const [set, cls] of [[lists.mine, "inc"], [lists.maybe, "warn"], [lists.other, "warn"]]) for (const c of set) {
-        if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon) || !c.lat) continue;
+        const lat = +c.lat, lon = +c.lon;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || !lat) continue;
         const k = c.kind || "crash", severe = set === lists.mine && ["crash", "fire"].includes(k);
         const cam = (c.cams || []).find(x => safeUrl(x.img));
-        const nav = `https://www.google.com/maps/dir/?api=1&destination=${c.lat},${c.lon}&travelmode=driving`;
-        L.marker([c.lat, c.lon], { icon: mk(severe ? "inc" : cls, "!", severe ? 26 : 22), zIndexOffset: severe ? 1000 : 0 })
-          .bindPopup(`<b>${esc(KINDS[k] || "Incident")}</b><div class="muted">${esc(where(c))}</div><div style="margin-top:6px">${esc(String(c.desc || "").slice(0, 160))}</div>${cam ? `<img src="${esc(bust(cam.img))}" alt="">` : ""}<div class="pp">${c.mp != null ? `<a href="${nav}" target="_blank" rel="noopener">Navigate</a>` : ""}${cam ? `<button type="button" class="live" data-img="${esc(cam.img)}" data-name="${esc(cam.name)}">Camera</button>` : ""}</div>`)
+        const nav = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
+        L.marker([lat, lon], { icon: mk(severe ? "inc" : cls, "!", severe ? 26 : 22), zIndexOffset: severe ? 1000 : 0 })
+          .bindPopup(`<b>${esc(KINDS[k] || "Incident")}</b><div class="muted">${esc(where(c))}</div><div style="margin-top:6px">${esc(String(c.desc || "").slice(0, 160))}</div>${cam ? `<img src="${esc(bust(cam.img))}" alt="">` : ""}<div class="pp"><a href="${nav}" target="_blank" rel="noopener">Navigate</a>${cam ? `<button type="button" class="live" data-img="${esc(cam.img)}" data-name="${esc(cam.name)}">Camera</button>` : ""}</div>`)
           .addTo(mapLayers.inc);
-        bounds.push([c.lat, c.lon]); nInc++;
-      }
-      // Open CAD calls at their mile marker.
-      mapLayers.cad.clearLayers();
-      let nCad = 0;
-      for (const x of (cadData?.items || []).filter(x => !cadClosed(x))) {
-        const pt = await mmPoint(x.road, x.mp); if (!pt) continue;
-        L.marker(pt, { icon: mk("cad", "C", 22) }).bindPopup(`<b>#${esc(x.no)} · ${esc(x.type || "Call")}</b><div class="muted">${esc(where(x))}</div><div style="margin-top:4px">${esc((x.units || []).map(u => "P-" + u).join(", ") || "Unassigned")} · ${esc(x.status || "")}</div><div class="pp"><button type="button" data-opencad="${esc(x.no)}">Open call</button></div>`).addTo(mapLayers.cad);
-        bounds.push(pt); nCad++;
-      }
-      // Cameras (only when switched on: there are a lot of them).
-      if (mapOn.cam) {
-        mapLayers.cam.clearLayers();
-        const seen = new Set();
-        for (const z of (await camsLoad())?.zones || []) for (const k of z.cams) {
-          if (seen.has(k.name)) continue; seen.add(k.name);
-          const pt = await mmPoint(k.road, k.mp); if (!pt) continue;
-          L.marker(pt, { icon: mk("cam", "", 14) }).bindPopup(`<b>${esc(k.road)} ${esc(k.dir)} · MM ${esc(k.mp)}</b><div class="muted">${esc(k.name)}</div><img src="${esc(bust(k.img))}" alt=""><div class="pp"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">Full screen</button>${k.dn ? `<a href="${esc(k.dn)}" target="_blank" rel="noopener">DriveNC</a>` : ""}</div>`).addTo(mapLayers.cam);
-        }
+        bounds.push([lat, lon]); nInc++;
       }
       mapLayers.me.clearLayers();
-      if (lastFix) L.marker([lastFix.lat, lastFix.lon], { icon: mk("me", "", 18) }).bindTooltip("You").addTo(mapLayers.me);
-      if (!mapFitted && bounds.length) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 }); mapFitted = true; }
-      $("mapNote").textContent = `${nInc} incident${nInc === 1 ? "" : "s"} · ${nCad} CAD call${nCad === 1 ? "" : "s"} placed by mile marker${lastData?.stale ? " · not live" : ""}. Unit positions aren't shown.`;
-    } catch { $("mapNote").textContent = "Couldn't draw everything — will retry."; }
+      if (lastFix) { L.marker([lastFix.lat, lastFix.lon], { icon: mk("me", "", 18) }).bindTooltip("You").addTo(mapLayers.me); }
+      const note = extra => { $("mapNote").textContent = `${nInc} incident${nInc === 1 ? "" : "s"} · ${nCad} CAD call${nCad === 1 ? "" : "s"}${lastData?.stale ? " · not live" : ""}${extra || ""}. Unit positions aren't shown.`; };
+      note(" · placing calls…");
+      // 2) Open CAD calls, placed at their mile marker.
+      step = "CAD calls";
+      const cadMarks = [];
+      await Promise.all((cadData?.items || []).filter(x => !cadClosed(x)).map(async x => {
+        const pt = await mmPoint(x.road, x.mp); if (!pt) return;
+        cadMarks.push(L.marker(pt, { icon: mk("cad", "C", 22) }).bindPopup(`<b>#${esc(x.no)} · ${esc(x.type || "Call")}</b><div class="muted">${esc(where(x))}</div><div style="margin-top:4px">${esc((x.units || []).map(u => "P-" + u).join(", ") || "Unassigned")} · ${esc(x.status || "")}</div><div class="pp"><button type="button" data-opencad="${esc(x.no)}">Open call</button></div>`));
+        bounds.push(pt); nCad++;
+      }));
+      mapLayers.cad.clearLayers(); cadMarks.forEach(m => m.addTo(mapLayers.cad));
+      // 3) Your zones as lines along the highway (first time only).
+      step = "zones";
+      if (!mapFitted) {
+        mapLayers.zones.clearLayers();
+        await Promise.all(routeInfo().rs.flatMap(r => r.seg.map(async ([road, a, b]) => {
+          const signs = (await roadSigns(road, a, b)).filter(x => x.SignMP >= Math.min(a, b) && x.SignMP <= Math.max(a, b));
+          if (signs.length > 1) { const ll = signs.map(x => [x.Latitude, x.Longitude]); L.polyline(ll, { color: "#3b82f6", weight: 6, opacity: .55 }).bindTooltip(zoneName(r) || r.label).addTo(mapLayers.zones); bounds.push(...ll); }
+        })));
+        if (bounds.length) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 }); mapFitted = true; }
+        else if (lastFix) map.setView([lastFix.lat, lastFix.lon], 11);
+      }
+      note("");
+      // 4) Cameras (only when switched on: there are a lot of them).
+      if (mapOn.cam) {
+        step = "cameras";
+        const seen = new Set(), list = [];
+        for (const z of (await camsLoad())?.zones || []) for (const k of z.cams) if (!seen.has(k.name)) { seen.add(k.name); list.push(k); }
+        const marks = (await Promise.all(list.map(async k => {
+          const pt = await mmPoint(k.road, k.mp); if (!pt) return null;
+          return L.marker(pt, { icon: mk("cam", "", 14) }).bindPopup(`<b>${esc(k.road)} ${esc(k.dir)} · MM ${esc(k.mp)}</b><div class="muted">${esc(k.name)}</div><img src="${esc(bust(k.img))}" alt=""><div class="pp"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">Full screen</button>${k.dn ? `<a href="${esc(k.dn)}" target="_blank" rel="noopener">DriveNC</a>` : ""}</div>`);
+        }))).filter(Boolean);
+        mapLayers.cam.clearLayers(); marks.forEach(m => m.addTo(mapLayers.cam));
+        note(` · ${marks.length} cameras`);
+      }
+    } catch (e) { $("mapNote").textContent = `Map couldn't draw ${step}: ${String(e?.message || e).slice(0, 100)}`; }
     mapBusy = false;
   }
 

@@ -2395,7 +2395,7 @@ const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 // IMAP dispatch speaks differently from fire: callsigns to "Triad", "at the 191" locations, 10-codes, plates read phonetically.
 const IMAP_PROMPT = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
   "10-82, I-285 southbound at the 96, left shoulder. Show me 10-23, I-40 eastbound at the 191. I-285 northbound at the 100 mile marker. Flat tire, no spare. Show me 10-24. " +
-  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. I-85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. 10-4. Copy.";
+  "North Carolina 10-28, Adam Boy Charles 1234, tan Honda Accord. I-85 northbound at the 87. 10-78, white Chevy S-10. 10-8, vehicle tagged. I'll be back 10-8. 10-4. Copy.";
 // Candidate: written like a real stretch of IMAP traffic (Whisper treats the prompt as the text just before the clip).
 // (No details from the clips being tested: Whisper copies prompt text, so the test would be rigged.)
 const IMAP_PROMPT2 = "387, Triad. Triad, 387, go ahead. Motorist has a 10-51, 10-17. I'm 10-8. P-368 to Triad. Triad, go ahead 368. " +
@@ -3087,6 +3087,7 @@ async function imapAi(env, notes) {
     "10-codes (only these; never invent or reinterpret unclear ones): 10-4 OK, 10-8 in service/clear, 10-17 en route, 10-22 disregard, 10-23 arrived on scene, 10-24 assignment completed, " +
     "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
     "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. " +
+    "'I'll be back 10-8' / 'going to be 10-8' is often mis-transcribed as 'I'll be back tonight': it means the unit is clear (status Clear). " +
     "'Vehicle tagged' (often '10-8, vehicle tagged') means the unit put a 303 sticker on an abandoned vehicle and the call is finished (status Clear). A plate read out ('North Carolina Adam Boy Charles 1234') is not a unit or a mile marker. " +
     "Radio protocol: 'Triad to 378' or 'Triad, 378' (Triad calling the unit) starts a DISPATCHED call; '378 to Triad' or '378, Triad' (the unit calling Triad, " +
     "often answered 'Triad, 378, go ahead') starts a SELF-DISPATCHED call (kind self_report). The transmissions are consecutive and often one conversation (dispatcher and unit taking turns). For EACH transmission return: " +
@@ -3263,6 +3264,8 @@ async function radioIds(env, notes, extra = []) {
 const TEN_NUMS = new Set([4, 7, 8, 17, 22, 23, 24, 28, 41, 42, ...CODE_TYPE.map(([n]) => n)]);
 function fixImapCodes(text) {
   return String(text || "")
+    // "ten-eight" heard as "tonight": "I'll be back tonight" / "going to be tonight" = "I'll be back 10-8"
+    .replace(/\b((?:i'll|i will|i'm|i am|we'll|going to|gonna)\s+be\s+(?:back\s+)?)to-?night\b/gi, "$110-8")
     // "3-9, 4-Triad" → "394, Triad"
     .replace(/^(\W*)3\s*-\s*(\d)\s*,?\s*-?\s*(\d)\s*-?\s*,?\s*(?=triad|detroit|try\s*it)/i, (m, a, b, c) => `${a}3${b}${c}, `)
     .replace(/^(\s*(?:P-?)?(?:3[5-9]\d|400)(?:,| to)\s*Triad[,.]?\s+|\s*Triad(?:,| to)\s*(?:P-?)?(?:3[5-9]\d|400)[,.]?\s+)2-?(\d\d)\b/i,

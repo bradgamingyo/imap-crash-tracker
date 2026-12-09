@@ -368,6 +368,15 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
+    if (url.pathname === "/api/sup-set" && req.method === "POST") {
+      // Change the supervisor code. Needs the current supervisor token (or the old v1 code, once, to move over).
+      const b = await req.json().catch(() => ({}));
+      const cur = String(b.key || "").trim().toLowerCase(), code = String(b.code || "").trim();
+      if (!env.BCFY_SECRET || (cur !== await supKey(env) && cur !== await supKeyV1(env))) return new Response(JSON.stringify({ error: "Turn on supervisor mode first." }), { status: 403, headers: cors });
+      if (code.length < 6 || code.length > 64) return new Response(JSON.stringify({ error: "Use 6 to 64 characters." }), { status: 400, headers: cors });
+      await env.KV.put("supcode", await supCodeHash(env, code));
+      return new Response(JSON.stringify({ ok: true, key: await supKey(env) }), { headers: cors });
+    }
     if (url.pathname === "/api/cost") {
       // Average daily running cost (the radio feed is the only paid part), for the app's "Support this app" line.
       const st = (await env.KV.get("bcfy", "json")) || {};
@@ -576,9 +585,17 @@ export default {
     if ((url.pathname === "/api/sup-check" && (req.method === "POST" || req.method === "GET")) || (url.pathname === "/api/send-zones" && req.method === "POST")) {
       // Supervisor only: the supervisor code (kept on the supervisor's phone) unlocks "Send to zones".
       const b = req.method === "GET" ? { key: url.searchParams.get("key") } : await req.json().catch(() => ({}));
-      const ok = env.BCFY_SECRET && String(b.key || "").trim().toLowerCase() === await supKey(env);
+      const given = String(b.key || "").trim(), tok = env.BCFY_SECRET ? await supKey(env) : null;
+      let ok = !!tok && given.toLowerCase() === tok;
+      if (!ok && tok && url.pathname === "/api/sup-check") {
+        if (await supTries(env, req, false)) return new Response(JSON.stringify({ error: "Too many wrong codes — try again in an hour." }), { status: 429, headers: cors });
+        const saved = await env.KV.get("supcode");
+        ok = saved ? given.length >= 6 && await supCodeHash(env, given) === saved
+          : given.toLowerCase() === await supKeyV1(env);   // until a new code is chosen, the old one still opens supervisor mode
+        if (!ok) await supTries(env, req, true);
+      }
       if (!ok) return new Response(JSON.stringify({ error: "Supervisor code not accepted." }), { status: 403, headers: cors });
-      if (url.pathname === "/api/sup-check") return new Response(JSON.stringify({ ok: true }), { headers: cors });
+      if (url.pathname === "/api/sup-check") return new Response(JSON.stringify({ ok: true, key: tok }), { headers: cors });
       const zones = [...new Set((Array.isArray(b.zones) ? b.zones : []).map(String))].filter(id => ALL_ROUTES.some(r => r.id === id)).slice(0, 40);
       if (!zones.length) return new Response(JSON.stringify({ error: "Pick at least one zone." }), { status: 400, headers: cors });
       const state = (await env.KV.get("state", "json")) || { crashes: [] };
@@ -2299,8 +2316,20 @@ const SENT_TTL_MIN = 120;
 async function tickSig(env) {
   return [...await hmac(String(env.BCFY_SECRET).trim(), "tick-v1")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
 }
-async function supKey(env) {
-  return [...await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v1")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
+// Supervisor access. The code people type is chosen by the supervisor (set in the app, stored only as a
+// keyed hash). Typing it returns a device token (supKey) that the app sends with supervisor requests.
+// v2 token: changing from the old v1 code means every device signs in again with the new code.
+const hexOf = a => [...a].map(b => b.toString(16).padStart(2, "0")).join("");
+async function supKey(env) { return hexOf(await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v2")).slice(0, 16); }
+async function supKeyV1(env) { return hexOf(await hmac(String(env.BCFY_SECRET).trim(), "supervisor-v1")).slice(0, 12); }
+const supCodeHash = async (env, code) => hexOf(await hmac(String(env.BCFY_SECRET).trim(), `supcode:${code}`));
+// Too many wrong codes from one address: wait an hour (stops guessing).
+async function supTries(env, req, failed) {
+  const ip = req.headers.get("CF-Connecting-IP") || "?";
+  const all = ((await env.KV.get("supfail", "json")) || {});
+  for (const k of Object.keys(all)) if (Date.now() - all[k].at > 3600000) delete all[k];
+  if (failed) { all[ip] = { n: (all[ip]?.n || 0) + 1, at: all[ip]?.at || Date.now() }; await env.KV.put("supfail", JSON.stringify(all)); }
+  return (all[ip]?.n || 0) >= 10;
 }
 // IMAP Dispatch Forsyth (Triad) covers the Triad and Greensboro zones; the same road and mile marker exists in other regions.
 const IMAP_GROUPS = new Set(["g1", "g2"]);

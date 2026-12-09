@@ -103,7 +103,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const code = ($("supCode")?.value || "").trim();
     if (code) {
       fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) })
-        .then(r => { if (r.ok) { supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh(); } else alert("Supervisor code not accepted."); })
+        .then(async r => { const j = await r.json().catch(() => ({})); if (r.ok && j.key) { supKey = j.key; store.set("imapct.supkey", supKey); supLabel(); refresh(); } else alert(j.error || "Supervisor code not accepted."); })
         .catch(() => {});
     }
     me = { group: groupOf(routes[0]).id, routes, route: routes[0], unit };
@@ -604,7 +604,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { if (!cadData) $("cadList").innerHTML = `<div class="cadempty">Couldn't load CAD — will retry.</div>`; }
   }
   // Supervisor code: entered once from the board (or the sign-in page), checked by the server, kept on this phone.
-  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; $("unitsBox").hidden = !supKey; if (supKey) loadUnits(); };
+  const supLabel = () => { $("supBtn").textContent = supKey ? "🔑 Supervisor mode on – tap to turn off" : "🔑 Supervisor code"; $("createBtn").hidden = !supKey; $("supSetBtn").hidden = !supKey; $("unitsBox").hidden = !supKey; if (supKey) loadUnits(); };
   // Supervisor: all active units, where they are and what call they're on (refreshed with the board).
   async function loadUnits() {
     if (!supKey) return;
@@ -637,8 +637,23 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!code) return;
     try {
       const r = await fetch(`${API_BASE}/api/sup-check`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: code }) });
-      if (!r.ok) return alert("Supervisor code not accepted.");
-      supKey = code.toLowerCase(); store.set("imapct.supkey", supKey); supLabel(); refresh();
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.key) return alert(j.error || "Supervisor code not accepted.");
+      supKey = j.key; store.set("imapct.supkey", supKey); supLabel(); refresh();
+    } catch { alert("No connection — try again."); }
+  });
+  // Supervisor mode: choose a new supervisor code (everyone else then signs in with it).
+  $("supSetBtn").addEventListener("click", async () => {
+    const code = (prompt("New supervisor code (6+ characters, case-sensitive)") || "").trim();
+    if (!code) return;
+    if (code.length < 6) return alert("Use at least 6 characters.");
+    if ((prompt("Type the new code again") || "").trim() !== code) return alert("Codes didn't match — nothing changed.");
+    try {
+      const r = await fetch(`${API_BASE}/api/sup-set`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: supKey, code }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.key) return alert(j.error || "Couldn't change the code.");
+      supKey = j.key; store.set("imapct.supkey", supKey); supLabel(); refresh();
+      alert("Supervisor code changed. Anyone else using supervisor mode needs the new code.");
     } catch { alert("No connection — try again."); }
   });
   // ---------- Cameras tab: every camera on each zone, your zones first ----------

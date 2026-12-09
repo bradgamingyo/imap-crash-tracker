@@ -1,0 +1,5 @@
+{
+  "server": "https://imap-crash-tracker1.bradgamingyo.workers.dev",
+  "key": "GET FROM /api/cad-audit fmt=asrkey (keep private)",
+  "model": "nvidia/parakeet-tdt-0.6b-v2"
+}

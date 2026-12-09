@@ -1512,6 +1512,15 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     }
   });
 
+  // Fine print under "Support this app": average daily running cost (from the worker).
+  async function costLine() {
+    try {
+      const j = await (await fetch(`${API_BASE}/api/cost`)).json();
+      const txt = j.avgDaily != null ? `Costs about $${j.avgDaily.toFixed(2)} a day to run (live radio feed${j.days > 1 ? `, ${j.days}-day average` : ""}).` : "";
+      document.querySelectorAll(".costline").forEach(e => { e.textContent = txt; });
+    } catch {}
+  }
+  costLine(); setInterval(costLine, 3600000);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
   else refreshPush();
 

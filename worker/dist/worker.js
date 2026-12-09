@@ -930,6 +930,14 @@ export default {
       if (status === 404 || status === 410) await env.KV.delete(key);
       return new Response(JSON.stringify({ ok: status >= 200 && status < 300, status }), { headers: cors });
     }
+    if (url.pathname === "/api/cost") {
+      // Average daily running cost (the radio feed is the only paid part), for the app's "Support this app" line.
+      const st = (await env.KV.get("bcfy", "json")) || {};
+      const days = Object.values(st.hist || {}).filter(n => n > 0);
+      if (!days.length && st.count) days.push(st.count);
+      const avg = days.length ? days.reduce((a, b) => a + b, 0) / days.length * BCFY_PER_CALL : null;
+      return new Response(JSON.stringify({ avgDaily: avg == null ? null : Math.round(avg * 100) / 100, days: days.length }), { headers: { ...cors, "Cache-Control": "public, max-age=600" } });
+    }
     if (url.pathname === "/api/scanner-status") {
       // What the scanner feed heard today (signed, like /api/bcfy, with path "status").
       const want = env.BCFY_SECRET ? [...await hmac(String(env.BCFY_SECRET).trim(), "status")].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 32) : null;
@@ -2212,6 +2220,8 @@ const BCFY_COUNTY = { "7118-52170": "Guilford", "7118-52185": "Davie / Yadkin" }
 const COUNTY_BOX = { Forsyth: "-80.56,36.27,-80.02,35.95", Guilford: "-80.05,36.26,-79.53,35.90" };
 const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2" };
 const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
+// What Broadcastify charges per call read, worked out from the account: $5.39 for Dec 7–8, 2026 (≈4,700 calls).
+const BCFY_PER_CALL = 0.00115;
 const BCFY_DAILY_MAX = 2500;    // hard stop: calls read per day (≈ $1.50)
 const BCFY_MAX_PER_RUN = 8;     // transcriptions per 15-second check (Groq: 20 a minute per model, large-v3 then Turbo)
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
@@ -2359,6 +2369,7 @@ async function bcfyPollOnce(env) {
   const st = (await env.KV.get("bcfy", "json")) || {};
   let dirty = false;   // free KV plan allows ~1,000 saves a day, so only save when something changed
   if (st.day !== day) {
+    if (st.day && st.count) st.hist = Object.fromEntries(Object.entries({ ...(st.hist || {}), [st.day]: st.count }).slice(-30));   // calls read per day, for the cost line
     st.day = day; st.count = 0; st.byCh = {}; st.pos = {}; st.log = []; dirty = true;
     // Radio activity is kept 7 days, then deleted.
     for (let d = 8; d <= 12; d++) await env.KV.delete(`radiolog:${new Date(Date.now() - d * 86400000).toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`).catch(() => {});

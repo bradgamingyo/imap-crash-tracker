@@ -1055,6 +1055,12 @@ export default {
         x.units = (x.units || []).filter(u => u !== unit); if (x.src?.units) delete x.src.units[unit];
         const road = q("road") || null, mp = q("mp") ? +q("mp") : null;
         x.zones = road && mp != null ? x.zones.filter(z => !zonesAt(road, mp).includes(z) || zonesAt(x.road, x.mp).includes(z)) : x.zones;
+        const into = q("into") && cad.items.find(i => i.no === q("into"));
+        if (into) {
+          into.log = [...into.log, ...moved].sort((a, b) => a.at - b.at); into.upd = Math.max(into.upd, moved[moved.length - 1].at);
+          await env.KV.put("imapcad", JSON.stringify(cad));
+          return new Response(`moved ${moved.length} into #${into.no}; #${x.no} now ${x.log.length} entries, units ${x.units.join("/")}`);
+        }
         cad.seq++;
         const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
         const no = `${md}-${String(cad.seq).padStart(3, "0")}`;

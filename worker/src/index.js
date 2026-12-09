@@ -461,7 +461,7 @@ export default {
         return new Response(lines.join("\n"), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
       if (fmt === "text") {
-        const lines = [`CAD ${cad.day} seq ${cad.seq} items ${(cad.items || []).length} | radio count ${st.count} day ${st.day}`];
+        const lines = [`CAD ${cad.day} seq ${cad.seq} items ${(cad.items || []).length} | radio count ${st.count} day ${st.day} | by channel ${JSON.stringify(st.byCh || {})}`];
         for (const x of cad.items || []) {
           lines.push(`#${x.no} ${t(x.at)} type=${x.type} status=${x.status} units=${(x.units || []).join("/")} zones=${(x.zones || []).join("/")} loc=${x.road || "-"} ${x.dir || ""} ${x.mp ?? "-"} veh=${x.veh || "-"} log=${(x.log || []).length}`);
           for (const l of x.log || []) lines.push(`   ${t(l.at)} [${l.status || ""}] ${l.text}`);
@@ -1797,7 +1797,7 @@ async function bcfyPollOnce(env) {
   const st = (await env.KV.get("bcfy", "json")) || {};
   let dirty = false;   // free KV plan allows ~1,000 saves a day, so only save when something changed
   if (st.day !== day) {
-    st.day = day; st.count = 0; st.pos = {}; st.log = []; dirty = true;
+    st.day = day; st.count = 0; st.byCh = {}; st.pos = {}; st.log = []; dirty = true;
     // Radio activity is kept 7 days, then deleted.
     for (let d = 8; d <= 12; d++) await env.KV.delete(`radiolog:${new Date(Date.now() - d * 86400000).toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`).catch(() => {});
   }
@@ -1827,6 +1827,9 @@ async function bcfyPollOnce(env) {
   }
   calls.sort((a, b) => a.ts - b.ts);
   st.count += calls.length;
+  // Calls read per channel today (what Broadcastify bills), for the cost breakdown.
+  st.byCh ||= {};
+  for (const c of calls) st.byCh[c.groupId] = (st.byCh[c.groupId] || 0) + 1;
   const found = [], followups = [], notes = [], rlog = [];
   // Every clip goes into a saved queue first and leaves only once it's transcribed (or after 4 failed
   // tries / too long a wait, which is recorded). Clips over this check's limit wait for the next check.

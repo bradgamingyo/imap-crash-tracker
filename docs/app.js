@@ -307,7 +307,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       disabled: inArea.filter(c => c.kind === "disabled").length,
       hazard: inArea.filter(c => ["debris", "slow", "camera"].includes(c.kind)).length,
     };
-    $("homeTiles").innerHTML = tile(homeCounts.mine, "On my route", "red") + tile(homeCounts.maybe, "Maybe on route", "orange") + tile(homeCounts.crash, "Crashes in area", "red")
+    if ($("homeTiles")) $("homeTiles").innerHTML = tile(homeCounts.mine, "On my route", "red") + tile(homeCounts.maybe, "Maybe on route", "orange") + tile(homeCounts.crash, "Crashes in area", "red")
       + tile(homeCounts.disabled, "Disabled vehicles", "orange") + tile(homeCounts.hazard, "Hazards &amp; slowdowns", "orange") + tile(homeCad.unas ?? "–", "Unassigned CAD", "orange", "cad");
     $("heroMeta").innerHTML = [data.stale ? `<span class="badge orange">Not live</span>` : `<span class="badge green"><span class="dot live"></span>Live</span>`,
       fatalNear.length ? `<span class="badge solid-red">Serious incident nearby</span>` : "", mine.some(c => c.closed) ? `<span class="badge red">Lanes closed</span>` : ""].join("");

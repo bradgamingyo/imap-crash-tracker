@@ -3202,7 +3202,10 @@ async function cadAdd(env, notes) {
     if (!L.veh && !item.veh && n.veh) { item.veh = n.veh; item.src.veh = n.at; }
     if (!L.loc && item.mp == null && n.mp != null) { Object.assign(item, { road: n.road, dir: n.dir, mp: n.mp }); item.src.loc = n.at; }
     else if (!L.loc && !item.road && n.road) { item.road = n.road; item.dir = item.dir || n.dir; item.src.loc = n.at; }
-    if (!L.units) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
+    // A unit known only from its radio ID (nothing spoken) talking on another unit's call is helping or relaying,
+    // not assigned: the transmission goes on the call, the unit isn't added to it.
+    const relay = n.ridUnit && (item.units || []).length && !item.units.includes(n.ridUnit);
+    if (!L.units && !relay) for (const u of n.units) if (!(item.units || []).includes(u)) { item.units = [...(item.units || []), u]; (item.src.units ||= {})[u] = n.at; }
     if (n.offDuty && !L.units) item.unitCheck = n.offDuty;
     for (const z of n.zones) if (!item.zones.includes(z)) item.zones.push(z);
     const pl = plateIn(n.text);

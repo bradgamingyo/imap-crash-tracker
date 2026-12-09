@@ -692,7 +692,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   const cadClosed = x => /^(clear|completed|cancelled|closed)$/i.test(x.status || "");
   // One shared player for every call card (dozens of <audio> players froze phones, iPhones especially).
   const cadAu = new Audio(); cadAu.preload = "none";
-  const auBtns = () => document.querySelectorAll("#cadList .aplay").forEach(b => { const on = b.dataset.au === cadAu.dataset.url && !cadAu.paused; b.classList.toggle("on", on); b.textContent = on ? "⏸ Stop" : "▶ Play"; });
+  const auBtns = () => document.querySelectorAll("#cadList .aplay").forEach(b => { const on = b.dataset.au === cadAu.dataset.url && !cadAu.paused; b.classList.toggle("on", on); b.textContent = on ? "⏸" : "▶"; });
   for (const ev of ["play", "pause", "ended"]) cadAu.addEventListener(ev, auBtns);
   document.addEventListener("click", e => {
     const b = e.target.closest?.(".aplay"); if (!b) return;
@@ -915,6 +915,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   }
   $("cadQ").addEventListener("input", () => { clearTimeout(cadQT); cadQT = setTimeout(cadSearch, 450); });
   $("cadDays").addEventListener("change", cadSearch);
+  $("cadSearchBtn").addEventListener("click", () => {
+    const f = $("cadSearch"); f.hidden = !f.hidden;
+    if (!f.hidden) $("cadQ").focus(); else if ($("cadQ").value) { $("cadQ").value = ""; cadSearch(); }
+  });
   $("cadSearch").addEventListener("submit", e => { e.preventDefault(); clearTimeout(cadQT); cadSearch(); $("cadQ").blur(); });
   document.addEventListener("click", e => { if (e.target.id === "cadQClear") { $("cadQ").value = ""; cadSearch(); } });
 
@@ -960,7 +964,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const from = at => at ? `<span class="srcl">↳ from <a href="#tx-${at}">${esc(tm(at))} transmission</a></span>` : "";
     const edited = f => L[f] ? `<span class="edited">✎ corrected by hand</span>` : "";
     const st = String(x.status || "Dispatched"), cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
-    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED", Closed: "CLOSED – INACTIVE" }[st] || st.toUpperCase();
+    const label = { "On scene": "ON SCENE", Completed: "COMPLETED", Clear: "CLEARED", Closed: "CLOSED" }[st] || st.toUpperCase();
     const zones = (x.zones || []).map(z => zoneName(ALL_ROUTES.find(r => r.id === z) || {}) || z);
     const where = x.road ? [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : "mile marker not given"].filter(Boolean).join(" · ") : x.mp != null ? `MM ${x.mp} · road not given` : "Location not given";
     const today = !c.day || c.day === new Date().toLocaleDateString("en-CA");
@@ -1000,6 +1004,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       <div class="dtype">${esc(String(x.type || "Call").toUpperCase())}${edited("type")}</div>
       <div class="chips" style="display:flex;gap:5px;flex-wrap:wrap">${x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : ""}${!(x.units || []).length ? `<span class="chip unas">Unassigned</span>` : ""}</div>
       <div class="srcbadge"><span class="badge blue">📻 Created automatically from IMAP radio</span>${(x.audit || []).length ? `<span class="badge orange">Corrected by hand</span>` : ""}</div>
+      ${today && !cadClosed(x) && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear big" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}
       ${today ? `<div class="btnrow"><button type="button" id="cadEditBtn">${c.editing ? "Cancel editing" : "✎ Correct this call"}</button>${supKey ? `<button type="button" class="sendbtn" data-send-cad="${esc(x.no)}">📣 Send to zones</button>` : ""}</div>` : ""}
       ${edit}
       <h3>Location</h3>
@@ -1072,9 +1077,9 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const r = j.radio || {};
     const ago = s => { if (!s) return "never"; const m = Math.round((Date.now() / 1000 - s) / 60); return m < 1 ? "just now" : m < 60 ? `${m} min ago` : `${Math.floor(m / 60)} h ${m % 60} min ago`; };
     const fresh = r.lastCheck && Date.now() / 1000 - r.lastCheck < 120;
-    $("cadRadio").innerHTML = !r.onShift ? `<span class="warn">● Radio off shift (weekdays 5:30 AM–9:30 PM)</span>`
-      : `<span class="${fresh ? "ok" : "bad"}">● Radio ${fresh ? "connected" : "not checking"}</span><span>Last transcription ${esc(ago(r.lastText))}</span>`
-        + `<span${r.waiting ? ' class="warn"' : ""}>${r.waiting || 0} waiting</span><span${r.review ? ' class="warn"' : ""}>${r.review || 0} to review</span>`;
+    const up = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    $("cadRadio").innerHTML = !r.onShift ? `<span class="warn"><span class="dot"></span>Radio off shift</span><span>Updated ${up}</span>`
+      : `<span class="${fresh ? "ok" : "bad"}"><span class="dot${fresh ? " live" : ""}"></span>${fresh ? "Listening" : "Radio down"}</span><span>Heard ${esc(ago(r.lastText))}</span>${r.review ? `<span class="warn">${r.review} to review</span>` : ""}<span>Updated ${up}</span>`;
     document.querySelectorAll("#cadTabs [data-ct]").forEach(b => { const n = sets[b.dataset.ct]?.length; b.querySelector("i").textContent = b.dataset.ct === "mine" && !myU ? "" : n ? `(${n})` : ""; });
     const list = sets[cadView] || open;
     $("cadUnitBar").hidden = cadView !== "hist";
@@ -1117,6 +1122,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const r = await fetch(`${API_BASE}/api/cad-clear`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ no: b.dataset.cadclear, by }) });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `error ${r.status}`);
     } catch (err) { b.disabled = false; b.classList.remove("confirm"); b.textContent = `Couldn't clear (${String(err?.message || "no connection").slice(0, 40)}) — try again`; return; }
+    if (!$("cadDetail").hidden) { b.textContent = "✓ Cleared"; cadDetailLoad(); }
     loadCad();
   });
   document.addEventListener("toggle", e => { const d = e.target; if (d.classList?.contains("cad")) { if (d.open) cadOpen.add(d.dataset.no); else cadOpen.delete(d.dataset.no); } }, true);
@@ -1128,26 +1134,21 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     let st = String(x.status || "Dispatched");
     if (st === "Dispatched" && Date.now() / 1000 - x.at < 120 && (x.log || []).length <= 2) st = "New";
     const cls = "st-" + st.toLowerCase().replace(/\s+/g, "");
-    const label = { "On scene": "ARRIVED · ON SCENE", Completed: "ASSIGNMENT COMPLETED", Clear: "CLEARED", Closed: "CLOSED – INACTIVE" }[st] || st.toUpperCase();
+    const label = { "On scene": "ON SCENE", Completed: "COMPLETED", Clear: "CLEARED", Closed: "CLOSED" }[st] || st.toUpperCase();
     const last = (x.log || [])[x.log.length - 1] || {};
     const okUrl = u => /^https:\/\/calls\.broadcastify\.com\/[^\s"'<>]+$/.test(u || "") ? u : "";
     const main = okUrl(last.url);
     const units = (x.units || []);
-    const chips = [x.origin === "self" ? `<span class="chip self">Self-dispatched</span>` : x.origin === "dispatched" ? `<span class="chip disp">Dispatched</span>` : "",
-      myU && units.includes(myU) ? `<span class="chip mine">Assigned to you</span>` : "", !units.length ? `<span class="chip unas">Unassigned</span>` : ""].join("");
-    return `<div class="cadi ${cls}"><details class="cad ${cls}" data-no="${esc(x.no)}" data-day="${esc(x.day || "")}"${cadOpen.has(x.no) ? " open" : ""}><summary>
-      <div class="r1"><span>#${esc(x.no)} · ${esc(t(x.at))}</span><span class="cst">${esc(label)}</span></div>
-      <div class="r2">${esc(String(x.type || "Call").toUpperCase())}</div>
-      ${chips ? `<div class="chips">${chips}</div>` : ""}
-      <div class="r3">📍 ${esc(where)}</div>
-      <div class="meta"><span>🚚 ${units.length ? units.map(u => `P-${esc(u)}`).join(", ") : "No unit yet"}</span><span>🗺 ${zones.length ? esc(zones.join(", ")) : "Zone unknown"}</span>${x.veh ? `<span>🚗 ${esc(x.veh)}</span>` : ""}</div>
-      ${x.unitCheck ? `<div class="meta" style="color:#fbbf24">⚠ ${esc(x.unitCheck)}</div>` : ""}
-      ${x.plate?.plate ? `<div class="meta"><span>🔖 10-28: <b style="color:#fff;letter-spacing:.06em">${esc([x.plate.state, x.plate.plate].filter(Boolean).join(" "))}</b></span></div>` : ""}
-      ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
-      ${x.outcome ? `<div class="meta" style="color:#86efac">✔ ${esc(x.outcome)}</div>` : ""}
-      ${x.autoClosed ? `<div class="meta" style="color:#fbbf24">⏱ Closed due to inactivity${x.autoClosed.why ? ` — AI: ${esc(x.autoClosed.why)}` : ""}</div>` : ""}
-      <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>
-    </summary></details>${!/^(clear|completed|cancelled|closed)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><button type="button" class="aplay${cadAu.dataset.url === main && !cadAu.paused ? " on" : ""}" data-au="${esc(main)}">${cadAu.dataset.url === main && !cadAu.paused ? "⏸ Stop" : "▶ Play"}</button><span>${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span></div>` : ""}</div>`;
+    const mineU = myU && units.includes(myU);
+    const playing = cadAu.dataset.url === main && !cadAu.paused;
+    const warn = x.unitCheck ? x.unitCheck : x.autoClosed ? "Closed due to inactivity" : "";
+    // Phone-friendly card: what, where, who, when. Everything else is on the call's own page.
+    return `<div class="cadi ${cls}${mineU ? " mine" : ""}"><details class="cad ${cls}" data-no="${esc(x.no)}" data-day="${esc(x.day || "")}"><summary>
+      <div class="c1"><b>${esc(x.type || "Call")}</b><span class="cst">${esc(label)}</span></div>
+      <div class="c2">${esc(where)}</div>
+      <div class="c3"><span class="${units.length ? (mineU ? "you" : "") : "unas"}">${units.length ? units.map(u => `P-${esc(u)}`).join(", ") + (mineU ? " (you)" : "") : "Unassigned"}</span><span>${esc(t(x.upd || x.at))}</span><span>#${esc(x.no)}</span>${x.origin === "self" ? "<span>Self</span>" : ""}</div>
+      ${warn ? `<div class="c4">⚠ ${esc(warn)}</div>` : ""}
+    </summary></details>${main ? `<button type="button" class="aplay${playing ? " on" : ""}" data-au="${esc(main)}" aria-label="Play latest radio">${playing ? "⏸" : "▶"}</button>` : ""}</div>`;
   }
   function noteHtml(n) {
     const when = new Date(n.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

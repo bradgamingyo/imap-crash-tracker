@@ -2570,7 +2570,7 @@ async function radioLogAdd(env, rows) {
 //   "378 to Triad" / "378, Triad"  → the unit is calling Triad              = SELF-DISPATCHED
 //   "Triad, 378, go ahead"         → Triad answering a unit that called in  = SELF-DISPATCHED
 // "Triad" is often mis-transcribed ("try it", "tribe", "Tryant", "Strat", "tried").
-const TRIAD_W = "(?:triad|tri-?ad|try\\s*it|tribe|tryant|strat|tried|trying|try\\s*ad)";
+const TRIAD_W = "(?:triad|tri-?ad|try\\s*it|tribe|tryant|strat|tried|trying|try\\s*ad|detroit)";
 const UNIT_W = "(?:p\\s*-?\\s*)?(3[5-9]\\d|400)";
 const CALL_DISPATCH_RE = new RegExp(`^\\W*${TRIAD_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${UNIT_W}\\b(?!\\W*(?:go ahead|go))`, "i");
 const CALL_ANSWER_RE = new RegExp(`^\\W*${TRIAD_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${UNIT_W}\\W+go\\b`, "i");
@@ -2620,7 +2620,10 @@ async function radioIds(env, notes, extra = []) {
 // straight after "unit, Triad" / "unit to Triad" / "Triad to unit" whose last two digits are a 10-code is that 10-code.
 const TEN_NUMS = new Set([4, 7, 8, 17, 22, 23, 24, 28, 41, 42, ...CODE_TYPE.map(([n]) => n)]);
 function fixImapCodes(text) {
-  return String(text || "").replace(/^(\s*(?:P-?)?(?:3[5-9]\d|400)(?:,| to)\s*Triad[,.]?\s+|\s*Triad(?:,| to)\s*(?:P-?)?(?:3[5-9]\d|400)[,.]?\s+)2-?(\d\d)\b/i,
+  return String(text || "")
+    // "3-9, 4-Triad" → "394, Triad"
+    .replace(/^(\W*)3\s*-\s*(\d)\s*,?\s*-?\s*(\d)\s*-?\s*,?\s*(?=triad|detroit|try\s*it)/i, (m, a, b, c) => `${a}3${b}${c}, `)
+    .replace(/^(\s*(?:P-?)?(?:3[5-9]\d|400)(?:,| to)\s*Triad[,.]?\s+|\s*Triad(?:,| to)\s*(?:P-?)?(?:3[5-9]\d|400)[,.]?\s+)2-?(\d\d)\b/i,
     (m, head, nn) => TEN_NUMS.has(+nn) ? `${head}10-${nn}` : m);
 }
 // "I'll be out with 385", "assisting 385", "backing up P-385", "10-76 to 385": units this one is joining.
@@ -2691,7 +2694,8 @@ async function cadAdd(env, notes) {
     // The reply in the same exchange repeats the caller's number ("386 to Triad" … "Triad, 386, go ahead").
     // When Whisper hears the reply's number differently (386 → "362"), keep the number from the opening call
     // instead of switching units mid-conversation.
-    if (op && cad.caller?.form && cad.caller.form !== op.form && n.at - cad.caller.at <= 20 && n.at >= cad.caller.at && op.unit !== cad.caller.u) {
+    // Only Triad's reply gets this treatment — a unit saying its own number ("378, Triad") is a new caller.
+    if (op && op.form === "triad" && cad.caller?.form === "unit" && n.at - cad.caller.at <= 20 && n.at >= cad.caller.at && op.unit !== cad.caller.u) {
       n.units = n.units.filter(u => u !== op.unit);
       n.echoFix = `reply heard as ${op.unit}; kept ${cad.caller.u} from the opening call`;
       op.unit = cad.caller.u; op.origin = cad.caller.origin;
@@ -2769,6 +2773,11 @@ async function cadAdd(env, notes) {
       // Info for a unit whose call just closed (within 20 minutes) goes on that call.
       const late = n.units.length ? cad.items.filter(x => (x.units || []).some(u => n.units.includes(u)) && n.at - x.upd < 1200).sort((a, b) => b.upd - a.upd)[0] : null;
       if (late && !(freshCall && n.mp != null) && (n.veh || plateIn(n.text) || cadOutcome(n.text) || status || n.kind === "info" || n.kind === "status")) { attach(late, n, entry, `unit ${n.units[0]}'s latest call`); continue; }
+      // Just the call-up ("387, Triad." / "Triad, 387, go ahead." / "Triad to P-369."): the call itself comes next.
+      const words = n.text.trim().split(/\s+/).length;
+      const callUp = words <= 7 && !n.type && !codes.some(c => c !== 4) && n.mp == null && !n.veh
+        && (op || /^\W*go ahead\W+(?:p\s*-?\s*)?\d{3}\W*$/i.test(n.text) || /^\W*(?:p\s*-?\s*)?\d{3}\W+go ahead\W*$/i.test(n.text));
+      if (callUp) { n.result = { status: "chatter", note: "call-up — the call itself comes in the next transmission" }; continue; }
       const callish = n.type || codes.length || n.mp != null || n.veh || ["dispatch", "self_report", "status"].includes(n.kind);
       n.result = { status: callish ? "review" : "chatter", note: callish ? "not sure which call this belongs to — not made into a new call" : "no call type, 10-code, location or vehicle heard" };
       continue;
@@ -2776,7 +2785,10 @@ async function cadAdd(env, notes) {
     cad.seq++;
     cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
     n.result = { status: "new", no: cad.lastNo, note: (n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "")) === "self" ? "self-dispatched" : n.opener === "dispatched" || n.kind === "dispatch" ? "dispatched" : "" };
-    if (pend) cad.pend = null;
+    if (pend) {   // the call-up goes on this new call only (not also on whatever call it was parked on)
+      cad.pend = null;
+      for (const x of cad.items) if (x.log.some(l => l.at === pend.entry.at && l.text === pend.entry.text)) x.log = x.log.filter(l => !(l.at === pend.entry.at && l.text === pend.entry.text));
+    }
     cad.items.push({ no: cad.lastNo, at: pend ? pend.at : n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
       road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: pend ? [pend.entry, entry] : [entry],
       origin: n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : ""),

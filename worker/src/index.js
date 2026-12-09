@@ -469,6 +469,22 @@ export default {
         return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
+      if (fmt === "ridbackfill") {
+        // One-off: learn radio IDs from a day's radio log (the ID is the last part of each clip's id).
+        const d = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+        const list = (await env.KV.get(`radiolog:${d}`, "json")) || [];
+        const ridOf = r => r.rid ?? (String(r.id || "").match(/^7118-51830-\d+-(\d+)$/) || [])[1] ?? null;
+        const withRid = list.filter(r => ridOf(r));
+        const extra = [], notes = [];
+        for (const r of withRid) {
+          if (r.status === "skipped") { const us = imapNote({ ts: r.at }, r.text || "").units; if (us.length === 1) extra.push({ rid: ridOf(r), unit: us[0], at: r.at }); }
+          else notes.push({ text: r.text || "", rid: ridOf(r), at: r.at, units: ["x"] });   // units filled: learn only, don't assign
+        }
+        await radioIds(env, notes, extra);
+        const rids = (await env.KV.get("radioids", "json")) || {};
+        return new Response(`log ${list.length} · with radio ID ${withRid.length} · distinct IDs ${new Set(withRid.map(ridOf)).size} · check-ins used ${extra.length} · radios now known ${Object.keys(rids).length}\nsample ids: ${list.slice(0, 5).map(r => r.id).join(" ")}`,
+          { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      }
       if (fmt === "radioids") {
         // What the app has learned: each driver's radios (and Triad's consoles).
         const rids = (await env.KV.get("radioids", "json")) || {};

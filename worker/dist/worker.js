@@ -1031,6 +1031,18 @@ export default {
         return new Response(["--- false-hit rules ---", ...L.rules, "--- recent false-hit reports ---", ...fl, "--- hits ---"].join("\n") + "\n" + hits.slice(-12).map(h => `${t(h.Reported)} ${h.pending ? "PENDING" : "SHOWN"} night=${!!h.night} verified=${!!h.verified} seen2=${!!h.seen2} inLane=${!!h.inLane} | ${h.camName} | ${h.RoadwayName} ${h.DirectionOfTravel || ""} | ${h.Description} | spot=${h.spot || ""} | img=${h.camImg} | id=${h.ID}`).join("\n") + "\ncleared: " + JSON.stringify(cl).slice(0, 600),
           { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
       }
+      if (fmt === "cadfix") {
+        // One-off repair: re-read a call's transmissions with fixImapCodes and set its type from them.
+        const cad = (await env.KV.get("imapcad", "json")) || {};
+        const x = (cad.items || []).find(i => i.no === url.searchParams.get("no"));
+        if (!x) return new Response("no such call", { status: 400 });
+        for (const l of x.log) { l.text = fixImapCodes(l.text); l.codes = cadCodes(l.text); }
+        x.codes = [...new Set(x.log.flatMap(l => l.codes || []))];
+        const ty = x.log.map(l => cadType(l.text)).find(Boolean);
+        if (ty) x.type = ty;
+        await env.KV.put("imapcad", JSON.stringify(cad));
+        return new Response(`#${x.no} type=${x.type} codes=${x.codes.join(",")} first="${x.log[0]?.text}"`);
+      }
       if (fmt === "cadsplit") {
         // One-off repair: move a call's transmissions from time `from` on into a new call for `unit` at road/dir/mp.
         const q = k => url.searchParams.get(k) || "";
@@ -2524,7 +2536,7 @@ async function bcfyPollOnce(env) {
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
     for (const { c, bytes } of clips) {
-      try { texts.set(c, await groqTranscribe(env, bytes, c.url, isImap(c) ? imapPrompt : SCAN_PROMPT)); }
+      try { const tx = await groqTranscribe(env, bytes, c.url, isImap(c) ? imapPrompt : SCAN_PROMPT); texts.set(c, isImap(c) ? fixImapCodes(tx) : tx); }
       catch (e) {
         c.err = `groq ${String(e?.message || e).slice(0, 60)}`;
         st.log = [`${new Date().toISOString()} groq ${String(e?.message || e).slice(0, 160)}`, ...(st.log || [])].slice(0, 10); dirty = true;
@@ -3143,6 +3155,13 @@ async function radioIds(env, notes, extra = []) {
   // Radios not heard in 90 days are forgotten.
   for (const [k, e] of Object.entries(rids)) if (Date.now() / 1000 - (e.last || 0) > 90 * 86400) { delete rids[k]; changed = true; }
   if (changed) await env.KV.put("radioids", JSON.stringify(rids));
+}
+// Whisper often writes "ten sixty-three" right after the call-up as "263" ("385, Triad, 263."). A 2xx number
+// straight after "unit, Triad" / "unit to Triad" / "Triad to unit" whose last two digits are a 10-code is that 10-code.
+const TEN_NUMS = new Set([4, 7, 8, 17, 22, 23, 24, 28, 41, 42, ...CODE_TYPE.map(([n]) => n)]);
+function fixImapCodes(text) {
+  return String(text || "").replace(/^(\s*(?:P-?)?(?:3[5-9]\d|400)(?:,| to)\s*Triad[,.]?\s+|\s*Triad(?:,| to)\s*(?:P-?)?(?:3[5-9]\d|400)[,.]?\s+)2-?(\d\d)\b/i,
+    (m, head, nn) => TEN_NUMS.has(+nn) ? `${head}10-${nn}` : m);
 }
 function imapOpener(text) {
   const t = String(text || "").trim();

@@ -2634,11 +2634,15 @@ async function cadAdd(env, notes) {
     const codes = cadCodes(n.text);
     const status = cadStatus(n.text) || n.ai?.status || "";
     const entry = { at: n.at, text: n.text, url: n.url, status, codes, ...(n.ai ? { ai: n.ai } : {}) };
+    if (op && op.origin === "self") cad.pend = { u: op.unit, at: n.at, entry };   // a unit calling in: its next words may start the call
     const lastNo = cad.items.find(x => x.no === cad.lastNo);
     const recent = x => x && n.at - x.upd <= 90 && n.at >= x.upd - 5;
     // 1. The AI tied it to an open call (same conversation or same unit), and nothing contradicts that.
+    // A unit that just opened its own exchange ("385, Triad") is starting something of its own: it doesn't
+    // join a call that's only for other units.
+    const otherUnits = x => n.opener && n.units.length && (x.units || []).length && !n.units.some(u => x.units.includes(u));
     const byAi = n.match ? cad.items.find(x => x.no === n.match && x.status !== "Cancelled" && n.at - x.upd < 3 * 3600) : null;
-    if (byAi && !far(byAi, n) && !(n.units.length && byAi.units?.length && !n.units.some(u => byAi.units.includes(u)) && n.type && rank(n.type) < 99 && byAi.type !== n.type)) {
+    if (byAi && !far(byAi, n) && !otherUnits(byAi) && !(n.units.length && byAi.units?.length && !n.units.some(u => byAi.units.includes(u)) && n.type && rank(n.type) < 99 && byAi.type !== n.type)) {
       attach(byAi, n, entry, `matched by AI (${Math.round((n.ai?.confidence ?? 0) * 100)}% sure)`); continue;
     }
     if (!n.kind && IMAP_CHATTER_RE.test(n.text) && !cadType(n.text)) n.kind = "chatter";   // no AI reading: the obvious chatter
@@ -2666,13 +2670,15 @@ async function cadAdd(env, notes) {
     // Same spot as any open call (another unit on the same wreck): one call, not two.
     if (!item && n.mp != null) { item = cad.items.find(x => !CAD_CLOSED.has(x.status) && near(x) && n.at - x.upd < 3600); why = "same location as this open call"; }
     // 4. Same conversation: a location or vehicle given right after a unit called in (within 90 s).
-    if (!item && recent(lastNo) && !far(lastNo, n) && (!n.type || !n.units.length || n.units.some(u => (lastNo.units || []).includes(u)))) { item = lastNo; why = "said right after this call (within 90 s)"; }
+    if (!item && recent(lastNo) && !far(lastNo, n) && !otherUnits(lastNo) && (!n.type || !n.units.length || n.units.some(u => (lastNo.units || []).includes(u)))) { item = lastNo; why = "said right after this call (within 90 s)"; }
     if (item) { attach(item, n, entry, why); continue; }
     // 5. A new call only when it clearly starts one: an opening exchange or a sure AI reading that gives a call type,
     //    or a call type with a location. Anything less isn't made into a call (it goes to review) —
     //    a missing call can be added by hand; duplicates were the bigger problem.
     const conf = n.ai?.confidence ?? 0;
+    const pend = cad.pend && cad.pend.entry !== entry && cad.pend.at <= n.at && n.units.includes(cad.pend.u) && n.at - cad.pend.at <= 120 ? cad.pend : null;
     const starts = (n.opener && (n.type || codes.length)) || (n.type && n.mp != null)
+      || (n.opener === "self" && n.mp != null && n.units.length)   // "385, Triad" … "Eastbound 201, left shoulder"
       || (["dispatch", "self_report"].includes(n.kind) && conf >= 0.7 && (n.type || n.mp != null));
     if (!starts) {
       // Info for a unit whose call just closed (within 20 minutes) goes on that call.
@@ -2685,8 +2691,9 @@ async function cadAdd(env, notes) {
     cad.seq++;
     cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
     n.result = { status: "new", no: cad.lastNo, note: (n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "")) === "self" ? "self-dispatched" : n.opener === "dispatched" || n.kind === "dispatch" ? "dispatched" : "" };
-    cad.items.push({ no: cad.lastNo, at: n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
-      road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: [entry],
+    if (pend) cad.pend = null;
+    cad.items.push({ no: cad.lastNo, at: pend ? pend.at : n.at, upd: n.at, zones: n.zones, units: n.units, type: n.type || "Call", codes,
+      road: n.road, dir: n.dir, mp: n.mp, veh: n.veh, status: status || "Dispatched", log: pend ? [pend.entry, entry] : [entry],
       origin: n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : ""),
       ...(n.offDuty ? { unitCheck: n.offDuty } : {}),
       ...(cadOutcome(n.text) ? { outcome: cadOutcome(n.text) } : {}), ...(plateIn(n.text) ? { plate: plateIn(n.text) } : {}),

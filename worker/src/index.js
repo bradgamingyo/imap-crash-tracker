@@ -2533,9 +2533,11 @@ function ridUnit(rids, rid, at) {
   const e = rids[String(rid)]; if (!e) return null;
   const c = e.c || {};
   if (c[SHARED_TRUCK.am] && c[SHARED_TRUCK.pm]) return etMinutes(at) < 13 * 60 + 30 ? SHARED_TRUCK.am : SHARED_TRUCK.pm;   // the shared truck radio
+  if ((c.Triad || 0) >= 3) return "Triad";   // a TMC console: never a driver, even when a unit number gets misheard on it
   const tot = Object.values(c).reduce((a, b) => a + b, 0);
   const [u, n] = Object.entries(c).sort((a, b) => b[1] - a[1])[0] || [];
-  return u && n >= 2 && n / tot >= 0.8 ? u : null;   // sure only after 2 self-IDs, and 80% of them the same unit
+  // Sure after 2 self-IDs that are all the same unit, or 3+ with 70% the same (a misheard number now and then).
+  return u && n >= 2 && (n === tot || (n >= 3 && n / tot >= 0.7)) ? u : null;
 }
 async function radioIds(env, notes, extra = []) {
   const rids = (await env.KV.get("radioids", "json")) || {};

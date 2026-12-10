@@ -937,13 +937,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       sel.value = order.some(u => (u || "none") === keep) ? keep : "";
       cadUnitPick = sel.value;
       const show = cadUnitPick ? order.filter(u => (u || "none") === cadUnitPick) : order;
-      // Long days: draw the first 40 cards, the rest on "Show more".
-      let left = cadHistMax, more = 0;
-      const html = show.map(u => {
-        const calls = by.get(u), part = calls.slice(0, Math.max(0, left));
-        left -= part.length; more += calls.length - part.length;
-        return part.length ? `<div class="cgroup">${u ? `P-${esc(u)}${u === myU ? " · you" : ""}` : "No unit heard"} <i>${calls.length} call${calls.length === 1 ? "" : "s"}</i></div>` + part.map(x => cadHtml(x, myU)).join("") : "";
-      }).join("");
+      // Most recently cleared first (one list; the unit picker above narrows it to one unit's calls).
+      const CLOSED = ["Clear", "Completed", "Cancelled"];
+      const clearedAt = x => Math.max(0, ...(x.log || []).filter(l => CLOSED.includes(l.status)).map(l => l.at), x.autoClosed?.at || 0) || x.upd || x.at;
+      const pick = cadUnitPick ? list.filter(x => cadUnitPick === "none" ? !(x.units || []).length : (x.units || []).includes(cadUnitPick)) : list;
+      const sorted = [...pick].sort((a, b) => clearedAt(b) - clearedAt(a));
+      const more = Math.max(0, sorted.length - cadHistMax);
+      const html = sorted.slice(0, cadHistMax).map(x => cadHtml(x, myU)).join("");
       $("cadList").innerHTML = list.length ? html + (more ? `<button type="button" class="cadmore" id="cadMore">Show ${Math.min(more, 40)} more of ${more}</button>` : "") : `<div class="cadempty">No completed calls yet today.</div>`;
       return;
     }

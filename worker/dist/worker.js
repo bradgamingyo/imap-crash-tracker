@@ -2638,9 +2638,8 @@ async function bcfyPollOnce(env) {
   // Broadcastify takes up to 5 channels per request, so channels go in groups of 5, each with its own position.
   if (st.pos.last && !st.pos.c0) st.pos = { c0: st.pos.last };   // from before there were two groups
   const calls = [];
-  // 1:25–1:35 PM: shift change (everyone clocking in / out on IMAP) — IMAP channels aren't read, so not billed.
-  const etMin = (d => d.getHours() * 60 + d.getMinutes())(new Date(new Date().toLocaleString("en-US", { timeZone: "America/New_York" })));
-  const groups = BCFY_GROUPS.filter(g => !(IMAP_DISPATCH.has(g) && etMin >= 13 * 60 + 25 && etMin < 13 * 60 + 35));
+  // All channels, all scan hours (the 1:25–1:35 PM shift-change skip was removed 12/10: clock-ins feed the unit status board).
+  const groups = BCFY_GROUPS;
   for (let k = 0; k * 5 < groups.length; k++) {
     const key = `c${k}`, last = st.pos[key];
     const posOk = last && now - last < 7200;

@@ -3202,6 +3202,7 @@ async function imapAi(env, notes) {
     "unit_status: what this transmission says about the SPEAKING unit's own status, only if it actually says it: 'available' (10-8, in service, clear), 'on_call' (en route / on scene / taking or reporting a call), " +
     "'lunch_start' (going to lunch / 10-7 for lunch), 'lunch_end' (back from lunch), 'out_of_service' (10-7 not for lunch, truck down), 'on_duty' (10-41, clocking in), 'off_duty' (10-42, clocking out), or '' if it doesn't say. " +
     "Never infer a status from silence or from time passing. " +
+    "A unit calling out that it is on or got a call ('378 Triad I got a 10-82', 'show me on a 10-78') is ON SCENE at that call (status 'On scene', unit_status 'on_call'); only Triad/STOC sending a unit somewhere is a dispatch. " +
     "Answer only with JSON: {\"items\": [{\"i\": 0, \"fixes\": [], \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"unit_status\": \"\", \"confidence\": 0.0}, ...]}";
   const user = JSON.stringify({ units_on_duty_today: notes[0]?.onduty || undefined, open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text, radio_id_owner: owner(n) || undefined })) });
   let items = null;

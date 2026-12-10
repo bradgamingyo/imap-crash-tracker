@@ -3056,7 +3056,7 @@ const CAD_TYPES = [
   ["Crash", /\b(?:10[\s-]?50|1050|crash|wreck|collision|mva|accident|rollover)\b/i],
   ["Debris", /\b(?:debris|object|ladder|mattress|tire in (?:the )?(?:road|lane)|load (?:spill|shift)|spill)\b/i],
   ["Disabled vehicle", /\b(?:disabled|stalled|broke(?:n)? down|flat(?: tire)?|out of gas|no gas|jump|won'?t start|overheat\w*|abandoned|unoccupied|on the (?:right|left) shoulder)\b/i],
-  ["Traffic control", /\b(?:traffic control|lane closure|close (?:the )?lane|block(?:ing)? (?:a |the )?lane|shift|queue)\b/i],
+  ["Traffic control", /\b(?:traffic control|lane closure|close (?:the )?lane|block(?:ing)? (?:a |the )?lane|(?:lane|traffic) shift|queue)\b/i],   // not "shift change"
   ["Motorist assist", /\b(?:assist|motorist|stranded|pedestrian|walking)\b/i],
 ];
 const cadStatus = t => {
@@ -3684,9 +3684,12 @@ async function cadAdd(env, notes) {
     //    a missing call can be added by hand; duplicates were the bigger problem.
     const conf = n.ai?.confidence ?? 0;
     const pend = cad.pend && cad.pend.entry !== entry && cad.pend.at <= n.at && n.units.includes(cad.pend.u) && n.at - cad.pend.at <= 120 ? cad.pend : null;
-    const starts = (n.opener && (n.type || codes.length)) || (n.type && n.mp != null)
+    // A plain-word call type with no 10-code and no location isn't enough when the AI is sure it's just talk
+    // ("395, Triad, can I get a shift change" read "shift" as Traffic control).
+    const aiSaysTalk = n.ai?.kind === "chatter" && conf >= 0.7 && !codes.length && n.mp == null;
+    const starts = !aiSaysTalk && ((n.opener && (n.type || codes.length)) || (n.type && n.mp != null)
       || (n.opener === "self" && n.mp != null && n.units.length)   // "385, Triad" … "Eastbound 201, left shoulder"
-      || (["dispatch", "self_report"].includes(n.kind) && conf >= 0.7 && (n.type || n.mp != null));
+      || (["dispatch", "self_report"].includes(n.kind) && conf >= 0.7 && (n.type || n.mp != null)));
     if (!starts) {
       // Info for a unit whose call just closed (within 20 minutes) goes on that call.
       const late = n.units.length ? cad.items.filter(x => (x.units || []).some(u => n.units.includes(u)) && n.at - x.upd < 1200).sort((a, b) => b.upd - a.upd)[0] : null;

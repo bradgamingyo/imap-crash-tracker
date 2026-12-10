@@ -1,0 +1,394 @@
+{
+ "_note": "Reference list for IMAP radio. Used to measure accuracy and (optionally) to bias decoding. It is NOT used to rewrite transcripts; the model has to learn these from real verified recordings.",
+ "dispatcher": "Triad (Triad TMC console)",
+ "units": [
+  "354",
+  "360",
+  "363",
+  "365",
+  "368",
+  "369",
+  "371",
+  "378",
+  "379",
+  "380",
+  "382",
+  "383",
+  "384",
+  "385",
+  "386",
+  "387",
+  "389",
+  "394",
+  "395",
+  "399"
+ ],
+ "unit_spoken_forms": [
+  "P-387",
+  "387",
+  "three eighty seven",
+  "three eight seven"
+ ],
+ "radio_ids": {
+  "2032124": "354",
+  "2032122": "360/363 shared truck (363 before 1:30 PM, 360 after)",
+  "2032054": "368",
+  "2032801": "369",
+  "2032127": "371",
+  "2032813": "378",
+  "2032831": "379",
+  "2032038": "382",
+  "2032824": "382",
+  "2032822": "383",
+  "2032059": "384",
+  "2032836": "384",
+  "2032129": "385",
+  "2032065": "386",
+  "2031822": "387",
+  "2032821": "394",
+  "2032819": "395",
+  "2032134": "399",
+  "2499835": "Triad console"
+ },
+ "roads": [
+  "I-277",
+  "I-40",
+  "I-485",
+  "I-540",
+  "I-73",
+  "I-74",
+  "I-77",
+  "I-85",
+  "US-421",
+  "US-52",
+  "US-74",
+  "I-285"
+ ],
+ "road_aliases": {
+  "I-285": "US-52",
+  "US-52": "US-52",
+  "I-277": "I-277",
+  "US-74": "US-74",
+  "I-74": "I-74",
+  "NC-74": "I-74"
+ },
+ "road_spoken_forms": {
+  "I-40": [
+   "40",
+   "forty",
+   "I-40"
+  ],
+  "I-85": [
+   "85",
+   "eighty-five"
+  ],
+  "I-285": [
+   "285",
+   "two eighty-five",
+   "I-285 (US-52)"
+  ],
+  "US-421": [
+   "421",
+   "four twenty-one"
+  ],
+  "US-52": [
+   "52",
+   "fifty-two"
+  ],
+  "I-77": [
+   "77",
+   "seventy-seven"
+  ],
+  "I-74": [
+   "74",
+   "NC-74"
+  ],
+  "I-73": [
+   "73"
+  ]
+ },
+ "zones": [
+  {
+   "zone": "301",
+   "area": "Triad",
+   "label": "I-85 MM 84\u201387 & US 52 (I-285) MM 85\u2013103"
+  },
+  {
+   "zone": "302",
+   "area": "Triad",
+   "label": "US 52 MM 103\u2013129"
+  },
+  {
+   "zone": "303",
+   "area": "Triad",
+   "label": "I-40 MM 162\u2013189"
+  },
+  {
+   "zone": "304",
+   "area": "Triad",
+   "label": "I-40 MM 189\u2013208 & I-74 MM 55\u201363"
+  },
+  {
+   "zone": "305",
+   "area": "Triad",
+   "label": "I-40 MM 208\u2013209 & US 421 MM 227 & I-74 MM 42\u201353"
+  },
+  {
+   "zone": "306",
+   "area": "Triad",
+   "label": "US 421 MM 224\u2013249"
+  },
+  {
+   "zone": "307",
+   "area": "Triad",
+   "label": "I-85 MM 63\u201388"
+  },
+  {
+   "zone": "308",
+   "area": "Triad",
+   "label": "I-85 MM 86\u2013111"
+  },
+  {
+   "zone": "309",
+   "area": "Triad",
+   "label": "I-77 MM 54\u2013101 & US 421 MM 249\u2013265B"
+  },
+  {
+   "zone": "314",
+   "area": "Greensboro",
+   "label": "I-40 MM 138\u2013160"
+  },
+  {
+   "zone": "315",
+   "area": "Greensboro",
+   "label": "I-85 MM 160\u2013170 & I-40 MM 263\u2013270"
+  },
+  {
+   "zone": "316",
+   "area": "Greensboro",
+   "label": "I-74 MM 63\u201386"
+  },
+  {
+   "zone": "318",
+   "area": "Greensboro",
+   "label": "I-85 Exit 124\u2013126A & US 421 Exit 174\u2013194"
+  },
+  {
+   "zone": "319",
+   "area": "Greensboro",
+   "label": "I-73 Exit 70\u201395"
+  },
+  {
+   "zone": "TBD",
+   "area": "Raleigh",
+   "label": "I-540"
+  },
+  {
+   "zone": "101",
+   "area": "Metrolina",
+   "label": "I-77 MM 36\u201354 & I-40 MM 148\u2013162"
+  },
+  {
+   "zone": "102",
+   "area": "Metrolina",
+   "label": "I-85 MM 41\u201363"
+  },
+  {
+   "zone": "103",
+   "area": "Metrolina",
+   "label": "I-485 MM 23\u201344"
+  },
+  {
+   "zone": "104",
+   "area": "Metrolina",
+   "label": "I-485 MM 44\u201367"
+  },
+  {
+   "zone": "104 E",
+   "area": "Metrolina",
+   "label": "I-485 Express Lanes MM 51\u201367"
+  },
+  {
+   "zone": "105",
+   "area": "Metrolina",
+   "label": "I-485 MM 67\u201323 (wraps past MM 0)"
+  },
+  {
+   "zone": "106",
+   "area": "Metrolina",
+   "label": "US 74 MM 253\u2013274"
+  },
+  {
+   "zone": "107",
+   "area": "Metrolina",
+   "label": "I-77 MM 1\u201311 & I-277 loop"
+  },
+  {
+   "zone": "108",
+   "area": "Metrolina",
+   "label": "I-85 MM 23\u201341"
+  },
+  {
+   "zone": "110",
+   "area": "Metrolina",
+   "label": "I-85 MM 1\u201323"
+  },
+  {
+   "zone": "111",
+   "area": "Metrolina",
+   "label": "I-40 MM 123\u2013148"
+  },
+  {
+   "area": "Weekends",
+   "label": "I-85 Exit 29 (Sam Wilson Rd) \u2013 Exit 58 (Concord Pkwy)"
+  },
+  {
+   "area": "Weekends",
+   "label": "I-485 Express Lanes MM 51\u201367"
+  },
+  {
+   "area": "Weekends",
+   "label": "I-40 Exit 184 (Lewisville-Clemmons Rd) \u2013 Exit 208 (Sandy Ridge Rd)"
+  },
+  {
+   "area": "Weekends",
+   "label": "I-40/I-85 Exit 135 (Rock Creek Dairy Rd) \u2013 I-85 South to Exit 113A (Liberty Rd)"
+  },
+  {
+   "area": "Weekends",
+   "label": "I-540"
+  }
+ ],
+ "directions": [
+  "northbound",
+  "southbound",
+  "eastbound",
+  "westbound",
+  "north",
+  "south",
+  "east",
+  "west"
+ ],
+ "mile_markers": "Spoken as 'at the 191', 'mile marker 86', '8-6 mile marker', 'between the 109 and 110'",
+ "ten_codes": {
+  "10-4": "Acknowledged",
+  "10-7": "Out of service",
+  "10-8": "In service",
+  "10-17": "En route",
+  "10-22": "Disregard / cancel",
+  "10-23": "On scene",
+  "10-24": "Assignment completed",
+  "10-25": "Meet",
+  "10-28": "Registration / plate check",
+  "10-31": "Pick up",
+  "10-41": "Beginning tour of duty",
+  "10-42": "Ending tour of duty",
+  "10-50": "Crash",
+  "10-51": "Wrecker needed",
+  "10-52": "Ambulance needed",
+  "10-53": "Road blocked",
+  "10-54": "Hit and run",
+  "10-55": "Intoxicated driver",
+  "10-56": "Intoxicated pedestrian",
+  "10-58": "Traffic control",
+  "10-59": "Escort",
+  "10-60": "Suspicious vehicle",
+  "10-63": "Debris",
+  "10-67": "Report of death",
+  "10-68": "Livestock on highway",
+  "10-70": "Improperly parked vehicle",
+  "10-77": "Assist fire with traffic",
+  "10-78": "Abandoned vehicle",
+  "10-79": "Vehicle fire",
+  "10-80": "Reckless driver",
+  "10-81": "High-speed driver",
+  "10-82": "Disabled motorist"
+ },
+ "signals": [
+  "signal 4"
+ ],
+ "phrases": [
+  "387, Triad.",
+  "Triad, 387, go ahead.",
+  "Show me 10-23.",
+  "Show me 10-8.",
+  "I'll be back 10-8.",
+  "10-8, vehicle tagged.",
+  "Vehicle tagged, no visible damage.",
+  "Right shoulder.",
+  "Left shoulder.",
+  "Flat tire, no spare.",
+  "North Carolina 10-28",
+  "Copy.",
+  "10-4.",
+  "Go ahead.",
+  "Stand by.",
+  "Correction, at the 98.",
+  "Switch over to Ops 1.",
+  "Out with 385.",
+  "En route.",
+  "Wrecker en route."
+ ],
+ "phonetic_alphabet_used": [
+  "Adam",
+  "Boy",
+  "Charles",
+  "David",
+  "Edward",
+  "Frank",
+  "George",
+  "Henry",
+  "Ida",
+  "John",
+  "King",
+  "Lincoln",
+  "Mary",
+  "Nora",
+  "Ocean",
+  "Paul",
+  "Queen",
+  "Robert",
+  "Sam",
+  "Tom",
+  "Union",
+  "Victor",
+  "William",
+  "X-ray",
+  "Young",
+  "Zebra"
+ ],
+ "commonly_misheard": {
+  "Triad": [
+   "Detroit",
+   "try it",
+   "tribe",
+   "tryant",
+   "strat",
+   "tried",
+   "try ad"
+  ],
+  "10-8": [
+   "tonight",
+   "ten eight",
+   "1-0-8"
+  ],
+  "10-4": [
+   "yeah",
+   "network",
+   "team 4",
+   "see you in 4"
+  ],
+  "10-82": [
+   "1082"
+  ],
+  "P-385": [
+   "it was remote"
+  ],
+  "signal 4": [
+   "signal for"
+  ],
+  "10-23": [
+   "23"
+  ]
+ }
+}

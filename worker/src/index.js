@@ -628,6 +628,19 @@ export default {
         await env.KV.put("imapcad", JSON.stringify(cad));
         return new Response(`#${x.no} type=${x.type} codes=${x.codes.join(",")} first="${x.log[0]?.text}"`);
       }
+      if (fmt === "cadset") {
+        // One-off repair: set a call's fields (road, dir, mp, type, status, veh) back to what they should be.
+        const q = k => url.searchParams.get(k);
+        const cad = (await env.KV.get("imapcad", "json")) || {};
+        const x = (cad.items || []).find(i => i.no === q("no"));
+        if (!x) return new Response("no such call", { status: 400 });
+        for (const k of ["road", "dir", "type", "status", "veh"]) if (q(k) != null) x[k] = q(k);
+        if (q("mp") != null) x.mp = q("mp") === "" ? null : +q("mp");
+        if (x.road && x.mp != null) x.zones = zonesAt(x.road, x.mp);
+        x.upd = Math.max(...x.log.map(l => l.at));
+        await env.KV.put("imapcad", JSON.stringify(cad));
+        return new Response(`#${x.no} ${x.type} ${x.road} ${x.dir} ${x.mp} ${x.status} zones=${(x.zones || []).join(",")}`);
+      }
       if (fmt === "cadsplit") {
         // One-off repair: move a call's transmissions from time `from` on into a new call for `unit` at road/dir/mp.
         const q = k => url.searchParams.get(k) || "";
@@ -637,7 +650,7 @@ export default {
         if (!x || !from || !unit) return new Response("need no, from, unit", { status: 400 });
         const moved = x.log.filter(l => l.at >= from); x.log = x.log.filter(l => l.at < from);
         if (!moved.length) return new Response("nothing to move");
-        x.units = (x.units || []).filter(u => u !== unit); if (x.src?.units) delete x.src.units[unit];
+        if (!q("keep")) { x.units = (x.units || []).filter(u => u !== unit); if (x.src?.units) delete x.src.units[unit]; }
         const road = q("road") || null, mp = q("mp") ? +q("mp") : null;
         x.zones = road && mp != null ? x.zones.filter(z => !zonesAt(road, mp).includes(z) || zonesAt(x.road, x.mp).includes(z)) : x.zones;
         const into = q("into") && cad.items.find(i => i.no === q("into"));
@@ -3121,13 +3134,17 @@ async function cadAdd(env, notes) {
     // A plain-word call type with no 10-code and no location isn't enough when the AI is sure it's just talk
     // ("395, Triad, can I get a shift change" read "shift" as Traffic control).
     const aiSaysTalk = n.ai?.kind === "chatter" && conf >= 0.7 && !codes.length && n.mp == null;
-    const starts = !aiSaysTalk && ((n.opener && (n.type || codes.length)) || (n.type && n.mp != null)
+    // A unit calling out a call by its 10-code ("I've got a 10-50 coming off at the 421…") starts it, even when
+    // the location didn't parse.
+    const typeCode = codes.some(c => cadType(`10-${c}`));
+    const starts = !aiSaysTalk && ((n.opener && (n.type || codes.length)) || (n.type && n.mp != null) || (unitTalking && n.type && typeCode)
       || (n.opener === "self" && n.mp != null && n.units.length)   // "385, Triad" … "Eastbound 201, left shoulder"
       || (["dispatch", "self_report"].includes(n.kind) && conf >= 0.7 && (n.type || n.mp != null)));
     if (!starts) {
       // Info for a unit whose call just closed (within 20 minutes) goes on that call.
       const late = n.units.length ? cad.items.filter(x => (x.units || []).some(u => n.units.includes(u)) && n.at - x.upd < 1200).sort((a, b) => b.upd - a.upd)[0] : null;
-      if (late && !(freshCall && n.mp != null) && (n.veh || plateIn(n.text) || cadOutcome(n.text) || status || n.kind === "info" || n.kind === "status")) { attach(late, n, entry, `unit ${n.units[0]}'s latest call`); continue; }
+      // …but never a different kind of call: a 10-50 after the unit cleared its 10-82 is a new call, not more of the old one.
+      if (late && !(freshCall && n.mp != null) && !(n.type && late.type && n.type !== late.type && CAD_CLOSED.has(late.status)) && (n.veh || plateIn(n.text) || cadOutcome(n.text) || status || n.kind === "info" || n.kind === "status")) { attach(late, n, entry, `unit ${n.units[0]}'s latest call`); continue; }
       // Just the call-up ("387, Triad." / "Triad, 387, go ahead." / "Triad to P-369."): the call itself comes next.
       const words = n.text.trim().split(/\s+/).length;
       const callUp = words <= 7 && !n.type && !codes.some(c => c !== 4) && n.mp == null && !n.veh

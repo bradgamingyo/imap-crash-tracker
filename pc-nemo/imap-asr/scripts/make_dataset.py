@@ -15,6 +15,9 @@ if os.path.exists(P("data", "reviews.jsonl")):
     for l in open(P("data", "reviews.jsonl"), encoding="utf-8"):
         if l.strip(): r = json.loads(l); rev[r["id"]] = r
 cat.sort(key=lambda c: c["at"])
+# Clips locked out as the fresh test (fresh_test.py) are never used for training, dev or test.
+_hp = P("data", "holdout_fresh.json")
+HOLD = set(json.load(open(_hp))) if os.path.exists(_hp) else set()
 conv, last, n = {}, None, 0
 for c in cat:
     if not last or c["day"] != last["day"] or c["at"] - last["at"] > 90: n += 1
@@ -28,7 +31,7 @@ def split_of(g):
     return splits[g]
 out = {"train": [], "dev": [], "test": []}
 for c in cat:
-    if not c.get("usable") or not c.get("wav"): continue
+    if not c.get("usable") or not c.get("wav") or c["id"] in HOLD: continue
     if smoke:
         text = to_spoken(c.get("draft_text") or "")
         if not text: continue

@@ -37,11 +37,21 @@ def decode(data: bytes) -> np.ndarray:
     a = np.concatenate(out).astype(np.float32) if out else np.zeros(1600, np.float32)
     return a
 
+# The IMAP-trained model (G:\IMAP NeMo\imap-asr) writes spoken words; this turns them into radio form
+# ("three eighty seven triad ten eight" -> "387 triad 10-8") with the same converter used in testing.
+sys.path.insert(0, r"G:\IMAP NeMo\imap-asr\scripts")
+try:
+    from fields import spoken_to_digits
+except Exception:
+    spoken_to_digits = lambda t: t
 def load_model():
     import logging
     logging.getLogger("nemo_logger").setLevel(logging.ERROR)
     import nemo.collections.asr as nemo_asr
-    m = nemo_asr.models.ASRModel.from_pretrained(CFG["model"])
+    if CFG.get("model_path") and os.path.exists(CFG["model_path"]):
+        m = nemo_asr.models.ASRModel.restore_from(CFG["model_path"], map_location="cpu")
+    else:
+        m = nemo_asr.models.ASRModel.from_pretrained(CFG["model"])
     if torch.cuda.is_available(): m = m.cuda()
     m.eval()
     return m
@@ -56,6 +66,7 @@ def transcribe(m, audio):
     with torch.inference_mode():
         return to_text(m.transcribe([audio], batch_size=1, verbose=False))
 
+MODEL_NAME = os.path.splitext(os.path.basename(CFG.get("model_path") or CFG["model"]))[0]
 def main():
     gpu = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CPU only"
     log("starting, GPU:", gpu, "model:", CFG["model"])
@@ -73,19 +84,20 @@ def main():
     log("ready, polling", base)
     while True:
         try:
-            r = s.get(f"{base}/api/asr-jobs", params={"key": key, "model": CFG["model"].split("/")[-1], "gpu": gpu[:60]}, timeout=15)
+            r = s.get(f"{base}/api/asr-jobs", params={"key": key, "model": MODEL_NAME, "gpu": gpu[:60]}, timeout=15)
             if r.status_code == 403: log("server refused the key - check config.json"); time.sleep(300); continue
             j = r.json(); fails = 0
             for job in j.get("jobs", []):
                 if job["id"] in done: continue
                 t0 = time.time()
+                err, raw, txt, audio = "", "", "", np.zeros(1, np.float32)
                 try:
                     audio = decode(s.get(job["url"], timeout=20).content)
-                    txt = transcribe(m, audio)
+                    raw = transcribe(m, audio); txt = spoken_to_digits(raw)
                 except Exception as e:
-                    log("clip failed", job["id"], repr(e)[:200]); txt = ""
+                    err = repr(e)[:200]; log("clip failed", job["id"], err)
                 ms = (time.time() - t0) * 1000
-                s.post(f"{base}/api/asr-result", json={"key": key, "id": job["id"], "text": txt, "ms": ms, "model": CFG["model"].split("/")[-1]}, timeout=15)
+                s.post(f"{base}/api/asr-result", json={"key": key, "id": job["id"], "text": txt, "raw": raw, "err": err, "ms": ms, "model": MODEL_NAME}, timeout=15)
                 done.add(job["id"])
                 if len(done) > 2000: done = set(list(done)[-500:])
                 log(f"{job['id']} {len(audio)/16000:.1f}s {ms:.0f}ms | {txt}")

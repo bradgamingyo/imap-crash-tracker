@@ -10,7 +10,8 @@ from spoken import to_spoken
 from fields import fields
 import jiwer, torch
 smoke = "--smoke" in sys.argv
-man = P("manifests_smoke" if smoke else "manifests", "test.json")
+man = next((sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == "--manifest"), None) or P("manifests_smoke" if smoke else "manifests", "test.json")
+if not os.path.isabs(man): man = P(man)
 rows = [json.loads(l) for l in open(man, encoding="utf-8") if l.strip()]
 if not rows: sys.exit("No test clips yet.")
 cat = {json.loads(l)["id"]: json.loads(l) for l in open(P("data", "catalog.jsonl"), encoding="utf-8") if l.strip()}
@@ -67,7 +68,7 @@ for label, hs in hyps.items():
                     **{f"{k}_false": v[2] for k, v in fs.items()}, **{f"{k}_n": v[0] for k, v in fs.items()}})
     for r, h, row in zip(refs, hn, rows): per.append({"id": row["id"], "model": label, "ref": r, "hyp": h})
 ensure("reports")
-tag = "SMOKE_" if smoke else ""
+tag = next((sys.argv[i + 1] + "_" for i, x in enumerate(sys.argv) if x == "--tag"), "") or ("SMOKE_" if smoke else "")
 with open(P("reports", f"{tag}comparison_per_clip.csv"), "w", newline="", encoding="utf-8") as f:
     w = csv.DictWriter(f, fieldnames=["id", "model", "ref", "hyp"]); w.writeheader(); w.writerows(per)
 L = [f"# {'SMOKE TEST — unverified drafts, NOT a real result. ' if smoke else ''}IMAP speech recognition comparison",

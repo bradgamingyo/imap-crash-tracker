@@ -8,7 +8,7 @@ from common import CFG, P, ensure
 ap = argparse.ArgumentParser()
 ap.add_argument("--lr", type=float, default=5e-5); ap.add_argument("--batch", type=int, default=8); ap.add_argument("--accum", type=int, default=2)
 ap.add_argument("--epochs", type=int, default=60); ap.add_argument("--patience", type=int, default=8); ap.add_argument("--warmup", type=float, default=0.1)
-ap.add_argument("--smoke", action="store_true"); ap.add_argument("--name", default=None); ap.add_argument("--max_dur", type=float, default=25.0)
+ap.add_argument("--smoke", action="store_true"); ap.add_argument("--min_clips", type=int, default=100); ap.add_argument("--name", default=None); ap.add_argument("--max_dur", type=float, default=25.0)
 a = ap.parse_args()
 import torch, lightning.pytorch as pl
 import nemo.collections.asr as nemo_asr
@@ -17,7 +17,7 @@ from nemo.utils.exp_manager import exp_manager
 torch.set_float32_matmul_precision("high")
 man = P("manifests_smoke" if a.smoke else "manifests")
 summ = json.load(open(os.path.join(man, "summary.json")))
-if summ["train"]["clips"] < (20 if a.smoke else 300): sys.exit(f"Not enough checked clips to train yet: {summ}")
+if summ["train"]["clips"] < (20 if a.smoke else a.min_clips): sys.exit(f"Not enough checked clips to train yet: {summ}")
 base = P("models", "pretrained", CFG["base_model"].split("/")[-1] + ".nemo")
 name = a.name or ("SMOKE_" if a.smoke else "") + f"ctc_large_lr{a.lr:g}"
 steps_per_epoch = max(1, summ["train"]["clips"] // (a.batch * a.accum))

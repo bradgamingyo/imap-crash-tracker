@@ -20,7 +20,9 @@ def index(): return HTML
 @app.get("/api/next")
 def nxt():
     cat, rev = load()
-    pool = [c for c in cat if c.get("usable") and c["id"] not in rev]
+    # Only the newest day's unchecked clips are offered (older ones are left alone, never deleted).
+    days = sorted({c["day"] for c in cat if c.get("usable") and c["id"] not in rev})
+    pool = [c for c in cat if c.get("usable") and c["id"] not in rev and days and c["day"] == days[-1]]
     random.seed(int(time.time() * 1000)); c = random.choice(pool) if pool else None
     return jsonify(item(c, cat), stats(cat, rev))
 @app.get("/api/item/<cid>")
@@ -37,7 +39,9 @@ def item(c, cat):
 def stats(cat, rev):
     by = {c["id"]: c for c in cat}
     ok = [r for r in rev.values() if r["status"] == "checked"]
-    return {"clips": len(cat), "usable": sum(1 for c in cat if c.get("usable")), "checked": len(ok),
+    days = sorted({c["day"] for c in cat})
+    today = [c for c in cat if days and c["day"] == days[-1] and c.get("usable")]
+    return {"day": days[-1] if days else "", "day_left": sum(1 for c in today if c["id"] not in rev), "day_total": len(today), "clips": len(cat), "usable": sum(1 for c in cat if c.get("usable")), "checked": len(ok),
             "checked_hours": round(sum(by.get(r["id"], {}).get("duration", 0) for r in ok) / 3600, 2),
             "unclear": sum(1 for r in rev.values() if r["status"] == "unclear"), "skipped": sum(1 for r in rev.values() if r["status"] == "skip")}
 @app.get("/audio/<cid>")
@@ -82,7 +86,7 @@ let cur=null, spokenEdited=false;
 const $=id=>document.getElementById(id);
 async function load(){const [it,st]=await (await fetch('/api/next')).json();show(it,st)}
 function show(it,st){
- $('stats').textContent=`Checked ${st.checked} clips (${st.checked_hours} h) · can't make out ${st.unclear} · skipped ${st.skipped} · ${st.usable} usable clips collected · goal 1,500`;
+ $('stats').textContent=`${st.day}: ${st.day_left} of ${st.day_total} left to check · Checked ${st.checked} clips (${st.checked_hours} h) · can't make out ${st.unclear} · skipped ${st.skipped} · ${st.usable} usable clips collected `;
  cur=it; if(!it){$('meta').textContent='Nothing left to check. Run collect.bat for new clips.';return}
  $('meta').textContent=`${it.time} · ${it.duration}s · radio ${it.rid||'?'} · app said: ${it.app_status}${it.app_cad?' #'+it.app_cad:''}`;
  $('au').src='/audio/'+it.id; $('au').play().catch(()=>{});

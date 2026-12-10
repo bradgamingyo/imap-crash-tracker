@@ -1025,7 +1025,7 @@ export default {
       }
       if (url.pathname === "/api/asr-result") {
         const res = (await env.KV.get("asrres", "json")) || {};
-        res[String(b.id || "").slice(0, 80)] = { t: String(b.text || "").slice(0, 1000), at: Math.floor(Date.now() / 1000), ms: Math.round(+b.ms || 0) };
+        res[String(b.id || "").slice(0, 80)] = { t: String(b.text || "").slice(0, 1000), raw: String(b.raw || "").slice(0, 1000), err: String(b.err || "").slice(0, 200) || undefined, at: Math.floor(Date.now() / 1000), ms: Math.round(+b.ms || 0) };
         const keep = Object.entries(res).sort((x, y) => y[1].at - x[1].at).slice(0, 300);
         await env.KV.put("asrres", JSON.stringify(Object.fromEntries(keep)));
         return new Response(JSON.stringify({ ok: true }), { headers: cors });
@@ -2506,9 +2506,10 @@ async function groqSummaries(env, items) {
 // Groq Whisper (OpenAI-style API, free plan per model: 20 a minute, 2,000 a day).
 // Full large-v3 first (more accurate on radio); Turbo has its own separate limit, so it takes over
 // when large-v3 runs out or is busy.
-// NeMo on the PC as the first transcriber. Off: on 120 of 12/9's clips Whisper (with the IMAP prompt and today's
-// roster) did better on 55 and NeMo on 3 — Parakeet doesn't know 10-codes, "Triad" or call-ups ("10-4" → "Yeah").
-const ASR_PRIMARY = false;
+// NeMo on the supervisor's PC is the IMAP transcriber: FastConformer CTC Large fine-tuned on 1,174 checked IMAP
+// transmissions (12/10: 15.4% WER vs Whisper+prompt 14.8% on 214 held-out clips, 93% vs 69% unit numbers;
+// 15.5% vs 20.2% on 45 fresh clips). Whisper is used only when the PC is offline or a clip fails on the PC.
+const ASR_PRIMARY = true;
 const GROQ_TX_MODELS = ["whisper-large-v3", "whisper-large-v3-turbo"];
 async function groqTranscribe(env, bytes, name, prompt = SCAN_PROMPT, models = GROQ_TX_MODELS) {
   const ext = /\.mp3$/i.test(name || "") ? "mp3" : "m4a";
@@ -2674,8 +2675,10 @@ async function bcfyPollOnce(env) {
     } catch (e) { q.tries++; q.err = `download ${String(e?.message || e).slice(0, 60)}`; H.retries++; }
   }
   const texts = new Map();
-  for (const { c } of clips) if (ASR_PRIMARY && isImap(c) && asrRes[c.id]?.t?.trim()) {   // NeMo heard nothing → Whisper tries it
-    texts.set(c, fixImapCodes(spokenNums(asrRes[c.id].t || ""))); c.engine = "nemo"; H.nemo = (H.nemo || 0) + 1; }
+  // NeMo is the only transcriber for IMAP: its text is used as is (empty = no speech). Only a clip the PC
+  // couldn't process (download/decode error) falls back to Whisper.
+  for (const { c } of clips) if (ASR_PRIMARY && isImap(c) && asrRes[c.id] && !asrRes[c.id].err) {
+    texts.set(c, fixImapCodes(asrRes[c.id].t || "")); c.engine = "nemo"; c.nemoRaw = asrRes[c.id].raw || ""; H.nemo = (H.nemo || 0) + 1; }
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
     for (const { c, bytes } of clips.filter(x => !texts.has(x.c))) {
@@ -2716,7 +2719,7 @@ async function bcfyPollOnce(env) {
   if (env.GROQ_KEY && !aiOut) {
     let extra = 0;
     for (const { c, bytes } of clips) {
-      if (extra >= 4 || !isImap(c) || !texts.has(c)) continue;
+      if (extra >= 4 || !isImap(c) || !texts.has(c) || c.engine === "nemo") continue;   // NeMo text is never second-guessed by Whisper
       const t1 = texts.get(c) || "";
       if (t1 && (IMAP_SKIP_RE.test(t1) || IMAP_CHATTER_RE.test(t1))) continue;
       const s1 = imapTxScore(t1, st.onduty.units, onduty.length);
@@ -2883,7 +2886,7 @@ async function bcfyPollOnce(env) {
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
     zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, rid: n.rid ?? null, eng: n.eng,
-    note: [n.result?.note, n.echoFix, n.offDuty, n.second, n.ridNote || ""].filter(Boolean).join("; ") || undefined });
+    heard: n.heard, note: [n.result?.note, n.aiFix, n.aiFixRefused, n.echoFix, n.offDuty, n.second, n.ridNote || ""].filter(Boolean).join("; ") || undefined });
   if (rlog.length) await radioLogAdd(env, rlog);
   if (dirty || calls.length) await env.KV.put("bcfy", JSON.stringify(st));
   bcfyNews = found.length + followups.length + notes.length;
@@ -3136,11 +3139,15 @@ async function imapAi(env, notes) {
   const open = (cad.items || []).filter(x => x.status !== "Cancelled" && now - x.upd < 3 * 3600).slice(-12)
     .map(x => ({ no: x.no, units: x.units, type: x.type, road: x.road, dir: x.dir, mp: x.mp, status: x.status, min_ago: Math.round((now - x.upd) / 60), last: (x.log || []).slice(-2).map(l => l.text).join(" / ").slice(0, 220) }));
   const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-  const before = ((await env.KV.get(`radiolog:${day}`, "json")) || []).filter(r => r.text && r.at < notes[0].at).slice(-6)
-    .map(r => ({ sec_before: notes[0].at - r.at, text: r.text.slice(0, 200), call: r.cad || null }));
-  const sys = "You read machine transcripts of the NCDOT IMAP dispatch radio channel (dispatcher callsign 'Triad', North Carolina). Transcripts can be garbled. " +
+  const before = ((await env.KV.get(`radiolog:${day}`, "json")) || []).filter(r => r.text && r.at < notes[0].at && notes[0].at - r.at < 900).slice(-10)
+    .map(r => ({ sec_before: notes[0].at - r.at, text: r.text.slice(0, 200), units: r.units || [], call: r.cad || null }));
+  const rids = (await env.KV.get("radioids", "json")) || {};
+  const owner = n => { const u = n.rid != null ? ridUnit(rids, String(n.rid), n.at) : null; return u && u !== "Triad" ? u : u === "Triad" ? "Triad console" : null; };
+  const sys = "You interpret transcripts of North Carolina DOT Incident Management Assistance Patrol (IMAP) radio: the Triad dispatch channel (dispatcher callsign 'Triad'), " +
+    "with IMAP operators (units 350-399), dispatch, and unit-to-unit talk. The transcripts come from a speech model (NVIDIA NeMo) trained on this channel: it writes lowercase words with no punctuation, " +
+    "numbers as digits ('387 triad 10-8 40 eastbound at the 191'). NCDOT highways: I-40, I-85, I-74, I-77, I-95, I-73, I-285, US-52, US-421 and other North Carolina routes. " +
     "IMAP units are trucks P-350 to P-400, said 'P-368', '368' or 'three sixty-eight'. 'Triad' is often mis-transcribed as 'try it', 'tribe', 'Tryant', 'Strat', 'trying'. " +
-    "Whisper often mishears 'I-285' as 'isolated 5' or 'I to 85'. Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
+    "The speech model may write 'I-285' as 'isolated 5' or 'I to 85'. Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
     "10-codes (only these; never invent or reinterpret unclear ones): 10-4 OK, 10-8 in service/clear, 10-17 en route, 10-22 disregard, 10-23 arrived on scene, 10-24 assignment completed, " +
     "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
     "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. " +
@@ -3154,14 +3161,20 @@ async function imapAi(env, notes) {
     `type: one of ${AI_TYPES.join(", ")} or ''; status: 'En route' (10-17), 'On scene' (10-23), 'Completed' (10-24), 'Clear' (10-8), 'Cancelled' (10-22) or ''; vehicle: color/make/model if said, or ''; ` +
     "call: the 'no' of the open call this transmission is about (same unit, same place, or the conversation that's going on), or null if it's a new call or none; " +
     "confidence: 0 to 1, how sure you are of this reading. Only use what was actually said; use null or '' when it wasn't said. Don't guess mile markers or units. " +
-    "Answer only with JSON: {\"items\": [{\"i\": 0, \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"confidence\": 0.0}, ...]}";
-  const user = JSON.stringify({ units_on_duty_today: notes[0]?.onduty || undefined, open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text })) });
+    "CORRECTIONS (fixes): read the whole transmission and the surrounding conversation (earlier_transmissions, the other transmissions, open_calls, radio_id_owner) before deciding a word or number was misheard. " +
+    "Examples of good evidence: Triad just called 368 and this answer says '386' (a unit answering a call-up is the unit that was called); the conversation and open call say I-40 eastbound but this says westbound; " +
+    "a garbled word that is clearly a familiar IMAP radio term in that sentence ('try it' = Triad). radio_id_owner is the unit whose radio sent the transmission (from its radio ID). " +
+    "NEVER INVENT: do not change wording to sound more professional; do not pick a unit number just because that unit is on duty (units_on_duty_today is not evidence by itself); do not add missing words; " +
+    "do not change a 10-code without strong evidence; if unclear, leave the original. Context is evidence, not permission to guess. Most transmissions need no fixes. " +
+    "List each fix as {from: exact text in the transcript, to: replacement, evidence: what in the context proves it}. Fill the other fields from the corrected text. " +
+    "Answer only with JSON: {\"items\": [{\"i\": 0, \"fixes\": [], \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"confidence\": 0.0}, ...]}";
+  const user = JSON.stringify({ units_on_duty_today: notes[0]?.onduty || undefined, open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text, radio_id_owner: owner(n) || undefined })) });
   let items = null;
   for (const m of IMAP_AI_MODELS) {
     try {
       const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${String(env.GROQ_KEY).trim()}` },
-        body: JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 1800, response_format: { type: "json_object" },
+        body: JSON.stringify({ model: m, temperature: 0, max_completion_tokens: 2400, response_format: { type: "json_object" },
           ...(m.startsWith("openai/") ? { reasoning_effort: "low" } : {}), messages: [{ role: "system", content: sys }, { role: "user", content: user }] }) });
       if (!r.ok) { imapAiErr = `${m} ${r.status}`; continue; }
       items = JSON.parse((await r.json()).choices?.[0]?.message?.content || "{}").items;
@@ -3170,8 +3183,11 @@ async function imapAi(env, notes) {
   }
   if (!Array.isArray(items)) return;
   const openNos = new Set(open.map(x => x.no));
+  // Units that context can back up: said in the last 15 minutes, on an open call, in this batch, or the sender's radio.
+  const ctxUnits = new Set([...before.flatMap(b => b.units), ...open.flatMap(x => x.units || []), ...notes.flatMap(n => n.units), ...notes.map(owner).filter(u => /^\d{3}$/.test(u || ""))]);
   for (const a of items) {
     const n = notes[a?.i]; if (!n) continue;
+    applyImapFixes(n, a.fixes, ctxUnits, owner(n));
     const conf = Math.max(0, Math.min(1, Number(a.confidence) || 0));
     const unit = String(a.unit ?? "").match(/^\d{3}$/) && +a.unit >= IMAP_UNIT_MIN && +a.unit <= IMAP_UNIT_MAX ? String(a.unit) : null;
     const road = AI_ROADS.includes(a.road) ? a.road : null;
@@ -3189,6 +3205,37 @@ async function imapAi(env, notes) {
     if (!n.zones.length && n.mp != null) n.zones = zonesAt(n.road, n.mp);
     if (n.ai.call && conf >= 0.6) n.match = n.ai.call;
   }
+}
+// Groq's corrections are applied only when each one is checked: the "from" text really is in the transcript,
+// there's stated evidence, it adds at most 2 words, and any unit number it brings in is backed by context
+// (said in the last 15 minutes, on an open call, in this conversation, or the sender's radio ID) — never by the
+// on-duty list alone. A 10-code change needs evidence that mentions the context, too. Applied fixes and refused
+// ones are noted on the transmission in Radio Activity.
+function applyImapFixes(n, fixes, ctxUnits, radioOwner) {
+  if (!Array.isArray(fixes) || !fixes.length) return;
+  const orig = n.text; let t = n.text; const done = [], refused = [];
+  const unitsIn = s => (String(s).match(/\b3[5-9]\d\b|\b400\b/g) || []);
+  const codesIn = s => (String(s).match(/\b10-\d{1,3}\b/g) || []);
+  for (const f of fixes.slice(0, 4)) {
+    const from = String(f?.from || "").trim(), to = String(f?.to || "").trim(), ev = String(f?.evidence || "").trim();
+    if (!from || from === to) continue;
+    const at = t.toLowerCase().indexOf(from.toLowerCase());
+    let why = "";
+    if (at < 0) why = "not in transcript";
+    else if (ev.length < 12) why = "no evidence";
+    else if (to.split(/\s+/).length > from.split(/\s+/).length + 2) why = "adds words";
+    else if (unitsIn(to).some(u => !unitsIn(from).includes(u) && !ctxUnits.has(u) && u !== radioOwner)) why = "unit not backed by context";
+    else if (codesIn(to).join() !== codesIn(from).join() && !/\b(said|earlier|called|open call|conversation|radio|asked|answer|same|before|previous)\b/i.test(ev)) why = "10-code change without context";
+    if (why) { refused.push(`"${from}"→"${to}" (${why})`); continue; }
+    t = t.slice(0, at) + to + t.slice(at + from.length);
+    done.push(`"${from}"→"${to}" (${ev.slice(0, 90)})`);
+  }
+  if (done.length) {
+    const p = imapNote({ ts: n.at, url: n.url, display: n.ch }, t);
+    Object.assign(n, { text: p.text, units: p.units, road: p.road, dir: p.dir, mp: p.mp, zones: p.zones, veh: p.veh || n.veh });
+    n.heard = orig; n.aiFix = `AI corrected ${done.join("; ")} — NeMo heard: "${orig.slice(0, 120)}"`;
+  }
+  if (refused.length) n.aiFixRefused = `AI correction not used: ${refused.join("; ")}`.slice(0, 300);
 }
 const mpFitsAny = (road, mp) => ALL_ROUTES.some(r => r.seg.some(([rd, a, b]) => rd === road && mp >= Math.min(a, b) - 15 && mp <= Math.max(a, b) + 15));
 

@@ -25,6 +25,24 @@ def _pieces(ws):
         if j and j[-1].endswith("00") and len(j[-1]) == 3 and len(p) <= 2: j[-1] = str(int(j[-1]) + int(p))
         else: j.append(p)
     return j
+def _group(pc):
+    """Radio numbers come in pieces: "three"+"eighty seven" = 387, "one"+"oh"+"nine" = 109, plates digit by digit.
+    Two unit numbers in a row stay separate ("three sixty two three eighty nine" -> "360 to 389")."""
+    toks, i = [], 0
+    while i < len(pc):
+        p = pc[i]
+        if len(p) == 1 and i + 1 < len(pc) and len(pc[i + 1]) == 2:
+            toks.append(p + pc[i + 1]); i += 2
+        elif len(p) == 1:
+            j = i
+            while j < len(pc) and len(pc[j]) == 1 and not (j + 1 < len(pc) and len(pc[j + 1]) == 2 and j > i): j += 1
+            toks.append("".join(pc[i:j])); i = j
+        else: toks.append(p); i += 1
+    out = []
+    for k, t in enumerate(toks):
+        if t == "2" and out and len(out[-1]) == 3 and k + 1 < len(toks) and len(toks[k + 1]) == 3: out.append("to")
+        else: out.append(t)
+    return out
 def spoken_to_digits(text):
     ws = to_spoken(text).split(); out, i = [], 0
     while i < len(ws):
@@ -42,7 +60,7 @@ def spoken_to_digits(text):
                 if sg and sg[0] == "ten" and len(sg) > 1:
                     pc = _pieces(sg[1:]); out.append("10-" + pc[0])
                     if pc[1:]: out.append("".join(pc[1:]))
-                elif sg: out.append("".join(_pieces(sg)))
+                elif sg: out.extend(_group(_pieces(sg)))
             i = j
         else: out.append(ws[i]); i += 1
     return " ".join(out)
@@ -60,7 +78,7 @@ def fields(text):
         if t in ROADNUMS and n + 1 < len(toks) and re.match(r"(north|south|east|west)", toks[n + 1]): f["roads"].add(t)
         if re.fullmatch(r"\d{1,3}", t):
             prev = " ".join(toks[max(0, n - 2):n])
-            if re.search(r"(at the|the|marker|mile)$", prev) or (n + 2 < len(toks) and toks[n + 1] == "mile" and toks[n + 2] == "marker"):
+            if re.search(r"(\bat the|\bat a|\bat|\bthe|marker|mile)$", prev) or (n + 2 < len(toks) and toks[n + 1] == "mile" and toks[n + 2] == "marker"):
                 f["mms"].add(t)
     f["dirs"] = {x.replace("bound", "") for x in f["dirs"]}
     return f

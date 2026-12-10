@@ -632,6 +632,37 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch {}
   }
   $("unitsBox").addEventListener("toggle", () => { if ($("unitsBox").open) loadUnits(); });
+  // Unit status board (kept by the server from the radio): current status, clock in/out, shift length, lunch,
+  // current call, last transmission and the full history. Supervisors can correct a status (history is kept).
+  const US_COLORS = { "Available": "free", "On call": "busy", "Lunch": "stale", "Out of service": "offd", "Off duty": "offd", "Unconfirmed": "stale" };
+  async function loadUstat() {
+    try {
+      const j = await (await fetch(`${API_BASE}/api/unit-status`, { cache: "no-store" })).json();
+      const t = s => s ? new Date(s * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "—";
+      const list = Object.values(j.units || {}).sort((a, b) => (a.status === "Off duty") - (b.status === "Off duty") || +a.unit - +b.unit);
+      $("ustatCount").textContent = `(${list.filter(u => u.status !== "Off duty").length} on shift)`;
+      $("ustatList").innerHTML = list.length ? list.map(u => {
+        const hrs = u.shiftMin != null ? `${Math.floor(u.shiftMin / 60)}h ${u.shiftMin % 60}m` : "—";
+        const lunch = (u.lunches || []).map(l => `${t(l.start)}–${l.end ? t(l.end) : "now"}`).join(", ") || "—";
+        const hist = (u.history || []).slice().reverse().map(h => `<div class="us">${esc(t(h.at))} · ${esc(h.from || "")} → <b>${esc(h.to)}</b>${h.confirmed ? "" : " (unconfirmed)"}${h.applied === false ? " (not applied)" : ""} — ${esc(h.why || "")}${h.text ? ` · “${esc(h.text)}”` : ""}</div>`).join("");
+        const fix = supKey ? `<div style="margin-top:6px">Correct status: <select data-usfix="${esc(u.unit)}"><option value="">—</option>${["Available", "On call", "Lunch", "Out of service", "Off duty", "Unconfirmed"].map(x => `<option>${x}</option>`).join("")}</select></div>` : "";
+        return `<details class="urow${u.status === "Off duty" ? " off" : ""}" style="display:block"><summary style="list-style:none;cursor:pointer"><b>P-${esc(u.unit)}</b> <span class="ubadge ${US_COLORS[u.status] || "stale"}">${esc(u.status.toUpperCase())}${u.confirmed ? "" : " ?"}</span> <span class="us">since ${esc(t(u.since))}${u.call ? ` · call #${esc(u.call)}` : ""}</span></summary>
+          <div class="us">Clock in ${esc(t(u.clockIn))} · Clock out ${esc(t(u.clockOut))} · Shift ${esc(hrs)} · Lunch ${esc(lunch)}</div>
+          <div class="us">Last transmission ${u.lastTx ? `${esc(t(u.lastTx.at))}: “${esc(u.lastTx.text)}”` : "—"}</div>${fix}
+          <div style="margin-top:6px">${hist || `<div class="us">No status changes yet.</div>`}</div></details>`;
+      }).join("") : `<div class="cadempty">No units heard on the radio yet today.</div>`;
+    } catch {}
+  }
+  $("ustatBox").addEventListener("toggle", () => { if ($("ustatBox").open) loadUstat(); });
+  setInterval(() => { if ($("ustatBox").open) loadUstat(); }, 30000);
+  document.addEventListener("change", async e => {
+    const sel = e.target.closest?.("[data-usfix]"); if (!sel || !sel.value) return;
+    const note = prompt(`Correct P-${sel.dataset.usfix} to "${sel.value}". Note (optional):`) ?? null;
+    if (note === null) { sel.value = ""; return; }
+    const r = await fetch(`${API_BASE}/api/unit-status-fix`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ k: supKey, unit: sel.dataset.usfix, status: sel.value, note }) });
+    if (!r.ok) alert("Couldn't save the correction (supervisor code?)");
+    loadUstat();
+  });
   document.addEventListener("click", e => {
     const b = e.target.closest?.("[data-ucall]"); if (!b) return;
     showTab("cad"); setTimeout(() => openCadDetail(b.dataset.ucall, ""), 50);

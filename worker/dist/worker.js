@@ -899,6 +899,27 @@ export default {
       }
       return new Response(JSON.stringify({ items: out.slice(0, 100) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
+    if (url.pathname === "/api/unit-status") {
+      // Unit status board for the shift (everyone can see it, like Active units).
+      const d = /^\d{4}-\d\d-\d\d$/.test(url.searchParams.get("d") || "") ? url.searchParams.get("d") : isoDay();
+      return new Response(JSON.stringify((await env.KV.get(`unitstatus:${d}`, "json")) || { day: d, units: {} }), { headers: { ...cors, "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/api/unit-status-fix" && req.method === "POST") {
+      // Supervisor correction: added to the unit's history; the radio evidence before it is kept.
+      const b = await req.json().catch(() => ({}));
+      if (!env.BCFY_SECRET || String(b.k || "").toLowerCase() !== await supKey(env)) return new Response(JSON.stringify({ error: "supervisor only" }), { status: 403, headers: cors });
+      const st = String(b.status || ""), u = String(b.unit || "");
+      if (!US_ORDER.includes(st) || !/^\d{3}$/.test(u)) return new Response(JSON.stringify({ error: "bad unit or status" }), { status: 400, headers: cors });
+      const key = `unitstatus:${isoDay()}`, board = (await env.KV.get(key, "json")) || { day: isoDay(), units: {} };
+      const now = Math.floor(Date.now() / 1000);
+      const r = board.units[u] ||= { unit: u, status: "Unconfirmed", confirmed: false, since: now, clockIn: null, clockOut: null, lunches: [], call: null, lastTx: null, history: [] };
+      r.history.push({ at: now, from: r.status, to: st, why: `supervisor correction${b.note ? `: ${String(b.note).slice(0, 120)}` : ""}`, id: null, text: "", confirmed: true, applied: true, correction: true });
+      if (st === "Off duty") r.clockOut = r.clockOut || now;
+      if (st !== "On call") r.call = null;
+      r.status = st; r.confirmed = true; r.since = now;
+      await env.KV.put(key, JSON.stringify(board));
+      return new Response(JSON.stringify({ ok: true, unit: r }), { headers: cors });
+    }
     if (url.pathname === "/api/units") {
       // Every unit active today — checked in on the radio and/or phone reporting its position,
       // where it is, and the IMAP CAD call it's on.
@@ -2627,6 +2648,7 @@ async function bcfyPollOnce(env) {
   const cid = c => `${c.groupId}-${c.ts}-${c.src ?? c.id ?? ""}`;
   const isImap = c => IMAP_DISPATCH.has(c.groupId);
   const base = c => ({ id: c.id, at: c.ts, dur: c.duration, url: c.url, rid: c.src ?? null });
+  const dutyEv = [];   // clock in / out heard on the radio (for the unit status board)
   const idLearn = [];   // check-ins ("378, 10-41") also teach which radio is whose
   st.queue = st.queue || []; st.done = st.done || [];
   if (!st.onduty || st.onduty.day !== day) st.onduty = { day, units: {} };
@@ -2753,7 +2775,11 @@ async function bcfyPollOnce(env) {
           else { st.onduty.units[u] ||= c.ts; if (st.onduty.off?.[u] && st.onduty.off[u] < c.ts) delete st.onduty.off[u]; }
         }
       }
-      if (IMAP_SKIP_RE.test(text)) rlog.push({ ...base(c), text, status: "skipped", note: "10-41 / 10-42 on/off duty" });
+      if (IMAP_SKIP_RE.test(text)) {
+        rlog.push({ ...base(c), text, status: "skipped", note: "10-41 / 10-42 on/off duty" });
+        const off = /\b(?:10[\s-]?42|1042|ten[\s-]?forty[\s-]?two|off duty|signing off)\b/i.test(text);
+        for (const u of imapNote(c, text).units) dutyEv.push({ unit: u, at: c.ts, id: c.id, text, to: off ? "Off duty" : "Available", why: off ? "10-42 / off duty" : "10-41 / on duty", confirmed: true, clock: off ? "out" : "in" });
+      }
       else {
         const n = { ...imapNote(c, text), id: c.id, dur: c.duration, onduty, rid: c.src ?? null };
         // A unit number no truck has checked in with today is probably misheard: flagged, not changed.
@@ -2882,6 +2908,7 @@ async function bcfyPollOnce(env) {
   if (notes.length) await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); });
   if (notes.length || idLearn.length) await radioIds(env, notes, idLearn).catch(e => { st.log = [`${new Date().toISOString()} radioids ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   if (notes.length) await cadAdd(env, notes);
+  if (notes.length || dutyEv.length) await unitStatusUpdate(env, notes, dutyEv).catch(e => { st.log = [`${new Date().toISOString()} unitstatus ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   if (new Date().getSeconds() < 12) await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
@@ -3167,7 +3194,10 @@ async function imapAi(env, notes) {
     "NEVER INVENT: do not change wording to sound more professional; do not pick a unit number just because that unit is on duty (units_on_duty_today is not evidence by itself); do not add missing words; " +
     "do not change a 10-code without strong evidence; if unclear, leave the original. Context is evidence, not permission to guess. Most transmissions need no fixes. " +
     "List each fix as {from: exact text in the transcript, to: replacement, evidence: what in the context proves it}. Fill the other fields from the corrected text. " +
-    "Answer only with JSON: {\"items\": [{\"i\": 0, \"fixes\": [], \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"confidence\": 0.0}, ...]}";
+    "unit_status: what this transmission says about the SPEAKING unit's own status, only if it actually says it: 'available' (10-8, in service, clear), 'on_call' (en route / on scene / taking or reporting a call), " +
+    "'lunch_start' (going to lunch / 10-7 for lunch), 'lunch_end' (back from lunch), 'out_of_service' (10-7 not for lunch, truck down), 'on_duty' (10-41, clocking in), 'off_duty' (10-42, clocking out), or '' if it doesn't say. " +
+    "Never infer a status from silence or from time passing. " +
+    "Answer only with JSON: {\"items\": [{\"i\": 0, \"fixes\": [], \"kind\": \"...\", \"unit\": ..., \"road\": ..., \"dir\": \"...\", \"mp\": ..., \"type\": \"...\", \"status\": \"...\", \"vehicle\": \"...\", \"call\": ..., \"unit_status\": \"\", \"confidence\": 0.0}, ...]}";
   const user = JSON.stringify({ units_on_duty_today: notes[0]?.onduty || undefined, open_calls: open, earlier_transmissions: before, transmissions: notes.map((n, i) => ({ i, sec_after_first: n.at - notes[0].at, text: n.text, radio_id_owner: owner(n) || undefined })) });
   let items = null;
   for (const m of IMAP_AI_MODELS) {
@@ -3195,7 +3225,8 @@ async function imapAi(env, notes) {
     const dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(a.dir) ? a.dir : "";
     n.ai = { kind: ["dispatch", "self_report", "status", "info", "chatter"].includes(a.kind) ? a.kind : "chatter", unit, road, dir, mp,
       type: AI_TYPES.includes(a.type) ? a.type : "", status: ["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(a.status) ? a.status : "",
-      vehicle: String(a.vehicle || "").slice(0, 40), call: openNos.has(a.call) ? a.call : null, confidence: Math.round(conf * 100) / 100 };
+      vehicle: String(a.vehicle || "").slice(0, 40), call: openNos.has(a.call) ? a.call : null, confidence: Math.round(conf * 100) / 100,
+      ustat: ["available", "on_call", "lunch_start", "lunch_end", "out_of_service", "on_duty", "off_duty"].includes(a.unit_status) ? a.unit_status : "" };
     n.kind = n.ai.kind;
     if (conf < 0.4) continue;   // too unsure to fill anything in (still shown in Radio Activity)
     if (!n.units.length && unit) n.units = [unit];
@@ -3206,6 +3237,68 @@ async function imapAi(env, notes) {
     if (n.ai.call && conf >= 0.6) n.match = n.ai.call;
   }
 }
+// Unit status board: one record per unit per shift day (KV "unitstatus:<day>"), kept for the whole shift.
+// Every change has a time, the radio transmission it came from and whether it's confirmed. Rules first (10-41/42,
+// 10-8, 10-7, lunch, the CAD call the unit is on), then the AI's reading of what the unit said about itself.
+// Safeguards: silence never changes a status (a call closed by inactivity leaves the unit "Unconfirmed", not
+// available); off duty only on a 10-42 / clocking-out transmission; an unsure AI reading is marked Unconfirmed;
+// supervisor corrections are added on top (the radio evidence stays in the history); an older transmission
+// never overrides a newer confirmed status.
+const US_ORDER = ["Off duty", "Available", "On call", "Lunch", "Out of service", "Unconfirmed"];
+async function unitStatusUpdate(env, notes, dutyEv) {
+  const day = isoDay(); const key = `unitstatus:${day}`;
+  const board = (await env.KV.get(key, "json")) || { day, units: {} };
+  const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
+  const callOf = no => (cad.items || []).find(x => x.no === no);
+  const evs = [...dutyEv];
+  for (const n of notes) {
+    const u = n.ridUnit || (n.units.length === 1 ? n.units[0] : null);   // the speaker: radio ID first, else the one unit said
+    if (!u || n.offDuty) continue;
+    const t = n.text || "", base = { unit: u, at: n.at, id: n.id, text: t.slice(0, 160) };
+    const call = n.result?.no ? callOf(n.result.no) : null;
+    const lastTx = { ...base };
+    evs.push({ ...base, tx: lastTx });
+    let ev = null;
+    if (/\b(?:back from lunch|lunch is over|off (?:of )?lunch)\b/i.test(t)) ev = { to: "Available", why: "back from lunch", lunch: "end", confirmed: true };
+    else if (/\blunch\b/i.test(t) && /\b(?:10-7|going|heading|out|take|taking|start|on)\b/i.test(t)) ev = { to: "Lunch", why: "going to lunch", lunch: "start", confirmed: true };
+    else if (/\b10-7\b/.test(t)) ev = { to: "Out of service", why: "10-7 out of service", confirmed: true };
+    else if (call && ["Clear", "Completed", "Cancelled"].includes(call.status) && /\b10-(?:8|24|22)\b|\bclear\b|\btagged\b|\bin service\b/i.test(t)) ev = { to: "Available", why: `cleared call #${call.no} (${call.status})`, confirmed: true, call: null };
+    else if (/\b10-8\b|\bin service\b/i.test(t) && !(call && !CAD_CLOSED.has(call.status))) ev = { to: "Available", why: "10-8 in service", confirmed: true, call: null };
+    else if (call && !CAD_CLOSED.has(call.status) && (call.units || []).includes(u)) ev = { to: "On call", why: `${n.result.status === "new" ? "started" : "on"} call #${call.no}${call.type ? ` (${call.type})` : ""}`, confirmed: true, call: call.no };
+    else if (n.ai?.ustat) {
+      const m = { available: "Available", on_call: "On call", lunch_start: "Lunch", lunch_end: "Available", out_of_service: "Out of service", on_duty: "Available", off_duty: null }[n.ai.ustat];
+      if (m) ev = { to: n.ai.confidence >= 0.7 ? m : "Unconfirmed", why: `AI reading: ${n.ai.ustat.replace("_", " ")}${n.ai.confidence < 0.7 ? ` (unsure, ${n.ai.confidence})` : ""}`, confirmed: n.ai.confidence >= 0.7,
+        lunch: n.ai.ustat === "lunch_start" ? "start" : n.ai.ustat === "lunch_end" ? "end" : undefined, claimed: m };
+    }
+    if (ev) evs.push({ ...base, ...ev });
+  }
+  // Calls closed by inactivity: the unit's status becomes Unconfirmed (never assumed available).
+  for (const x of cad.items || []) if (x.autoClosed && x.autoClosed.at > (board.lastAuto || 0)) {
+    for (const u of x.units || []) if (board.units[u]?.call === x.no) evs.push({ unit: u, at: x.autoClosed.at, id: null, text: "", to: "Unconfirmed", why: `call #${x.no} closed for inactivity — no clear heard`, confirmed: false, call: null });
+    board.lastAuto = Math.max(board.lastAuto || 0, x.autoClosed.at);
+  }
+  evs.sort((a, b) => a.at - b.at);
+  for (const e of evs) {
+    const r = board.units[e.unit] ||= { unit: e.unit, status: "Unconfirmed", confirmed: false, since: e.at, clockIn: null, clockOut: null, lunches: [], call: null, lastTx: null, history: [] };
+    if (e.tx) { if (!r.lastTx || e.at >= r.lastTx.at) r.lastTx = e.tx; continue; }
+    if (r.history.some(h => h.id && h.id === e.id && h.to === e.to)) continue;   // already recorded
+    if (!e.confirmed && e.claimed && e.claimed === r.status) continue;   // an unsure reading that agrees with the current status changes nothing
+    if (e.at < (r.since || 0) && r.confirmed) { r.history.push({ at: e.at, to: e.to, why: `${e.why} (older than current status — not applied)`, id: e.id, text: e.text, confirmed: e.confirmed, applied: false }); continue; }
+    if (e.clock === "in" && !r.clockIn) r.clockIn = e.at;
+    if (e.clock === "out") r.clockOut = e.at;
+    if (e.clock === "in" && r.clockOut && e.at > r.clockOut) r.clockOut = null;   // clocked back in
+    if (e.lunch === "start") r.lunches.push({ start: e.at, end: null });
+    if (e.lunch === "end" || (r.status === "Lunch" && e.to !== "Lunch" && e.confirmed)) { const l = r.lunches.find(l => !l.end); if (l) l.end = e.at; }
+    if (!r.clockIn && e.to !== "Off duty" && e.confirmed) r.clockIn ||= null;   // first heard without a 10-41: clock-in stays unknown
+    const from = r.status;
+    if ("call" in e) r.call = e.call;
+    if (from !== e.to || e.call) r.history.push({ at: e.at, from, to: e.to, why: e.why, id: e.id, text: e.text, confirmed: e.confirmed, applied: true });
+    r.status = e.to; r.confirmed = e.confirmed; r.since = e.at;
+  }
+  for (const r of Object.values(board.units)) { r.history = r.history.slice(-120); r.shiftMin = r.clockIn ? Math.round(((r.clockOut || Math.floor(Date.now() / 1000)) - r.clockIn) / 60) : null; }
+  await env.KV.put(key, JSON.stringify(board));
+}
+
 // Groq's corrections are applied only when each one is checked: the "from" text really is in the transcript,
 // there's stated evidence, it adds at most 2 words, and any unit number it brings in is backed by context
 // (said in the last 15 minutes, on an open call, in this conversation, or the sender's radio ID) — never by the

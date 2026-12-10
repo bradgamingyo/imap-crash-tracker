@@ -2607,9 +2607,10 @@ async function imapAi(env, notes) {
   const before = ((await env.KV.get(`radiolog:${day}`, "json")) || []).filter(r => r.text && r.at < notes[0].at && notes[0].at - r.at < 900).slice(-10)
     .map(r => ({ sec_before: notes[0].at - r.at, text: r.text.slice(0, 200), units: r.units || [], call: r.cad || null }));
   const rids = (await env.KV.get("radioids", "json")) || {};
-  const owner = n => { const u = n.rid != null ? ridUnit(rids, String(n.rid), n.at) : null; return u && u !== "Triad" ? u : u === "Triad" ? "Triad console" : null; };
+  const owner = n => { const u = n.rid != null ? ridUnit(rids, String(n.rid), n.at) : null; return u && u !== "Triad" ? u : u === "Triad" ? (DISPATCH_RADIOS[String(n.rid)] || "Triad console") : null; };
   const sys = "You interpret transcripts of North Carolina DOT Incident Management Assistance Patrol (IMAP) radio: the Triad dispatch channel (dispatcher callsign 'Triad'), " +
-    "with IMAP operators (units 350-399), dispatch, and unit-to-unit talk. The transcripts come from a speech model (NVIDIA NeMo) trained on this channel: it writes lowercase words with no punctuation, " +
+    "with IMAP operators (units 350-399), dispatch, and unit-to-unit talk. Dispatch comes from Triad and also from STOC (NCDOT's Statewide Transportation Operations Center in Raleigh), " +
+    "which relays calls ('we had a call from Highway Patrol / High Point Control reporting...'); a transmission whose radio_id_owner is a dispatch console is dispatch, never a unit talking about itself. The transcripts come from a speech model (NVIDIA NeMo) trained on this channel: it writes lowercase words with no punctuation, " +
     "numbers as digits ('387 triad 10-8 40 eastbound at the 191'). NCDOT highways: I-40, I-85, I-74, I-77, I-95, I-73, I-285, US-52, US-421 and other North Carolina routes. " +
     "IMAP units are trucks P-350 to P-400, said 'P-368', '368' or 'three sixty-eight'. 'Triad' is often mis-transcribed as 'try it', 'tribe', 'Tryant', 'Strat', 'trying'. " +
     "The speech model may write 'I-285' as 'isolated 5' or 'I to 85'. Locations are road + direction + mile marker: '40 eastbound at the 191' = I-40 Eastbound mile marker 191; '421 south at the 234' = US-421; 'Business 40' or 'Salem Parkway' = US-421; '52' = US-52; '285' = I-285. " +
@@ -2689,9 +2690,16 @@ async function unitStatusUpdate(env, notes, dutyEv) {
   const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
   const callOf = no => (cad.items || []).find(x => x.no === no);
   const evs = [...dutyEv];
+  const rids = (await env.KV.get("radioids", "json")) || {};
   for (const n of notes) {
+    const disp = n.rid != null && ridUnit(rids, String(n.rid), n.at) === "Triad";   // a dispatch console (Triad, STOC)
     const u = n.ridUnit || (n.units.length === 1 ? n.units[0] : null);   // the speaker: radio ID first, else the one unit said
     if (!u || n.offDuty) continue;
+    if (disp) {   // dispatch talking: only a call it puts the unit on counts, never the words (they describe the unit, not the speaker)
+      const call = n.result?.no ? callOf(n.result.no) : null;
+      if (call && !CAD_CLOSED.has(call.status) && (call.units || []).includes(u)) evs.push({ unit: u, at: n.at, id: n.id, text: (n.text || "").slice(0, 160), to: "On call", why: `dispatched to call #${call.no}${call.type ? ` (${call.type})` : ""}`, confirmed: true, call: call.no });
+      continue;
+    }
     const t = n.text || "", base = { unit: u, at: n.at, id: n.id, text: t.slice(0, 160) };
     const call = n.result?.no ? callOf(n.result.no) : null;
     const lastTx = { ...base };
@@ -2857,7 +2865,11 @@ const CALL_SELF_RE = new RegExp(`^\\W*${UNIT_W}\\W+(?:(?:to|2|two)\\s*-?\\s*)?${
 // unit its radio belongs to (marked as such), so "10-8, vehicle tagged" lands on the right call.
 const SHARED_TRUCK = { am: "363", pm: "360" };
 const etMinutes = ts => { const d = new Date(new Date(ts * 1000).toLocaleString("en-US", { timeZone: "America/New_York" })); return d.getHours() * 60 + d.getMinutes(); };
+// Dispatch consoles, known for sure (told by the supervisor): their transmissions are never a driver talking,
+// whatever unit number is said on them. "Triad" = the dispatcher role in the CAD rules.
+const DISPATCH_RADIOS = { "2499835": "Triad TMC console", "2499970": "STOC (Raleigh dispatch)" };
 function ridUnit(rids, rid, at) {
+  if (DISPATCH_RADIOS[String(rid)]) return "Triad";
   const e = rids[String(rid)]; if (!e) return null;
   const c = e.c || {};
   if (c[SHARED_TRUCK.am] && c[SHARED_TRUCK.pm]) return etMinutes(at) < 13 * 60 + 30 ? SHARED_TRUCK.am : SHARED_TRUCK.pm;   // the shared truck radio

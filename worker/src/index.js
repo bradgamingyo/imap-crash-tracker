@@ -2697,8 +2697,8 @@ async function unitStatusUpdate(env, notes, dutyEv) {
     const lastTx = { ...base };
     evs.push({ ...base, tx: lastTx });
     let ev = null;
-    if (/\b(?:back from lunch|lunch is over|off (?:of )?lunch)\b/i.test(t)) ev = { to: "Available", why: "back from lunch", lunch: "end", confirmed: true };
-    else if (/\blunch\b/i.test(t) && /\b(?:10-7|going|heading|out|take|taking|start|on)\b/i.test(t)) ev = { to: "Lunch", why: "going to lunch", lunch: "start", confirmed: true };
+    if (/\b(?:back from (?:lunch|meal|break)|(?:lunch|meal break) is over|off (?:of )?(?:lunch|meal break))\b/i.test(t)) ev = { to: "Available", why: "back from lunch", lunch: "end", confirmed: true };
+    else if (/\b(?:lunch|meal(?: break)?)\b/i.test(t) && /\b(?:10-7|going|heading|out|take|taking|start|on)\b/i.test(t)) ev = { to: "Lunch", why: "going to lunch", lunch: "start", confirmed: true };
     else if (/\b10-7\b/.test(t)) ev = { to: "Out of service", why: "10-7 out of service", confirmed: true };
     else if (call && ["Clear", "Completed", "Cancelled"].includes(call.status) && /\b10-(?:8|24|22)\b|\bclear\b|\btagged\b|\bin service\b/i.test(t)) ev = { to: "Available", why: `cleared call #${call.no} (${call.status})`, confirmed: true, call: null };
     else if (/\b10-8\b|\bin service\b/i.test(t) && !(call && !CAD_CLOSED.has(call.status))) ev = { to: "Available", why: "10-8 in service", confirmed: true, call: null };

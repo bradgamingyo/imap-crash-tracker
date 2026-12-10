@@ -3049,7 +3049,11 @@ async function cadAdd(env, notes) {
     // Rules first; the AI reading fills in what the rules didn't catch (never the other way round).
     n.type = cadType(n.text) || n.ai?.type || "";
     const codes = cadCodes(n.text);
-    const status = cadStatus(n.text) || n.ai?.status || "";
+    let status = cadStatus(n.text) || n.ai?.status || "";
+    // A unit calling out that it's on / got a call ("378, Triad, I got a 10-82", "show me on a 10-78") is on scene:
+    // IMAP units call in what they found where they are. (Dispatch sending a unit stays "Dispatched".)
+    const unitTalking = n.kind !== "dispatch" && opener !== "dispatched" && (n.ridUnit || n.kind === "self_report" || opener === "self");
+    if (!status && n.type && unitTalking) status = "On scene";
     const entry = { at: n.at, text: n.text, url: n.url, status, codes, ...(n.ai ? { ai: n.ai } : {}) };
     if (op && op.origin === "self") cad.pend = { u: op.unit, at: n.at, entry };   // a unit calling in: its next words may start the call
     const lastNo = cad.items.find(x => x.no === cad.lastNo);

@@ -463,7 +463,7 @@ export default {
       if (!env.BCFY_SECRET || key !== await asrKey(env)) return new Response(JSON.stringify({ error: "bad key" }), { status: 403, headers: cors });
       const seen = (await env.KV.get("asrseen", "json")) || {};
       const info = { at: Date.now(), model: String(b.model || url.searchParams.get("model") || seen.model || "").slice(0, 80), gpu: String(url.searchParams.get("gpu") || seen.gpu || "").slice(0, 80) };
-      if (Date.now() - (seen.at || 0) > 15000 || info.model !== seen.model) await env.KV.put("asrseen", JSON.stringify({ ...seen, ...info }));
+      if (/^round\d|imap/i.test(info.model) && (Date.now() - (seen.at || 0) > 15000 || info.model !== seen.model)) await env.KV.put("asrseen", JSON.stringify({ ...seen, ...info }));
       if (url.pathname === "/api/asr-export") {
         // Dataset collector on the PC: every IMAP transmission of a day (audio link + the app's Whisper draft,
         // which is NOT a verified transcript). Radio logs are kept 7 days.
@@ -478,6 +478,10 @@ export default {
         const n = Math.min(200, +url.searchParams.get("n") || 60);
         return new Response(JSON.stringify(list.slice(-n).map(r => ({ id: r.id, at: r.at, dur: r.dur, url: r.url, whisper: r.text, status: r.status, units: r.units, note: r.note || "" }))), { headers: cors });
       }
+      // Only the IMAP-trained model's transcripts are used (an old copy running the untrained Parakeet is ignored).
+      const imapModel = /^round\d|imap/i.test(String(b.model || url.searchParams.get("model") || ""));
+      if (url.pathname === "/api/asr-result" && !imapModel) return new Response(JSON.stringify({ ok: true, ignored: "not the IMAP-trained model" }), { headers: cors });
+      if (url.pathname === "/api/asr-jobs" && !imapModel) return new Response(JSON.stringify({ jobs: [], sleep: 600 }), { headers: cors });
       if (url.pathname === "/api/asr-result") {
         const res = (await env.KV.get("asrres", "json")) || {};
         res[String(b.id || "").slice(0, 80)] = { t: String(b.text || "").slice(0, 1000), raw: String(b.raw || "").slice(0, 1000), err: String(b.err || "").slice(0, 200) || undefined, at: Math.floor(Date.now() / 1000), ms: Math.round(+b.ms || 0) };

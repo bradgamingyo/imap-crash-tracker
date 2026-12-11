@@ -35,19 +35,52 @@ export class Store extends DurableObject {
   async del(k) { await this.ctx.storage.delete(k); }
 }
 const KV_KEYS = /^(?:sub:|cams$|flowpts$|voicepack$)/;
+// Dec 11: the Durable Object ran out of its free 100,000 requests a day, so the main store is now a D1 database
+// (free: 5 million rows read and 100,000 rows written a day). Each key is one row. Reads fall back to the
+// Durable Object (when it answers) and then KV, and copy what they find into D1. Every run also remembers what
+// it already read or wrote (D1's free plan allows 50 queries per run).
+let d1Ready = null, doDownUntil = 0;
 function withStore(env) {
-  if (!env.STORE || env.__store) return env;
-  const kv = env.KV, stub = env.STORE.get(env.STORE.idFromName("main"));
+  if (env.__store || (!env.DB && !env.STORE)) return env;
+  const kv = env.KV, stub = env.STORE ? env.STORE.get(env.STORE.idFromName("main")) : null, db = env.DB;
   const parse = (v, type) => { if (v == null) return null; if (type !== "json") return v; try { return JSON.parse(v); } catch { return null; } };
+  const memo = new Map();   // this run's reads and writes (raw strings)
+  const ready = () => d1Ready ||= db.prepare("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, at INTEGER)").run().catch(e => { d1Ready = null; throw e; });
+  const fromDO = async k => {
+    if (!stub || Date.now() < doDownUntil) return null;
+    try { return await stub.get(k); } catch { doDownUntil = Date.now() + 10 * 60000; return null; }
+  };
   const KV = {
     async get(k, type) {
       if (KV_KEYS.test(k)) return kv.get(k, type);
-      let v = await stub.get(k);
-      if (v == null) { v = await kv.get(k); if (v != null) await stub.put(k, v).catch(() => {}); }   // first read after the move
+      if (memo.has(k)) return parse(memo.get(k), type);
+      let v = null;
+      if (db) {
+        await ready();
+        const row = await db.prepare("SELECT v FROM kv WHERE k = ?").bind(k).first();
+        if (row) v = row.v ?? null;   // a row with no value = known to be empty (no fallback lookups every run)
+        else {
+          v = (await fromDO(k)) ?? (await kv.get(k));
+          // Not copied while the Durable Object is down: it may still hold the real value (looked up again once it's back).
+          if (v != null || (stub && Date.now() >= doDownUntil) || !stub)
+            await db.prepare("INSERT OR REPLACE INTO kv (k, v, at) VALUES (?, ?, ?)").bind(k, v == null ? null : String(v), Date.now()).run().catch(() => {});
+        }
+      } else v = (await stub.get(k)) ?? (await kv.get(k));
+      memo.set(k, v);
       return parse(v, type);
     },
-    put: (k, v, opts) => KV_KEYS.test(k) ? kv.put(k, v, opts) : stub.put(k, String(v)),
-    delete: k => KV_KEYS.test(k) ? kv.delete(k) : stub.del(k),
+    async put(k, v, opts) {
+      if (KV_KEYS.test(k)) return kv.put(k, v, opts);
+      memo.set(k, String(v));
+      if (db) { await ready(); return db.prepare("INSERT OR REPLACE INTO kv (k, v, at) VALUES (?, ?, ?)").bind(k, String(v), Date.now()).run(); }
+      return stub.put(k, String(v));
+    },
+    async delete(k) {
+      if (KV_KEYS.test(k)) return kv.delete(k);
+      memo.set(k, null);
+      if (db) { await ready(); return db.prepare("DELETE FROM kv WHERE k = ?").bind(k).run(); }
+      return stub.del(k);
+    },
     list: o => kv.list(o),
   };
   return { ...env, KV, __store: true };
@@ -83,6 +116,7 @@ export default {
       // Storage health check: which store answers, and the error if one doesn't.
       const out = {};
       try { const stub = env.STORE.get(env.STORE.idFromName("main")); out.do = (await stub.get("state")) ? "ok" : "empty"; } catch (e) { out.do = String(e?.message || e).slice(0, 300); }
+      try { out.d1 = env.DB ? ((await env.DB.prepare("SELECT count(*) AS n FROM kv").first("n").catch(() => "no table yet")) + " keys") : "not bound"; } catch (e) { out.d1 = String(e?.message || e).slice(0, 300); }
       try { out.kv = (await env.KV.get("flowpts")) ? "ok" : "empty"; } catch (e) { out.kv = String(e?.message || e).slice(0, 300); }
       return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
     }

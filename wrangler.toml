@@ -29,6 +29,12 @@ class_name = "Store"
 tag = "v1"
 new_sqlite_classes = ["Store"]
 
+# Main store since Dec 11 (the Durable Object hit its free 100,000 requests/day): a D1 database.
+# No id on purpose: Cloudflare creates it automatically on first deploy.
+[[d1_databases]]
+binding = "DB"
+database_name = "imap-store"
+
 # The worker calls itself for each 15-second radio check, so each check is its own run with its own
 # allowance of outside requests (free plan: 50 per run).
 [[services]]

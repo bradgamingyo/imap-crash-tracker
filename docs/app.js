@@ -818,6 +818,27 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     stopSiren(); cadAu.dataset.url = b.dataset.au; cadAu.src = b.dataset.au; cadAu.play().catch(() => {});
   });
   let cadSig = "", cadHistMax = 40;
+  // Day picker: today or one of the 6 days before (calls are kept 30 days; search still covers 30).
+  let cadPastDay = "";
+  (function fillDays() {
+    const sel = $("cadPickDay"); if (!sel) return;
+    const opts = [];
+    for (let i = 0; i < 7; i++) {
+      const t = new Date(Date.now() - i * 86400000);
+      const iso = t.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const lab = i === 0 ? "Today" : i === 1 ? "Yesterday" : t.toLocaleDateString([], { timeZone: "America/New_York", weekday: "short", month: "numeric", day: "numeric" });
+      opts.push(`<option value="${i ? iso : ""}">${lab}</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    sel.addEventListener("change", () => {
+      cadPastDay = sel.value; cadData = null; cadOpen.clear?.();
+      $("cadPage").classList.toggle("pastday", !!cadPastDay);
+      if ($("cadQ").value) { $("cadQ").value = ""; cadQ = ""; $("cadSearchInfo").hidden = true; }
+      $("cadList").innerHTML = `<div class="cadempty">Loading ${esc(sel.options[sel.selectedIndex].text)}…</div>`;
+      cadView = cadPastDay ? "all" : cadView;
+      loadCad();
+    });
+  })();
   async function loadCad() {
     if (!me) return;
     if (!$("cadDetail").hidden) { if (cadDet) cadDetailLoad(); return; }   // the open call refreshes instead
@@ -826,10 +847,18 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const u = me.unit || "";
     $("cadZones").textContent = "IMAP CAD · " + (supKey ? "Supervisor · all zones" : [u ? `Unit ${u}` : "", ...rs.map(r => zoneName(r) || r.label)].filter(Boolean).join(" · "));
     try {
-      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}${supKey ? `&k=${encodeURIComponent(supKey)}` : ""}`, { cache: "no-store" })).json();
+      const pastDay = cadPastDay;
+      const j = await (await fetch(`${API_BASE}/api/cad?z=${encodeURIComponent(zs.join(","))}&u=${encodeURIComponent(u)}${supKey ? `&k=${encodeURIComponent(supKey)}` : ""}${pastDay ? `&d=${pastDay}` : ""}`, { cache: "no-store" })).json();
+      if (pastDay !== cadPastDay) return;   // the day was changed while this was loading
       $("cadDay").textContent = j.day || "";
-      $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      cadData = j; homeCad.at = Date.now(); paintRadio(j);
+      if (pastDay) {   // a past day from the archive: read-only, doesn't touch the console or the map
+        (j.items || []).forEach(x => { x.day = pastDay; });
+        $("cadUpd").textContent = "Past day · read only";
+        cadData = j;
+      } else {
+        $("cadUpd").textContent = "Updated " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        cadData = j; homeCad.at = Date.now(); paintRadio(j);
+      }
       if (cadQ) return;   // showing search results
       // Don't redraw (and cut off) a radio call that's playing.
       if (!cadAu.paused && !cadAu.ended) return;

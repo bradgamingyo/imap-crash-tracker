@@ -280,7 +280,7 @@ export default {
     if (url.pathname === "/api/cad-item") {
       // One call in full: map point, nearest camera and an AI summary of its radio log.
       const no = String(url.searchParams.get("no") || ""), d = String(url.searchParams.get("d") || "");
-      const cad = /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== isoDay() ? ((await env.KV.get(`cadarchive:${d}`, "json")) || { items: [] }) : await cadLoad(env);
+      const cad = /^\d{4}-\d{2}-\d{2}$/.test(d) && d !== isoDay() ? ((await cadArchive(env, d)) || { items: [] }) : await cadLoad(env);
       const x = (cad.items || []).find(i => i.no === no);
       if (!x) return new Response(JSON.stringify({ error: "not found" }), { status: 404, headers: cors });
       let point = null, cam = null;
@@ -317,7 +317,7 @@ export default {
       const out = [];
       for (let i = 0; i < days && out.length < 100; i++) {
         const d = isoDay(new Date(Date.now() - i * 86400000));
-        const cad = i === 0 ? await cadLoad(env) : await env.KV.get(`cadarchive:${d}`, "json");
+        const cad = i === 0 ? await cadLoad(env) : await cadArchive(env, d);
         if (!cad?.items) continue;
         for (const x of cad.items.slice().reverse()) {
           const dirs = { Eastbound: "eb east eastbound", Westbound: "wb west westbound", Northbound: "nb north northbound", Southbound: "sb south southbound" }[x.dir] || "";
@@ -399,14 +399,17 @@ export default {
       // Today's IMAP CAD calls for the zones asked for (?z=g1-r2,g1-r3).
       const want = new Set(String(url.searchParams.get("z") || "").split(",").filter(Boolean).slice(0, 6));
       const unit = (String(url.searchParams.get("u") || "").match(/\d{2,4}/) || [""])[0];
-      const cad = await cadLoad(env);
+      // ?d=YYYY-MM-DD: a past day from the archive (read-only; kept 30 days, the app offers the last 7).
+      const pd = String(url.searchParams.get("d") || "");
+      const past = /^\d{4}-\d{2}-\d{2}$/.test(pd) && pd !== isoDay();
+      const cad = past ? ((await cadArchive(env, pd)) || { day: pd, items: [] }) : await cadLoad(env);
       // Supervisors (with the supervisor code) see every IMAP call, not just their zones.
       const supAll = !!url.searchParams.get("k") && env.BCFY_SECRET && String(url.searchParams.get("k")).toLowerCase() === await supKey(env);
       const bst = (await env.KV.get("bcfy", "json")) || {};
       const rl = (await env.KV.get(`radiolog:${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`, "json")) || [];
       const radio = { onShift: bcfyOnShift(), lastCheck: bst.health?.lastCheck || null, lastText: bst.health?.lastText || null, waiting: (bst.queue || []).length,
         review: rl.filter(r => r.status === "review").length, heard: rl.length };
-      return new Response(JSON.stringify({ day: cad.day, radio, items: (cad.items || []).filter(x => supAll || x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
+      return new Response(JSON.stringify({ day: cad.day, past: past ? pd : undefined, radio: past ? { onShift: false, past: true } : radio, items: (cad.items || []).filter(x => supAll || x.zones.some(z => want.has(z)) || (unit && (x.units || []).includes(unit)) || !x.zones.length) }), { headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (url.pathname === "/api/subscribe" && req.method === "POST") {
       // A phone turning on alerts (or changing zone). One record per phone.
@@ -2568,6 +2571,18 @@ async function cadLoad(env) {
   return cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));
 }
 const isoDay = (d = new Date()) => d.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+// The CAD's own day is "12/10/2026" (en-US). Archive keys are YYYY-MM-DD of that day.
+const usToIso = s => { const m = String(s || "").match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : ""; };
+const isoShift = (d, n) => { const t = new Date(d + "T12:00:00Z"); t.setUTCDate(t.getUTCDate() + n); return t.toISOString().slice(0, 10); };
+// A past day's CAD. Archives written before 12/11 were filed one day early (time-zone slip), so the day before is
+// checked too — whichever one really is that day.
+async function cadArchive(env, d) {
+  for (const k of [d, isoShift(d, -1)]) {
+    const c = await env.KV.get(`cadarchive:${k}`, "json");
+    if (c && usToIso(c.day) === d) return c;
+  }
+  return null;
+}
 
 // IMAP radio says locations as "85, northbound at 87" / "40 eastbound at the 191": the comma after the road
 // number throws off the shared parser, so tidy that first.
@@ -3124,7 +3139,7 @@ async function cadAdd(env, notes) {
     // New day: yesterday's CAD goes to the archive (searchable for 30 days).
     if (cad.day && cad.items?.length) {
       const old = cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));
-      await env.KV.put(`cadarchive:${isoDay(new Date(cad.day))}`, JSON.stringify(old)).catch(() => {});
+      await env.KV.put(`cadarchive:${usToIso(cad.day) || isoDay(new Date(Date.now() - 86400000))}`, JSON.stringify(old)).catch(() => {});
       for (let d = 31; d <= 35; d++) await env.KV.delete(`cadarchive:${isoDay(new Date(Date.now() - d * 86400000))}`).catch(() => {});
     }
     cad = { day, seq: 0, items: [] };

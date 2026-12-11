@@ -297,3 +297,9 @@ main.view{padding-top:68px}
 .maplibregl-ctrl-attrib{background:rgba(13,17,23,.8)!important;color:var(--mute)!important}.maplibregl-ctrl-attrib a{color:var(--ink2)!important}
 .maplibregl-ctrl-group{background:var(--panel)!important;border:1px solid var(--line2)}.maplibregl-ctrl-group button .maplibregl-ctrl-icon{filter:invert(1)}
 .maplibregl-marker .mk,.mk{cursor:pointer}
+.cdaypick{display:flex;align-items:center;gap:8px;margin:6px 0 8px}
+.cdaypick label{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
+.cdaypick select{min-height:38px;border-radius:4px;border:1px solid var(--line2);background:var(--panel2);color:var(--ink);font:600 13.5px Inter,system-ui,sans-serif;padding:0 10px}
+/* past day: read only — no clearing calls, no live radio box */
+#cadPage.pastday .cadclear,#cadPage.pastday #cadRadio,#cadPage.pastday #createBtn{display:none!important}
+#cadPage.pastday .cdaypick select{border-color:var(--orange);color:var(--orangeInk)}

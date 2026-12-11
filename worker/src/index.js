@@ -891,7 +891,7 @@ export default {
       // A driver checked an unconfirmed report (scanner or camera) and found nothing: clear it for everyone.
       const b = await req.json().catch(() => ({}));
       const id = String(b.id || "");
-      if (!/^(scan|cam|sent)-[\w.-]{1,80}$/.test(id)) return new Response(JSON.stringify({ error: "Only scanner and camera reports can be cleared." }), { status: 400, headers: cors });
+      if (!/^(scan|cam|sent|tt)-[\w.-]{1,80}$/.test(id)) return new Response(JSON.stringify({ error: "Only scanner and camera reports can be cleared." }), { status: 400, headers: cors });
       const by = String(b.by || "").slice(0, 40);
       const cleared = ((await env.KV.get("cleared", "json")) || []).filter(x => Date.now() - x.at < 6 * 3600000 && x.id !== id);
       cleared.push({ id, at: Date.now(), by });
@@ -988,10 +988,21 @@ async function poll(env, opt = {}) {
   const dirOf = ev => (/^(North|South|East|West)bound$/i.test(ev.DirectionOfTravel || "") ? ev.DirectionOfTravel : String(ev.Description || "").match(/\b(North|South|East|West)bound\b/i)?.[0] || "").toLowerCase();
   const flow = await flowEvents(env, base.map(ev => ({ id: String(ev.ID), kind: ev.kind, road: ALIASES[ev.RoadwayName] || ev.RoadwayName, dir: dirOf(ev), mp: ev.mp ?? locs[String(ev.ID)]?.mp ?? null })))
     .catch(e => ({ events: [], backs: {}, status: `error ${String(e?.message || e).slice(0, 80)}` }));
-  const raw = [...base, ...flow.events.filter(ev => !cleared.has(String(ev.ID)))];
+  const tt = await tomtomStalls(env, opt).catch(e => ({ events: [], status: `error ${String(e?.message || e).slice(0, 80)}` }));
+  const raw = [...base, ...flow.events.filter(ev => !cleared.has(String(ev.ID))), ...tt.events.filter(ev => !cleared.has(String(ev.ID)))];
   await locate(flow.events);
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
   for (const c of crashes) if (flow.backs?.[String(c.id)]) c.flow = flow.backs[String(c.id)];   // TomTom slowdown behind it
+  // A TomTom stalled car where another source already has an incident: no second alert, it backs that one up.
+  {
+    const rd = c => ALIASES[c.road] || c.road;
+    for (let i = crashes.length - 1; i >= 0; i--) {
+      const t = crashes[i]; if (!/^tt-/.test(t.id)) continue;
+      const o = crashes.find(o => o !== t && !/^tt-/.test(o.id) && o.kind !== "slow" && o.mp != null && t.mp != null && rd(o) === rd(t)
+        && Math.abs(o.mp - t.mp) <= 1.5 && !(o.dir && t.dir && o.dir[0] !== t.dir[0]));
+      if (o) { o.tt = true; crashes.splice(i, 1); }
+    }
+  }
   // A unit called out at a scanner / camera alert's spot after it went up: the alert goes onto that unit's CAD call
   // and comes off the board (cleared for everyone, like "No incident found", noted as claimed by the unit).
   try {
@@ -1133,7 +1144,7 @@ async function poll(env, opt = {}) {
   for (const k of Object.keys(locs)) if (!live.has(k)) delete locs[k];
 
   const sources = { DriveNC: `ok: ${events.length} events`, CMPD: cmpdStatus,
-    Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status,
+    Scanner: scannerStatus, Cameras: patrol.status, Traffic: flow.status, TomTomStalls: tt.status,
     CameraConfirm: `${camn.count} looks today${camn.err ? ` · last error: ${camn.err}` : ""} · ${Object.entries(camv).map(([k, v]) => `${k}:${v.seen}/${v.n}`).join(" ") || "none"}` };
   // IMAP CAD calls touched in the last 2 hours ride along with the board (the full day is at /api/cad).
   const notes = (cadWithClears((await env.KV.get("imapcad", "json")) || { items: [] }, await env.KV.get("cadclears", "json")).items || []).filter(n => Date.now() - n.upd * 1000 < NOTE_TTL_MIN * 60000);
@@ -1376,6 +1387,74 @@ async function flowEvents(env, known) {
     });
   }
   return { events, backs, status: `${(st.runs || []).length} slow stretch(es), ${events.length} alerting, ${Object.keys(backs).length} merged into incidents · ${st.read}/${st.tiles} tiles` };
+}
+
+// ---------- TomTom broken-down vehicles (Traffic Incident Details, free tier) ----------
+// The Triad zones (the same area as the traffic-speed sweep) are asked on the full minute run, every 2 minutes
+// per box on shift (1 box ≈ 490 requests a day; free tier is 2,500 non-tile requests a day).
+// Saved to KV only when the list changes (or every 10 minutes), to stay inside the KV free writes.
+const TT_EVERY_MIN = 2;
+async function tomtomStalls(env, opt = {}) {
+  if (!env.TOMTOM_KEY) return { events: [], status: "off (TOMTOM_KEY not set)" };
+  const st = (await env.KV.get("ttstall", "json")) || { at: 0, list: [], wrote: 0 };
+  const pts = bcfyOnShift() && !opt.quick ? await flowPoints(env) : [];
+  // TomTom allows at most 10,000 km² per box: split the zone points west→east until each box fits.
+  const boxOf = ps => { const la = ps.map(p => p[2]), lo = ps.map(p => p[3]), pad = 0.01; return [Math.min(...lo) - pad, Math.min(...la) - pad, Math.max(...lo) + pad, Math.max(...la) + pad]; };
+  const areaKm = b => km(b[1], b[0], b[1], b[2]) * km(b[1], b[0], b[3], b[0]);
+  let boxes = [];
+  if (pts.length) for (let k = 1; k <= 6; k++) {
+    const srt = [...pts].sort((a, b) => a[3] - b[3]), size = Math.ceil(srt.length / k);
+    boxes = Array.from({ length: k }, (_, i) => boxOf(srt.slice(i * size, (i + 1) * size))).filter(b => Number.isFinite(b[0]));
+    if (boxes.every(b => areaKm(b) <= 9500)) break;
+  }
+  // More boxes → ask less often, so the day stays near 500 requests.
+  const every = TT_EVERY_MIN * Math.max(1, boxes.length);
+  const minute = Math.floor(Date.now() / 60000);
+  if (boxes.length && minute % every === 0 && Date.now() - st.at > 50000) {
+    {
+      const before = JSON.stringify([st.list, st.err || ""]);
+      const fields = "{incidents{type,geometry{type,coordinates},properties{id,iconCategory,startTime,lastReportTime,probabilityOfOccurrence,numberOfReports,events{description,code,iconCategory}}}}";
+      const u = `https://api.tomtom.com/traffic/services/5/incidentDetails?key=${encodeURIComponent(String(env.TOMTOM_KEY).trim())}&bbox=__BBOX__` +
+        `&fields=${encodeURIComponent(fields)}&language=en-US&categoryFilter=14&timeValidityFilter=present`;
+      st.at = Date.now(); st.every = every; st.boxes = boxes.length;
+      try {
+        const incidents = [], seenIds = new Set();
+        st.err = "";
+        for (const b of boxes) {
+          const r = await fetch(u.replace("__BBOX__", b.map(x => x.toFixed(4)).join(",")));
+          if (!r.ok) { st.err = `HTTP ${r.status} ${(await r.text()).slice(0, 80)}`; continue; }
+          for (const x of (await r.json()).incidents || []) { const id = x.properties?.id; if (id && seenIds.has(id)) continue; if (id) seenIds.add(id); incidents.push(x); }
+        }
+        if (!st.err || incidents.length) {
+          const j = { incidents };
+          // Place each on the nearest zone mile point (within 0.6 km); direction from which way its line runs.
+          const near = (la, lo) => { let b = null, bd = 0.6; for (const p of pts) { const d = km(la, lo, p[2], p[3]); if (d < bd) { bd = d; b = p; } } return b; };
+          st.list = (j.incidents || []).map(x => {
+            const pr = x.properties || {}, g = x.geometry || {};
+            const cs = g.type === "Point" ? [g.coordinates] : g.type === "LineString" ? g.coordinates : [];
+            if (!cs.length) return null;
+            const [lo, la] = cs[cs.length - 1];   // the end of the line is where the stall is (traffic runs toward it)
+            const a = near(la, lo); if (!a) return null;
+            const s0 = cs.length > 1 ? near(cs[0][1], cs[0][0]) : null;
+            let dir = "";
+            if (s0 && s0[0] === a[0] && s0[1] !== a[1]) dir = NS_ROADS.has(a[0]) ? (a[1] > s0[1] ? "Northbound" : "Southbound") : (a[1] > s0[1] ? "Eastbound" : "Westbound");
+            const t = Date.parse(pr.startTime || "") || Date.now();
+            return { id: String(pr.id || `${la},${lo}`).replace(/[^\w.-]/g, "").slice(0, 60), road: a[0], mp: a[1], dir, lat: la, lon: lo, t,
+              desc: (pr.events || []).map(e => e.description).filter(Boolean).join("; ") || "Broken down vehicle",
+              prob: pr.probabilityOfOccurrence || "", reports: pr.numberOfReports || null };
+          }).filter(Boolean);
+        }
+      } catch (e) { st.err = String(e?.message || e).slice(0, 80); }
+      if (JSON.stringify([st.list, st.err || ""]) !== before || Date.now() - (st.wrote || 0) > 10 * 60000) { st.wrote = Date.now(); await env.KV.put("ttstall", JSON.stringify(st)); }
+    }
+  }
+  const events = bcfyOnShift() && Date.now() - Math.max(st.at || 0, st.wrote || 0) < 15 * 60000 ? (st.list || []).map(x => ({
+    ID: `tt-${x.id}`, source: "TomTom – unconfirmed", kind: "disabled", EventType: "incident", EventSubType: "disabled vehicle",
+    RoadwayName: x.road, DirectionOfTravel: x.dir, mp: x.mp, Latitude: x.lat, Longitude: x.lon, County: "",
+    Reported: Math.floor(x.t / 1000), LastUpdated: Math.floor(st.at / 1000), LanesAffected: "", IsFullClosure: false, area: FLOW_GROUP,
+    Description: `TomTom: ${x.desc}${x.prob ? ` (${x.prob})` : ""}${x.reports ? ` · ${x.reports} driver report${x.reports > 1 ? "s" : ""}` : ""}. Check the cameras.`,
+  })) : [];
+  return { events, status: `checked every ${st.every || TT_EVERY_MIN} min (${st.boxes || 1} area${(st.boxes || 1) > 1 ? "s" : ""})${st.err ? ` · last error: ${st.err}` : ""} · ${events.length} broken-down vehicle(s) on our zones` };
 }
 
 // ---------- Camera patrol (Google Gemini, free tier) ----------
@@ -1697,8 +1776,8 @@ async function camLearn(env, hit, by) {
 const camLane = w => (String(w || "").match(/\b(?:right|left|middle|center)\s+(?:shoulder|lane)s?|\bmedian\b|\b(?:two or more|multiple|all)\s+lanes\b|\b(?:on-|off-)?ramp\b|\bgore(?: area)?\b/i) || [""])[0];
 // Automatic verification: how many independent sources back each incident — official report (DriveNC),
 // 911 (CMPD), radio, camera (AI patrol or the camera check), traffic speeds (TomTom) — within 1.5 miles on the same road.
-const SRC_LABEL = { official: "DriveNC", "911": "911", radio: "Radio", camera: "Camera", traffic: "Traffic speeds" };
-const srcType = c => c.kind === "slow" ? "traffic" : c.kind === "camera" ? "camera" : /^Scanner/.test(c.source || "") ? "radio" : /CMPD|911/.test(c.source || "") ? "911" : "official";
+const SRC_LABEL = { official: "DriveNC", "911": "911", radio: "Radio", camera: "Camera", traffic: "Traffic speeds", tomtom: "TomTom" };
+const srcType = c => c.kind === "slow" ? "traffic" : /^TomTom –/.test(c.source || "") ? "tomtom" : c.kind === "camera" ? "camera" : /^Scanner/.test(c.source || "") ? "radio" : /CMPD|911/.test(c.source || "") ? "911" : "official";
 function verifySources(crashes) {
   const rd = c => ALIASES[c.road] || c.road;
   for (const c of crashes) {
@@ -1706,6 +1785,7 @@ function verifySources(crashes) {
     const types = new Set([srcType(c)]);
     if (c.cam?.seen === "yes") types.add("camera");
     if (c.flow) types.add("traffic");   // TomTom slowdown merged into this incident
+    if (c.tt) types.add("tomtom");      // TomTom broken-down vehicle at the same spot
     if (c.mp != null) for (const o of crashes) {
       if (o === c || o.mp == null || rd(o) !== rd(c) || Math.abs(o.mp - c.mp) > 1.5) continue;
       if (c.dir && o.dir && c.dir[0] !== o.dir[0]) continue;   // other side of the highway
@@ -2937,7 +3017,7 @@ async function cadSummaries(env, H = {}) {
 }
 async function claimAlerts(env, crashes) {
   const out = new Set();
-  const cand = crashes.filter(c => /^(scan|cam)-/.test(c.id) && c.road && c.mp != null && Number.isFinite(+c.mp));
+  const cand = crashes.filter(c => /^(scan|cam|tt)-/.test(c.id) && c.road && c.mp != null && Number.isFinite(+c.mp));
   if (!cand.length) return out;
   const cad = (await env.KV.get("imapcad", "json")) || {};
   const now = Math.floor(Date.now() / 1000);

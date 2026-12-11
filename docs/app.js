@@ -418,7 +418,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // "All clear – no incident found": for unconfirmed scanner / camera reports, after a driver checks.
   const CLEARED_KEY = "imapct.cleared";
   let clearedIds = new Set((store.get(CLEARED_KEY) || []).filter(x => Date.now() - x.at < 6 * 3600000).map(x => x.id));
-  const clearable = c => !c.test && /^(scan|cam|sent)-/.test(String(c.id || ""));
+  const clearable = c => !c.test && /^(scan|cam|sent|tt)-/.test(String(c.id || ""));
   function clearHtml(c) {
     if (!clearable(c)) return "";
     return `<button type="button" class="clearbtn" data-clear="${esc(String(c.id))}">✓ All clear – no incident found</button>` +

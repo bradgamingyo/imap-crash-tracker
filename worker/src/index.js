@@ -639,7 +639,7 @@ export default {
         const cad = (await env.KV.get("imapcad", "json")) || {};
         const x = (cad.items || []).find(i => i.no === q("no"));
         if (!x) return new Response("no such call", { status: 400 });
-        for (const k of ["road", "dir", "type", "status", "veh"]) if (q(k) != null) x[k] = q(k);
+        for (const k of ["road", "dir", "type", "status", "veh", "outcome"]) if (q(k) != null) x[k] = q(k);
         if (q("mp") != null) x.mp = q("mp") === "" ? null : +q("mp");
         if (x.road && x.mp != null) x.zones = zonesAt(x.road, x.mp);
         x.upd = Math.max(...x.log.map(l => l.at));
@@ -2534,9 +2534,13 @@ function imapNote(c, text) {
 // ---------- IMAP CAD: every dispatched call for the day, by zone ----------
 // A call that gives a location starts a CAD incident (or joins an open one at the same spot);
 // a call with just a zone and a status ("302 on scene", "302 clear") updates that zone's open incident.
+// "UL" / "UTL" = unable to locate. Spoken "UL" comes through as "you al", "you el", "u l", "yule": only counted
+// after "I'm / I'll be / show me / on / we're / it's / 10-8 / clear …" so "you all" and ordinary words don't trip it.
+const UL_RE = /\b(?:unable to locate|u\.?\s?t\.?\s?l\.?|(?:(?:i'?m|i am|i'?ll be|i will be|be|show(?:\s+(?:me|us|him))?|on|we'?re|we are|it'?s|it is|its|10-8|clear(?:ing)?|and)\s+(?:a\s+|an\s+)?)(?:u\.?\s?l\.?|you\s?(?:al|el|ell|l)|yule|ul)\b)(?!\s*(?:the|this|that|go|be|need|know|have|can|get|right|good|doing|see)\b)/i;
 const CAD_STATUS = [
   ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],
   ["Clear", /\b(?:clear(?:ed|ing)?|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?)\b/i],
+  ["Clear", UL_RE],
   ["Completed", /\bassignment complete(?:d)?\b/i],
   ["Clear", /\b(?:vehicle|car|truck|it(?:'s| is)?)\s+(?:has been\s+|was\s+|is\s+)?tagged\b|\btagged (?:it|the (?:vehicle|car))\b/i],
   ["On scene", /\b(?:on scene|on location|arrived|out with)\b/i],
@@ -2551,7 +2555,7 @@ const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled", "Closed"]);
 const CAD_OUTCOMES = [
   ["Vehicle tagged (303 sticker)", /\b(?:vehicle|car|truck|it(?:'s| is)?)\s+(?:has been\s+|was\s+|is\s+)?tagged\b|\btagged (?:it|the (?:vehicle|car))\b|\b303 sticker\b/i],
   ["Gone on arrival", /\bgone on arrival\b|\bg\.?o\.?a\.?\b/i],
-  ["Unable to locate", /\bunable to locate\b|\bu\.?t\.?l\.?\b/i],
+  ["Unable to locate", UL_RE],
   ["Towed", /\b(?:been |got |getting )?towed\b|\bwrecker (?:has it|hooked|on scene)\b/i],
   ["Tire changed", /\b(?:changed|put on) (?:the |a |his |her )?(?:tire|spare)\b/i],
   ["Fuel provided", /\b(?:gave|provided|put in) (?:him |her |them )?(?:some )?(?:gas|fuel)\b/i],

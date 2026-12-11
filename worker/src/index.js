@@ -2507,7 +2507,11 @@ const CAD_TYPES = [
   ["Traffic control", /\b(?:traffic control|lane closure|close (?:the )?lane|block(?:ing)? (?:a |the )?lane|(?:lane|traffic) shift|queue)\b/i],   // not "shift change"
   ["Motorist assist", /\b(?:assist|motorist|stranded|pedestrian|walking)\b/i],
 ];
-const cadStatus = t => {
+// "10-78 when clear" / "when you're free" = asking dispatch to take the call once they're free, not a status.
+const ASK_CLEAR_RE = /\b(?:when|whenever|if|once)\s+(?:you(?:'re| are)?\s+|y'?all(?:'re| are)?\s+|ya\s+|u\s+|dispatch(?:'s| is)?\s+|triad(?:'s| is)?\s+)?(?:get\s+)?(?:clear|free|ready|available|able)\b/gi;
+const dropAskClear = t => String(t || "").replace(ASK_CLEAR_RE, " ");
+const cadStatus = t0 => {
+  const t = dropAskClear(t0);
   const codes = tenCodesIn(t);
   for (const st of ["Cancelled", "Clear", "Completed", "On scene", "En route"]) if (codes.some(n => CODE_STATUS[n] === st)) return st;
   return (CAD_STATUS.find(([, re]) => re.test(t)) || [null])[0];
@@ -2634,7 +2638,9 @@ async function imapBrain(env, notes, H = {}) {
     const road = AI_ROADS.includes(g.road) ? g.road : null;
     const mp = road && g.mp != null && Number.isFinite(Number(g.mp)) && mpFitsAny(road, Number(g.mp)) ? Number(g.mp) : null;
     const dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(g.dir) ? g.dir : "";
-    const status = ["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(g.status) ? g.status : "";
+    let status = ["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(g.status) ? g.status : "";
+    if (status === "Clear" && ASK_CLEAR_RE.test(n.text) && !/\b(?:clear|10-8|10-24|tagged|in service)\b/i.test(dropAskClear(n.text))) status = "";
+    ASK_CLEAR_RE.lastIndex = 0;
     n.ai = { kind, unit, road, dir, mp, type: AI_TYPES.includes(g.type) ? g.type : "", status, vehicle: "", call: null, confidence: Math.round(conf * 100) / 100,
       ustat: status === "Clear" ? "available" : status === "En route" || status === "On scene" ? "on_call" : "", by: "gemma" };
     n.kind = kind;
@@ -2769,7 +2775,7 @@ async function unitStatusUpdate(env, notes, dutyEv) {
     if (/\b(?:back from (?:lunch|meal|break)|(?:lunch|meal break) is over|off (?:of )?(?:lunch|meal break))\b/i.test(t)) ev = { to: "Available", why: "back from lunch", lunch: "end", confirmed: true };
     else if (/\b(?:lunch|meal(?: break)?)\b/i.test(t) && /\b(?:10-7|going|heading|out|take|taking|start|on)\b/i.test(t)) ev = { to: "Lunch", why: "going to lunch", lunch: "start", confirmed: true };
     else if (/\b10-7\b/.test(t)) ev = { to: "Out of service", why: "10-7 out of service", confirmed: true };
-    else if (call && ["Clear", "Completed", "Cancelled"].includes(call.status) && /\b10-(?:8|24|22)\b|\bclear\b|\btagged\b|\bin service\b/i.test(t)) ev = { to: "Available", why: `cleared call #${call.no} (${call.status})`, confirmed: true, call: null };
+    else if (call && ["Clear", "Completed", "Cancelled"].includes(call.status) && /\b10-(?:8|24|22)\b|\bclear\b|\btagged\b|\bin service\b/i.test(dropAskClear(t))) ev = { to: "Available", why: `cleared call #${call.no} (${call.status})`, confirmed: true, call: null };
     else if (/\b10-8\b|\bin service\b/i.test(t) && !(call && !CAD_CLOSED.has(call.status))) ev = { to: "Available", why: "10-8 in service", confirmed: true, call: null };
     else if (call && !CAD_CLOSED.has(call.status) && (call.units || []).includes(u)) ev = { to: "On call", why: `${n.result.status === "new" ? "started" : "on"} call #${call.no}${call.type ? ` (${call.type})` : ""}`, confirmed: true, call: call.no };
     else if (n.ai?.ustat) {

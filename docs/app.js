@@ -1908,7 +1908,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       if (me?.unit && Date.now() - posSentAt > 55000) {
         posSentAt = Date.now();
         fetch(`${API_BASE}/api/pos`, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ unit: me.unit, lat, lon, road: s.d <= 0.5 ? s.road : null, mp: s.d <= 0.5 ? mp : null, dir }) }).catch(() => { posSentAt = 0; });
+          body: JSON.stringify({ unit: me.unit, lat, lon, road: s.road, mp, dir }) })   // s is the nearest sign within a mile (signs can be ~0.8 km apart).catch(() => { posSentAt = 0; });
       }
     } catch { $("locSub").textContent = "Couldn't reach NCDOT — will retry."; lastQuery.t = 0; }
   }
@@ -2239,7 +2239,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         const [uj, sj] = await Promise.all([
           fetch(`${API_BASE}/api/units`, { cache: "no-store" }).then(r => r.json()),
           fetch(`${API_BASE}/api/unit-status`, { cache: "no-store" }).then(r => r.json()).catch(() => ({}))]);
-        const ups = (await Promise.all((uj.units || []).filter(u => u.pos?.road && u.pos.mp != null).map(async u => [u, await mmPoint(u.pos.road, u.pos.mp)]))).filter(([, p]) => p);
+        const ups = (await Promise.all((uj.units || []).filter(u => (u.pos?.road && u.pos.mp != null) || Number.isFinite(u.pos?.lat)).map(async u => [u, (u.pos.road && u.pos.mp != null ? await mmPoint(u.pos.road, u.pos.mp) : null) || (Number.isFinite(u.pos.lat) ? [u.pos.lat, u.pos.lon] : null)]))).filter(([, p]) => p);
         clearMarks("unit");
         for (const [u, pt] of ups) {
           const st = sj?.units?.[u.unit]?.status || (u.call?.open ? "On call" : "Available");

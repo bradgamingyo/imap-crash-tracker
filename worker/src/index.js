@@ -372,7 +372,7 @@ export default {
         const call = (cad.items || []).filter(x => (x.units || []).includes(u)).sort((a, b) => b.upd - a.upd)[0];
         const zone = p?.road && p.mp != null ? ALL_ROUTES.find(r => !r.id.startsWith("wk-") && r.seg.some(([rd, a, b]) => rd === (ALIASES[p.road] || p.road) && p.mp >= Math.min(a, b) && p.mp <= Math.max(a, b))) : null;
         return { unit: u, checkedIn: on.units?.[u] || null, offDuty: on.off?.[u] || null,
-          pos: p ? { road: p.road, mp: p.mp, dir: p.dir, at: p.at, zone: zone ? zoneName(zone) : "" } : null,
+          pos: p ? { road: p.road, mp: p.mp, dir: p.dir, at: p.at, zone: zone ? zoneName(zone) : "", lat: Math.round(p.lat * 1e3) / 1e3, lon: Math.round(p.lon * 1e3) / 1e3 } : null,
           call: call ? { no: call.no, type: call.type, status: call.status, road: call.road, dir: call.dir, mp: call.mp, open: !CAD_CLOSED.has(call.status), upd: call.upd } : null };
       }).sort((a, b) => +a.unit - +b.unit);
       return new Response(JSON.stringify({ units }), { headers: { ...cors, "Cache-Control": "no-store" } });
@@ -882,7 +882,7 @@ export default {
         await env.KV.put("unitpos", JSON.stringify(pos));
         return new Response(JSON.stringify({ ok: true }), { headers: cors });
       }
-      pos[u] = { lat: Math.round(lat * 1e4) / 1e4, lon: Math.round(lon * 1e4) / 1e4, road: AI_ROADS.includes(b.road) || /^(I|US)-\d+$/.test(b.road || "") ? b.road : null,
+      pos[u] = { lat: Math.round(lat * 1e4) / 1e4, lon: Math.round(lon * 1e4) / 1e4, road: AI_ROADS.includes(b.road) || /^(I|US|NC)-\d+$/.test(b.road || "") ? b.road : null,
         mp: Number.isFinite(Number(b.mp)) && b.mp !== null ? Math.round(Number(b.mp) * 10) / 10 : null, dir: String(b.dir || "").slice(0, 12), at: Date.now(), seen: Date.now() };
       await env.KV.put("unitpos", JSON.stringify(pos));
       return new Response(JSON.stringify({ ok: true }), { headers: cors });

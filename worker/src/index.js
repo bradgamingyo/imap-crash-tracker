@@ -2512,7 +2512,7 @@ const ASK_CLEAR_RE = /\b(?:when|whenever|if|once)\s+(?:you(?:'re| are)?\s+|y'?al
 const dropAskClear0 = t => String(t || "").replace(ASK_CLEAR_RE, " ");
 // "10-51 is 10-17" / "wrecker en route" / "trooper's on scene": someone ELSE is coming or there (wrecker, ambulance,
 // trooper, family…). That isn't our unit's status, so it never changes the call's status.
-const OTHER_PARTY_RE = /\b(?:10[\s-]?5[12]|wrecker|tow(?:\s*truck)?|rollback|trooper|highway patrol|hp|state patrol|pd|police|sheriff|deputy|fire(?:\s*department)?|fd|ems|ambulance|medic|family|friend|his ride|her ride|their ride|ride|aaa|roadside|insurance|husband|wife|son|daughter|owner|mechanic|dot|maintenance|crew)(?:\s+(?:is|are|was|has been|'s|s|will be|should be))?\s*(?:10[\s-]?17|10[\s-]?23|en\s?route|on the way|on scene|coming|headed|responding|out here|here)\b/gi;
+const OTHER_PARTY_RE = /\b(?:10[\s-]?5[12]|wrecker|tow(?:\s*truck)?|rollback|trooper|highway patrol|hp|state patrol|pd|police|sheriff|deputy|fire\s*(?:department|truck|engine)|fd|ems|ambulance|medic|family|friend|his ride|her ride|their ride|ride|aaa|roadside|insurance|husband|wife|son|daughter|owner|mechanic|dot|maintenance|crew)(?:\s+(?:is|are|was|has been|'s|s|will be|should be))?\s*(?:10[\s-]?17|10[\s-]?23|en\s?route|on the way|on scene|coming|headed|responding|out here|here)\b/gi;
 const dropAskClear = t => dropAskClear0(t).replace(OTHER_PARTY_RE, " ");
 const cadStatus = t0 => {
   const t = dropAskClear(t0);

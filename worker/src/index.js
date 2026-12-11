@@ -811,13 +811,22 @@ export default {
         // Announcement for every driver (must tap OK). text= sets a new one; clear=1 takes it down.
         if (url.searchParams.get("clear")) { await env.KV.put("notice", JSON.stringify({})); return new Response("notice cleared"); }
         // add= appends to the current text (long notices are set in pieces).
-        const cur = (await env.KV.get("notice", "json")) || {};
+        // draft=1 builds it off to the side; publish=1 then sends the draft to every phone in one go.
+        if (url.searchParams.get("publish")) {
+          const d = await env.KV.get("noticedraft", "json");
+          if (!d?.text) return new Response("no draft");
+          d.id = `n${Date.now()}`; d.at = Math.floor(Date.now() / 1000);
+          await env.KV.put("notice", JSON.stringify(d));
+          return new Response(`notice ${d.id} published: ${d.title} — ${d.text}`);
+        }
+        const slot = url.searchParams.get("draft") ? "noticedraft" : "notice";
+        const cur = (await env.KV.get(slot, "json")) || {};
         const add = url.searchParams.get("add");
         const text = (add != null ? `${cur.text || ""}${add}` : String(url.searchParams.get("text") || "")).replace(/[<>]/g, "").slice(0, 600);
         if (!text) return new Response(JSON.stringify(cur));
         const n = { id: `n${Date.now()}`, title: String(url.searchParams.get("title") || (add != null ? cur.title : "") || "Notice").replace(/[<>]/g, "").slice(0, 80), text, at: Math.floor(Date.now() / 1000) };
-        await env.KV.put("notice", JSON.stringify(n));
-        return new Response(`notice ${n.id} set: ${n.title} — ${n.text}`);
+        await env.KV.put(slot, JSON.stringify(n));
+        return new Response(`${slot} ${n.id} set: ${n.title} — ${n.text}`);
       }
       if (fmt === "cadmove") {
         // One-off repair: move single transmissions (said at `at` ±2 s, epoch seconds; comma list) from call `no` to call `into`.

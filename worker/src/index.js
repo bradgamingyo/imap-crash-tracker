@@ -113,6 +113,24 @@ export default {
 
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === "/api/diag" && url.searchParams.get("tt")) {
+      // TomTom check: every incident TomTom has in our zone box right now, by category (14 = broken-down vehicle).
+      const e2 = withStore(env), pts = await flowPoints(e2);
+      const la = pts.map(p => p[2]), lo = pts.map(p => p[3]);
+      const bbox = [Math.min(...lo) - 0.01, Math.min(...la) - 0.01, Math.max(...lo) + 0.01, Math.max(...la) + 0.01].map(x => x.toFixed(4)).join(",");
+      const fields = encodeURIComponent("{incidents{type,geometry{type,coordinates},properties{id,iconCategory,startTime,events{description,code}}}}");
+      const out = { bbox, points: pts.length };
+      for (const [name, extra] of [["all", ""], ["stalls", "&categoryFilter=14"]]) {
+        const r = await fetch(`https://api.tomtom.com/traffic/services/5/incidentDetails?key=${encodeURIComponent(String(env.TOMTOM_KEY).trim())}&bbox=${bbox}&fields=${fields}&language=en-US&timeValidityFilter=present${extra}`);
+        if (!r.ok) { out[name] = `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`; continue; }
+        const inc = (await r.json()).incidents || [], by = {};
+        for (const x of inc) by[x.properties?.iconCategory] = (by[x.properties?.iconCategory] || 0) + 1;
+        out[name] = { count: inc.length, byCategory: by, sample: inc.slice(0, 8).map(x => `${x.properties?.iconCategory}: ${(x.properties?.events || []).map(e => e.description).join("; ")}`) };
+      }
+      const st = await e2.KV.get("ttstall", "json");
+      out.saved = st ? { at: new Date(st.at).toISOString(), wrote: st.wrote ? new Date(st.wrote).toISOString() : null, list: (st.list || []).length, err: st.err || "", every: st.every, boxes: st.boxes } : null;
+      return new Response(JSON.stringify(out, null, 1), { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/diag") {
       // Storage health check: which store answers, and the error if one doesn't.
       const out = {};

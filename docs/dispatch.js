@@ -66,12 +66,13 @@ function paintUnits() {
   $("dcUnitsCount").textContent = on.length;
   const callWhere = no => { const x = (cad?.items || []).find(y => String(y.no) === String(no)); return x ? where(x) : ""; };
   const row = r => {
-    const loc = r.pos?.road ? where(r.pos) : r.call ? callWhere(r.call) : "";
+    const gps = !!(r.pos?.road || Number.isFinite(r.pos?.lat));
+    const loc = r.pos?.road ? where(r.pos) : gps ? "On map (no mile marker yet)" : r.call ? callWhere(r.call) : "";
     return `<tr class="dc-urow ${UNIT_CLS[r.status] || "u-unk"}" ${r.call ? `data-call="${esc(r.call)}"` : ""} tabindex="0">
       <td class="u-no"><span class="ustat-bar"></span>P-${esc(r.unit)}</td>
       <td class="u-st"><span class="uchip">${esc(r.status.toUpperCase())}</span><small>${esc(r.since ? elapsed(r.since) : "")}${r.confirmed === false && r.status !== "Unconfirmed" ? ` <span class="unc">unconfirmed</span>` : ""}</small></td>
       <td class="u-call">${r.call ? `#${esc(r.call)}` : "—"}</td>
-      <td class="u-loc">${esc(loc || "—")}${r.onApp ? `<span class="gps${r.pos?.road ? "" : " off"}" title="${r.pos?.road ? "GPS on the app" : "On the app, GPS off"}">●</span>` : ""}</td></tr>`;
+      <td class="u-loc">${esc(loc || "—")}${r.onApp ? `<span class="gps${gps ? "" : " off"}" title="${gps ? "GPS on the app" : "On the app, GPS off"}">●</span>` : ""}</td></tr>`;
   };
   box.innerHTML = rows.length ? `<table class="dc-table units"><thead><tr><th>Unit</th><th>Status</th><th>Call</th><th>Location</th></tr></thead><tbody>${on.map(row).join("")}</tbody></table>
     ${off.length ? `<details class="dc-off"><summary>Off duty (${off.length})</summary><table class="dc-table units"><tbody>${off.map(row).join("")}</tbody></table></details>` : ""}`

@@ -2742,7 +2742,7 @@ const UL_RE = /\b(?:unable to locate|u\.?\s?t\.?\s?l\.?|(?:(?:i'?m|i am|i'?ll be
 // "you can 10-22" to the only unit on a call still cancels it.
 const WAVEOFF_RE = /\b(?:you (?:can|could|may|go ahead and|can go ahead and(?: go)?)|go ahead and|y'?all can|disregard,?)\s*(?:go\s+)?10[\s-]?22\b|\b10[\s-]?22\b[^.]{0,30}\b(?:buddy|bud|brother|bro|man|sir|thanks|thank you|appreciate)/i;
 const DIRECT_RE = /\b\d{3}\b.{0,25}\b\d{3}\b.{0,15}\bdirect\b|\bon (?:a |the )?direct\b/i;
-const DUTY_RE = /\b(?:10[\s-]?7|10[\s-]?41|10[\s-]?42|lunch|meal|break|dinner|breakfast|on duty|off duty|clocking (?:in|out)|fuel(?:ing)?|gas up|getting gas|radio check|shift change|mileage|restroom|bathroom|10[\s-]?100)\b/i;
+const DUTY_RE = /\b(?:10[\s-]?7|10[\s-]?41|10[\s-]?42|lunch|meal|break|dinner|breakfast|on duty|off duty|clocking (?:in|out)|fuel(?:ing)?|gas up|getting gas|radio check|shift change|mileage|restroom|bathroom|10[\s-]?100|switch(?:ing)? (?:back )?(?:to |over to )?(?:truck|trucks|\d{3})|truck swap|swap(?:ping)? trucks)\b/i;
 const DUTY_CODES = new Set([4, 7, 8, 9, 41, 42, 100]);
 const CAD_STATUS = [
   ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],
@@ -3503,7 +3503,8 @@ async function cadAdd(env, notes) {
   cad = cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));   // app clears and corrections stay
   const md = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York", month: "2-digit", day: "2-digit" }).replace("/", "");
   const rank = x => { const i = CODE_TYPE.findIndex(([, l]) => l === x); return i < 0 ? (x && x !== "Call" ? 50 : 99) : i; };
-  const far = (a, b) => a.mp != null && b.mp != null && (a.road !== b.road || Math.abs(a.mp - b.mp) > 2);
+  const far = (a, b) => (a.mp != null && b.mp != null && (a.road !== b.road || Math.abs(a.mp - b.mp) > 2))
+    || (a.dir && b.dir && a.dir[0] !== b.dir[0] && a.road === b.road && !/^Unknown/.test(a.road || ""));   // other side of the highway = another call
   // Put one transmission on a call, recording which transmission each field came from.
   const attach = (item, n, entry, why) => {
     n.result = { status: "joined", no: item.no, note: why };
@@ -3584,15 +3585,17 @@ async function cadAdd(env, notes) {
     // onto one of its calls that's already cleared (that hid new calls in History).
     const freshCall = (cad.pend && cad.pend.entry !== entry && n.units.includes(cad.pend.u) && n.at - cad.pend.at <= 120) || (op && op.origin === "self");
     const byAi0 = n.match ? cad.items.find(x => x.no === n.match && x.status !== "Cancelled" && n.at - x.upd < 3 * 3600) : null;
-    const byAi = byAi0 && !(freshCall && CAD_CLOSED.has(byAi0.status)) ? byAi0 : null;
+    // A call-out with its own type and location ("10-82 421 north at the 232") is a new call: never onto one that's closed.
+    const callOut = !!(cadType(n.text) && n.mp != null);
+    const byAi = byAi0 && !((freshCall || callOut) && CAD_CLOSED.has(byAi0.status)) ? byAi0 : null;
     if (byAi && !far(byAi, n) && !otherUnits(byAi) && !(n.units.length && byAi.units?.length && !n.units.some(u => byAi.units.includes(u)) && n.type && rank(n.type) < 99 && byAi.type !== n.type)) {
       attach(byAi, n, entry, `matched by AI (${Math.round((n.ai?.confidence ?? 0) * 100)}% sure)`); continue;
     }
     if (!n.kind && IMAP_CHATTER_RE.test(n.text) && !cadType(n.text)) n.kind = "chatter";   // no AI reading: the obvious chatter
     // A driver (known by radio ID) saying something with substance goes on their own call that's going on —
     // "I checked off the ramp, didn't see any metal" is about the call they're on, even without a 10-code.
-    if (n.ridUnit && !op && !IMAP_ACK_RE.test(n.text) && !IMAP_CHATTER_RE.test(n.text) && n.text.trim().split(/\s+/).length >= 4) {
-      const own = cad.items.filter(x => (x.units || []).includes(n.ridUnit) && x.status !== "Cancelled"
+    if (n.ridUnit && !op && !IMAP_ACK_RE.test(n.text) && !IMAP_CHATTER_RE.test(n.text) && !DUTY_RE.test(n.text) && n.text.trim().split(/\s+/).length >= 4) {
+      const own = cad.items.filter(x => (x.units || []).includes(n.ridUnit) && x.status !== "Cancelled" && !(callOut && CAD_CLOSED.has(x.status))
         && (CAD_CLOSED.has(x.status) ? n.at - x.upd <= 600 : n.at - x.upd <= 1800)).sort((a, b) => b.upd - a.upd)[0];
       if (own && !far(own, n)) { attach(own, n, entry, `P-${n.ridUnit} talking (radio ID) about their call`); continue; }
     }
@@ -3609,7 +3612,7 @@ async function cadAdd(env, notes) {
     //    needs a clearly different place (more than 1.5 miles away) or a fresh dispatch from Triad with a new call type.
     const mine = x => (x.units || []).some(u => n.units.includes(u)) || x.zones.some(z => n.zones.includes(z));
     const open = cad.items.filter(x => !CAD_CLOSED.has(x.status) && mine(x) && !foreign(x) && n.at - x.upd < 3 * 3600).sort((a, b) => b.upd - a.upd);
-    const near = x => x.road && n.road && x.road === n.road && x.mp != null && n.mp != null && Math.abs(x.mp - n.mp) <= 1.5;
+    const near = x => x.road && n.road && x.road === n.road && x.mp != null && n.mp != null && Math.abs(x.mp - n.mp) <= 1.5 && !(x.dir && n.dir && x.dir[0] !== n.dir[0]);
     let item = null, why = "";
     if (n.mp != null) {
       item = open.find(near) || (open[0] && open[0].mp == null && !newKind(open[0]) && n.at - open[0].upd < 1800 ? open[0] : null);

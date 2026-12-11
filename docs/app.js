@@ -2293,6 +2293,41 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     mapBusy = false;
   }
 
+
+  // ---------- Auto-update: reload by itself when a new version is published (docs/version.json) ----------
+  // Never during an alarm or while someone is typing; otherwise when the app comes back on screen,
+  // or after a minute with no taps.
+  (() => {
+    const mine = (document.querySelector('meta[name="imap-version"]')?.content || "").trim();
+    if (!mine) return;
+    let pending = "", lastTouch = Date.now();
+    for (const ev of ["pointerdown", "keydown", "scroll"]) document.addEventListener(ev, () => { lastTouch = Date.now(); }, { passive: true, capture: true });
+    const busy = () => fatalOn || !$("alarm")?.hidden
+      || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "") || document.activeElement?.isContentEditable;
+    const go = () => {
+      if (!pending || busy()) return;
+      // Already reloaded for this version and still got the old page (site still publishing)? Wait 5 min, don't loop.
+      try {
+        const t = JSON.parse(sessionStorage.getItem("imapct.tried") || "{}");
+        if (t.v === pending && Date.now() - t.at < 5 * 60000) return;
+        sessionStorage.setItem("imapct.tried", JSON.stringify({ v: pending, at: Date.now() }));
+      } catch {}
+      try { sessionStorage.setItem("imapct.updated", pending); } catch {}
+      // A new address so the phone can't hand back the old page from its cache.
+      location.replace(`${location.pathname}?r=${encodeURIComponent(pending)}${location.hash}`);
+    };
+    const check = async () => {
+      try {
+        const j = await (await fetch(`version.json?t=${Date.now()}`, { cache: "no-store" })).json();
+        if (j?.v && String(j.v) !== mine) { pending = String(j.v); if (document.hidden || Date.now() - lastTouch > 60000) go(); }
+      } catch {}
+    };
+    setInterval(() => { if (!document.hidden) check(); }, 60000);
+    setInterval(() => { if (pending && Date.now() - lastTouch > 60000) go(); }, 10000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (pending) go(); else check(); } });
+    setTimeout(check, 15000);
+    try { if (sessionStorage.getItem("imapct.updated") === mine) { sessionStorage.removeItem("imapct.updated"); setTimeout(() => toast?.("App updated to the latest version.", 4000), 1500); } } catch {}
+  })();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
   else refreshPush();
 

@@ -3094,6 +3094,17 @@ async function unitStatusUpdate(env, notes, dutyEv) {
     for (const u of x.units || []) if (board.units[u]?.call === x.no) evs.push({ unit: u, at: x.autoClosed.at, id: null, text: "", to: "Unconfirmed", why: `call #${x.no} closed for inactivity — no clear heard`, confirmed: false, call: null });
     board.lastAuto = Math.max(board.lastAuto || 0, x.autoClosed.at);
   }
+  // A unit still shown On call whose call has been closed some other way (cleared in the app, by a supervisor,
+  // or a clear heard from someone else) isn't on that call any more: back to Available.
+  {
+    const shown = await cadLoad(env), now = Math.floor(Date.now() / 1000);
+    for (const r of Object.values(board.units)) {
+      if (r.status !== "On call" || !r.call) continue;
+      const x = (shown.items || []).find(i => i.no === r.call);
+      if (x && CAD_CLOSED.has(x.status) && !evs.some(e => e.unit === r.unit && e.to && e.at > r.since))
+        evs.push({ unit: r.unit, at: Math.max(now, (r.since || 0) + 1), id: null, text: "", to: "Available", why: `call #${x.no} was closed (${x.status})`, confirmed: true, call: null });
+    }
+  }
   evs.sort((a, b) => a.at - b.at);
   for (const e of evs) {
     const r = board.units[e.unit] ||= { unit: e.unit, status: "Unconfirmed", confirmed: false, since: e.at, clockIn: null, clockOut: null, lunches: [], call: null, lastTx: null, history: [] };

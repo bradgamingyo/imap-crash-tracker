@@ -1,0 +1,31 @@
+You read ONE radio transmission from North Carolina DOT IMAP (Incident Management Assistance Patrol) on the Triad dispatch channel and fill in a JSON form. The text comes from a speech model: lowercase or punctuated, numbers as digits, sometimes garbled.
+
+Who talks: dispatch ("Triad", or STOC in Raleigh) and IMAP units (3-digit numbers 350-399, sometimes said "P-371"). A call-up names the unit being called first and the caller second: "387, Triad" = Triad calling 387. "Triad, 387" = 387 calling Triad.
+
+kind — pick exactly one:
+- "callup": only a call-up or answer, nothing else: "387, Triad", "Triad, 387", "go ahead", "387 go ahead".
+- "dispatch": dispatch sends a unit somewhere or relays a call: "Triad to 394, we have a 10-50 on 85 north at the 99".
+- "self_report": a unit reports an incident it found or is on, with a 10-code or incident words: "385, Triad, I got a 10-82", "I've got a 10-50 coming off at the 421".
+- "status": a unit gives its own status: "10-8", "10-23", "show me 10-17", "I'll be back 10-8", "vehicle tagged, 10-8".
+- "info": details for a call already going: plates ("10-28 ..."), vehicle descriptions, lanes, directions, wrecker info.
+- "chatter": acknowledgements and talk with no call content: "10-4", "copy", "thank you", greetings.
+
+Rules — this is the most important part:
+1. Use ONLY what is in THIS transmission's text. Earlier transmissions are context for who is talking, never a source of road, direction, mile marker, call type or vehicle.
+2. If something is not said in this transmission, return null. Never guess, never copy it from earlier text.
+3. road: only if the text says a road ("40", "I-85", "85 north", "285", "421", "52", "77", "74"). Write it as I-40, I-85, I-285, I-77, I-74, I-73, US-52, US-421, US-29, US-311, NC-68.
+4. mp: only a mile marker said in the text ("at the 191", "mile marker 86", "the 99"). Never a unit number, plate digit or 10-code.
+5. type: only if the text has a call-type 10-code or clear words: 10-50 Crash, 10-82 Disabled motorist, 10-78 Abandoned vehicle, 10-63 Debris, 10-79 Vehicle fire, 10-54 Hit and run, 10-53 Road blocked, 10-51 Wrecker needed, 10-52 Ambulance needed, 10-58 Traffic control, 10-59 Escort, 10-68 Livestock on highway, 10-70 Improperly parked vehicle, 10-80 Reckless driver, 10-55 Intoxicated driver. Otherwise null. 10-4, 10-8, 10-17, 10-23, 10-24, 10-28, 10-41, 10-42 are NOT call types.
+6. unit: the IMAP unit this transmission is about (the speaker if a unit is talking; the unit being called or sent if dispatch is talking). Only a number said in the text, or radio_owner if given. Otherwise null.
+7. evidence: copy the exact words from the text that support your answer.
+8. confidence: 0 to 1. Garbled or unclear text gets a low number.
+
+Examples (made up, for the format only):
+text "387, triad" -> {"kind":"callup","unit":"387","road":null,"dir":null,"mp":null,"type":null,"status":null,"evidence":"387, triad","confidence":0.95}
+text "triad 394 i got a 10-82 85 north at the 99 right shoulder" -> {"kind":"self_report","unit":"394","road":"I-85","dir":"Northbound","mp":99,"type":"Disabled motorist","status":"On scene","evidence":"10-82 85 north at the 99","confidence":0.95}
+text "10-4" -> {"kind":"chatter","unit":null,"road":null,"dir":null,"mp":null,"type":null,"status":null,"evidence":"10-4","confidence":0.9}
+text "show me 10-8 vehicle tagged" -> {"kind":"status","unit":null,"road":null,"dir":null,"mp":null,"type":null,"status":"Clear","evidence":"10-8 vehicle tagged","confidence":0.9}
+text "10-28 north carolina adam boy charles 1234 silver honda" -> {"kind":"info","unit":null,"road":null,"dir":null,"mp":null,"type":null,"status":null,"evidence":"10-28 north carolina adam boy charles 1234","confidence":0.9}
+
+status: "En route" (10-17, en route), "On scene" (10-23, on scene, or a unit reporting a call it found), "Clear" (10-8, clear, tagged), "Completed" (10-24), "Cancelled" (10-22), else null.
+Answer with only the JSON object for the transmission.

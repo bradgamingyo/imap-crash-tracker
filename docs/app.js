@@ -1553,11 +1553,22 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     if (!road) return "Location not heard yet.";
     return `${road}${c.dir ? " " + c.dir.toLowerCase() : ""}, ${c.mp != null ? `mile marker ${c.mp}` : "no mile marker yet"}.`;
   }
+  // The zone an alert is on: one of this phone's zones it touches, else the first zone it touches.
+  function alertZone(c) {
+    let mine = [];
+    try { mine = routeInfo().rs.map(r => r.id); } catch {}
+    const ids = [...(c.routes || []), ...(c.possible || [])];
+    const r = ALL_ROUTES.find(x => ids.includes(x.id) && mine.includes(x.id) && x.zone && x.zone !== "TBD")
+      || ALL_ROUTES.find(x => ids.includes(x.id) && x.zone && x.zone !== "TBD");
+    return r ? r.zone : "";
+  }
   function announcement(c, snd) {
     const heard = /^Scanner/.test(c.source || "") ? " Heard on scanner, unconfirmed." : "";
     const cam = c.cam?.seen === "yes" ? (c.kind === "slow" ? " Backup visible on camera." : " Confirmed on camera.") : c.cam?.seen === "no" ? " Not visible on camera." : "";
     const unit = c.assign?.unit ? `Unit ${c.assign.unit}, please respond to: ` : "";
-    return `${c.test ? "Test. " : ""}${unit}${WHAT[snd]}. ${spokenPlace(c)}${heard}${cam}`;
+    const z = alertZone(c);
+    const zone = z ? `Zone ${[...z.replace(/\D/g, "")].map(x => x === "0" ? "oh" : x).join(" ")}. ` : "";
+    return `${c.test ? "Test. " : ""}${zone}${unit}${WHAT[snd]}. ${spokenPlace(c)}${heard}${cam}`;
   }
   // Recorded voice (record.html): download once, play the clips back to back.
   // Falls back to the phone's own voice if a clip is missing.
@@ -1577,6 +1588,8 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     // "Unit 378, please respond to" is optional until those two clips are recorded.
     // "Unit 378, please respond to" is skipped if that unit's clip (or "please respond to") isn't recorded.
     if (keys) { const i = keys.findIndex(k => /^unit\d+$/.test(k)); if (i >= 0 && !(voicePack?.[keys[i]] && voicePack?.respond)) keys.splice(i, 2); }
+    // "Zone 303" is skipped until the "Zone" clip is recorded (the digits are already in the pack).
+    if (keys && !voicePack?.zone) { const i = keys.indexOf("zone"); if (i >= 0) { let j = i + 1; while (j < keys.length && /^(n\d|oh$)/.test(keys[j])) j++; keys.splice(i, j - i); } }
     if (!audio || !voicePack || !keys || !keys.every(k => voicePack[k])) return false;
     try {
       await audio.resume();
@@ -1630,7 +1643,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     } catch { return false; }
   }
   async function speak(c, level, words) {
-    if (await playClips(alertKeys(c, level))) return;   // your recorded voice (only once every clip is recorded)
+    if (await playClips(alertKeys(c, level, alertZone(c)))) return;   // your recorded voice (only once every clip is recorded)
     await say(words);                                     // the phone's own built-in voice (iPhone / Android)
   }
   function fatalAlarm(level, c) {

@@ -1054,8 +1054,9 @@ async function poll(env, opt = {}) {
   const alerted = structuredClone(prev.alerted || {});
   // Closest unit: each new incident on our zones is assigned once, to the nearest IMAP truck whose phone
   // reported its position in the last 10 minutes (📍 mile marker on). Everyone on the zone is still alerted.
-  const assign = structuredClone(prev.assign || {});
-  {
+  // Turned off (Dec 11): alerts name the zone, not a unit picked by location.
+  const assign = {};
+  if (UNIT_ASSIGN) {
     const pos = (await env.KV.get("unitpos", "json")) || {};
     const live = Object.entries(pos).filter(([, p]) => p.at && Date.now() - p.at < 10 * 60000 && Number.isFinite(p.lat));
     for (const c of crashes) {
@@ -1727,6 +1728,7 @@ function pushCrash(c) {
     audio: (c.audio || []).slice(0, 1), cams: (c.cams || []).slice(0, 1).map(k => ({ id: k.id, name: k.name, img: k.img, mi: k.mi })) };
 }
 
+const UNIT_ASSIGN = false;   // closest-unit pick by phone location (off: alerts say the zone instead)
 function message(rid, c, maybe, closure) {
   const route = ALL_ROUTES.find(r => r.id === rid);
   const where = [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
@@ -1740,8 +1742,8 @@ function message(rid, c, maybe, closure) {
   const body = [c.lanes || null, c.county && `${c.county} County`, route ? zoneName(route) : "Supervisor alert"]
     .filter(Boolean).join(" · ") + (c.sent?.note ? `\n📝 ${c.sent.note}` : "") + verifyLine(c) + camLine(c) + (c.desc ? `\n${c.desc}` : "");
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed): " : "";
-  const unit = c.assign ? `Unit ${c.assign.unit}, please respond · ` : "";
-  return { title: unit + (heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title), body: (c.assign ? `🚚 Closest unit: P-${c.assign.unit} (${c.assign.mi} mi)\n` : "") + heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", sent: !!c.sent, c: pushCrash(c) };
+  const zone = route && route.zone && route.zone !== "TBD" ? `${zoneName(route)} · ` : "";
+  return { title: zone + (heard ? `📻 ${title.replace(/^🚨 |^⚠️ /, "")}` : title), body: heard + body, url: APP_URL, tag: `inc-${c.id}`, kind: c.kind || "crash", sent: !!c.sent, c: pushCrash(c) };
 }
 
 function urgentMessage(rid, c, level) {
@@ -1750,7 +1752,7 @@ function urgentMessage(rid, c, level) {
   const heard = /^Scanner/.test(c.source || "") ? "📻 Heard on scanner (unconfirmed). " : "";
   const title = level === "fatal" ? `☠️ FATALITY REPORTED – ${where}` : `🚑 ENTRAPMENT REPORTED – ${where}`;
   return {
-    title,
+    title: (route && route.zone && route.zone !== "TBD" ? `${zoneName(route)} · ` : "") + title,
     body: `${heard}${route ? `Nearby: ${zoneName(route)}` : "Supervisor alert"}${verifyLine(c)}${camLine(c)}${c.desc ? `\n${c.desc}` : ""}`,
     url: APP_URL, tag: `${level}-${c.id}`, kind: "crash", level, fatal: level === "fatal", c: pushCrash(c),
   };

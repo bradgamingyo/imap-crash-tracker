@@ -7,6 +7,8 @@ export const CLIPS = [
   // Dispatch: "Unit 378" (one clip per unit, P-350 to P-400) + "please respond to", before the call
   ...Array.from({ length: 51 }, (_, i) => [`unit${350 + i}`, `Unit ${350 + i}`]),
   ["respond", "please respond to"],
+  // Zone the alert is on: "Zone" · "three" · "oh" · "three" (optional: skipped until "Zone" is recorded)
+  ["zone", "Zone"],
   // What happened
   ["what_fatal", "Fatality reported"],
   ["what_entrap", "Entrapment reported"],
@@ -67,11 +69,17 @@ export function numberKeys(n) {
 }
 
 // The clip keys for one alarm, in order. Returns null if a needed clip doesn't exist for this road.
-export function alertKeys(c, level) {
+// "303" → zone n3 oh n3 · "104 E" → zone n1 oh n4 (letters are left off)
+export function zoneKeys(z) {
+  const d = String(z || "").replace(/\D/g, "");
+  return d ? ["zone", ...[...d].map(x => x === "0" ? "oh" : `n${x}`)] : [];
+}
+export function alertKeys(c, level, zone) {
   const keys = [];
   if (c.test) keys.push("test");
   // Closest unit first: "Unit 378" · "please respond to"
   if (c.assign?.unit) keys.push(`unit${c.assign.unit}`, "respond");
+  keys.push(...zoneKeys(zone));   // "Zone 303" first
   keys.push(`what_${level}`);
   const road = !c.road || c.road === "Unknown road" ? null : c.road;
   if (!road) keys.push("no_location");

@@ -2071,14 +2071,17 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
               const img = new Image();
               img.onload = () => {
                 const c = tile.getContext("2d");
-                c.drawImage(img, 0, 0, sz.x, sz.y);
+                // TomTom's colours are dark-on-dark; brighten them so green/orange/red stand out on satellite photos.
+                try { c.filter = "brightness(1.5) saturate(1.8)"; } catch {}
+                c.drawImage(img, 0, 0, sz.x, sz.y); c.drawImage(img, 0, 0, sz.x, sz.y);   // twice = more solid lines
+                try { c.filter = "none"; } catch {}
                 c.globalCompositeOperation = "destination-in";   // keep only the band along our roads
                 c.lineWidth = Math.max(16, Math.min(70, 2 ** (coords.z - 12) * 28)); c.lineCap = c.lineJoin = "round"; c.strokeStyle = "#000";
                 for (const l of px) { c.beginPath(); l.forEach((p, k) => k ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.stroke(); }
                 tt.ok++; show(); done(null, tile);
               };
               img.onerror = () => { tt.bad++; show(); done(new Error("traffic tile"), tile); };
-              img.src = `https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/${coords.z}/${coords.x}/${coords.y}.png?key=${encodeURIComponent(TOMTOM_MAP_KEY)}`;
+              img.src = `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/${coords.z}/${coords.x}/${coords.y}.png?key=${encodeURIComponent(TOMTOM_MAP_KEY)}`;
             });
             return tile;
           },

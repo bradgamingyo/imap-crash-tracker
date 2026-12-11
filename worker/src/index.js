@@ -3090,7 +3090,10 @@ function fixImapCodes(text) {
     // "3-9, 4-Triad" → "394, Triad"
     .replace(/^(\W*)3\s*-\s*(\d)\s*,?\s*-?\s*(\d)\s*-?\s*,?\s*(?=triad|detroit|try\s*it)/i, (m, a, b, c) => `${a}3${b}${c}, `)
     .replace(/^(\s*(?:P-?)?(?:3[5-9]\d|400)(?:,| to)\s*Triad[,.]?\s+|\s*Triad(?:,| to)\s*(?:P-?)?(?:3[5-9]\d|400)[,.]?\s+)2-?(\d\d)\b/i,
-    (m, head, nn) => TEN_NUMS.has(+nn) ? `${head}10-${nn}` : m);
+    (m, head, nn) => TEN_NUMS.has(+nn) ? `${head}10-${nn}` : m)
+    // "10-8 2" = 10-82 split in two (387, 12/11: a 10-82 call-up became a clear). Only when 10-8 is followed directly
+    // by one digit that makes a real 10-code, with no comma and nothing like "2 miles / 2 minutes / 2 units" after it.
+    .replace(/\b10-8 ([0-9])\b(?!\s*(?:\d|-|miles?|minutes?|mins?|units?|lanes?|cars?|vehicles?|of\b))/gi, (m, d) => TEN_NUMS.has(80 + +d) ? `10-8${d}` : m);
 }
 // "I'll be out with 385", "assisting 385", "backing up P-385", "10-76 to 385": units this one is joining.
 function assistUnits(text) {

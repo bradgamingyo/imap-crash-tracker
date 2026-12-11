@@ -2737,6 +2737,7 @@ const CODE_STATUS = { 22: "Cancelled", 8: "Clear", 24: "Completed", 23: "On scen
 const CAD_CLOSED = new Set(["Clear", "Completed", "Cancelled", "Closed"]);
 // How a call ended, when it's said on the radio ("10-8, vehicle tagged" = a 303 sticker went on an abandoned vehicle).
 const CAD_OUTCOMES = [
+  ["Signal 4 (towed, sat over 24 hrs)", /\b(?:signal|single|signals)\s*(?:4|four|for|fore)\b/i],
   ["Vehicle tagged (303 sticker)", /\b(?:vehicle|car|truck|it(?:'s| is)?)\s+(?:has been\s+|was\s+|is\s+)?tagged\b|\btagged (?:it|the (?:vehicle|car))\b|\b303 sticker\b/i],
   ["Gone on arrival", /\bgone on arrival\b|\bg\.?o\.?a\.?\b/i],
   ["Unable to locate", UL_RE],
@@ -2811,7 +2812,10 @@ const cadStatus = t0 => {
   return (CAD_STATUS.find(([, re]) => re.test(t)) || [null])[0];
 };
 // What the call is for: the 10-code first, else plain speech.
+// Signal 4: towing off a vehicle that has sat on the highway over 24 hours — an abandoned-vehicle call.
+const SIGNAL4_RE = /\b(?:signal|single|signals)\s*(?:4|four|for|fore)\b/i;
 const cadType = t => {
+  if (SIGNAL4_RE.test(t)) return "Abandoned vehicle";
   const codes = tenCodesIn(t);
   const hit = CODE_TYPE.find(([n]) => codes.includes(n));
   return hit ? hit[1] : (CAD_TYPES.find(([, re]) => re.test(t)) || [null])[0];
@@ -2993,6 +2997,7 @@ async function imapAi(env, notes) {
     "10-28 plate/registration info, 10-41 on duty, 10-42 off duty, 10-50 crash (PI injury, PD property damage), 10-51 wrecker needed, 10-52 ambulance needed, 10-53 road blocked, " +
     "10-63 debris, 10-78 abandoned vehicle, 10-79 vehicle fire, 10-82 disabled motorist, 10-83 vehicle registration report. " +
     "'I'll be back 10-8' / 'going to be 10-8' is often mis-transcribed as 'I'll be back tonight': it means the unit is clear (status Clear). " +
+    "'Signal 4' (request signal 4) means towing off a vehicle that has sat on the highway over 24 hours: an Abandoned vehicle call. " +
     "'Vehicle tagged' (often '10-8, vehicle tagged') means the unit put a 303 sticker on an abandoned vehicle and the call is finished (status Clear). A plate read out ('North Carolina Adam Boy Charles 1234') is not a unit or a mile marker. " +
     "Radio protocol: 'Triad to 378' or 'Triad, 378' (Triad calling the unit) starts a DISPATCHED call; '378 to Triad' or '378, Triad' (the unit calling Triad, " +
     "often answered 'Triad, 378, go ahead') starts a SELF-DISPATCHED call (kind self_report). The transmissions are consecutive and often one conversation (dispatcher and unit taking turns). For EACH transmission return: " +

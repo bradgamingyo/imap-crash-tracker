@@ -805,6 +805,23 @@ export default {
         }
         return new Response(`#${x.no} ${x.type} ${x.road} ${x.dir} ${x.mp} ${x.status} zones=${(x.zones || []).join(",")}`);
       }
+      if (fmt === "cadmove") {
+        // One-off repair: move single transmissions (said at `at` ±2 s, epoch seconds; comma list) from call `no` to call `into`.
+        const q = k => url.searchParams.get(k) || "";
+        const cad = (await env.KV.get("imapcad", "json")) || {};
+        const x = (cad.items || []).find(i => i.no === q("no")), into = (cad.items || []).find(i => i.no === q("into"));
+        const ats = q("at").split(",").map(Number).filter(Boolean);
+        if (!x || !into || !ats.length) return new Response("need no, into, at", { status: 400 });
+        const hit = l => !l.app && ats.some(a => Math.abs(l.at - a) <= 2);
+        const moved = x.log.filter(hit);
+        if (!moved.length) return new Response(`nothing at ${ats.join(",")} on #${x.no}: ${x.log.map(l => l.at).join(",")}`);
+        x.log = x.log.filter(l => !hit(l));
+        into.log = [...into.log, ...moved].sort((a, b) => a.at - b.at);
+        into.upd = Math.max(into.upd, ...moved.map(l => l.at));
+        if (x.log.length) x.upd = Math.max(...x.log.map(l => l.at));
+        await env.KV.put("imapcad", JSON.stringify(cad));
+        return new Response(`moved ${moved.length} from #${x.no} into #${into.no}: ${moved.map(l => String(l.text).slice(0, 80)).join(" | ")}`);
+      }
       if (fmt === "cadsplit") {
         // One-off repair: move a call's transmissions from time `from` on into a new call for `unit` at road/dir/mp.
         const q = k => url.searchParams.get(k) || "";

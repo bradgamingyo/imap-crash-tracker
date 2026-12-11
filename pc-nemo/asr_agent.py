@@ -1,7 +1,8 @@
 """IMAP Crash Tracker - NVIDIA NeMo transcriber.
 Runs on this PC: asks the app's server for new IMAP radio clips, transcribes them on the
-graphics card with NVIDIA Parakeet (NeMo), and sends the text back. If this PC is off,
-the app goes back to Whisper by itself."""
+graphics card with the IMAP-trained NeMo model, then reads each one with Gemma 4 E4B (local Ollama,
+the app's main radio "brain") and sends both back. If this PC is off, the app goes back to Whisper
+and Groq by itself. If Gemma isn't available, the text is still sent and Groq reads it."""
 import json, os, sys, time, traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.path.join(HERE, "config.json")))
@@ -23,7 +24,49 @@ def log(*a):
     try: print(line, flush=True)
     except Exception: pass
 
-import numpy as np, requests, av, torch
+import numpy as np, requests, av, torch, subprocess, collections
+
+# ---- Gemma 4 E4B (Ollama, on drive G:) ----
+OLLAMA = "http://127.0.0.1:11434"
+GEMMA = CFG.get("gemma_model", "gemma4:e4b")
+OLLAMA_EXE = CFG.get("ollama_exe", r"G:\IMAP NeMo\ollama\ollama.exe")
+GEMMA_PROMPT_FILE = CFG.get("gemma_prompt", r"G:\IMAP NeMo\gemma-agent\gemma_prompt_v2.txt")
+recent = collections.deque(maxlen=8)   # (time, text) of the last transmissions, for "who is talking" context
+
+def ollama_up():
+    try: return requests.get(f"{OLLAMA}/api/version", timeout=2).ok
+    except Exception: return False
+
+def start_ollama():
+    if ollama_up() or not os.path.exists(OLLAMA_EXE): return ollama_up()
+    env = dict(os.environ, OLLAMA_MODELS=os.path.join(BIG, "ollama", "models"))
+    subprocess.Popen([OLLAMA_EXE, "serve"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for _ in range(30):
+        time.sleep(1)
+        if ollama_up(): return True
+    return False
+
+def gemma_read(text):
+    """Gemma's reading of one transmission (dict), or None if Gemma isn't available."""
+    if not text or not GEMMA_PROMPT: return None
+    now = time.time()
+    before = [t[:160] for (ts, t) in list(recent)[-4:] if now - ts < 600]
+    user = json.dumps({"earlier_transmissions_for_who_is_talking_only": before, "transmission": {"text": text}})
+    body = {"model": GEMMA, "stream": False, "format": "json", "keep_alive": -1, "options": {"temperature": 0, "num_ctx": 4096},
+            "messages": [{"role": "system", "content": GEMMA_PROMPT}, {"role": "user", "content": user}]}
+    for attempt in range(2):
+        try:
+            out = json.loads(requests.post(f"{OLLAMA}/api/chat", json=body, timeout=60).json()["message"]["content"])
+            if isinstance(out.get("items"), list) and out["items"]: out = out["items"][0]
+            return out if isinstance(out, dict) else None
+        except Exception as e:
+            if attempt == 0 and not ollama_up(): start_ollama()
+            else: log("gemma failed:", repr(e)[:150]); return None
+    return None
+
+try: GEMMA_PROMPT = open(GEMMA_PROMPT_FILE, encoding="utf-8").read()
+except Exception: GEMMA_PROMPT = ""
 
 def decode(data: bytes) -> np.ndarray:
     """Any audio (m4a/mp3/wav) -> 16 kHz mono float32."""
@@ -78,6 +121,8 @@ def main():
             t0 = time.time(); txt = transcribe(m, a)
             log("TEST result", f"{(time.time()-t0)*1000:.0f}ms:", txt)
         return
+    log("Gemma:", "ready" if start_ollama() else "NOT available (Groq will read the radio)", GEMMA)
+    if ollama_up(): gemma_read("10-4")   # load Gemma onto the graphics card now
     base, key = CFG["server"].rstrip("/"), CFG["key"]
     s = requests.Session()
     done, fails = set(), 0
@@ -97,10 +142,14 @@ def main():
                 except Exception as e:
                     err = repr(e)[:200]; log("clip failed", job["id"], err)
                 ms = (time.time() - t0) * 1000
-                s.post(f"{base}/api/asr-result", json={"key": key, "id": job["id"], "text": txt, "raw": raw, "err": err, "ms": ms, "model": MODEL_NAME}, timeout=15)
+                g, t1 = None, time.time()
+                if txt and not err:
+                    g = gemma_read(txt); recent.append((time.time(), txt))
+                gms = (time.time() - t1) * 1000
+                s.post(f"{base}/api/asr-result", json={"key": key, "id": job["id"], "text": txt, "raw": raw, "err": err, "ms": ms, "model": MODEL_NAME, "g": g, "gms": gms}, timeout=15)
                 done.add(job["id"])
                 if len(done) > 2000: done = set(list(done)[-500:])
-                log(f"{job['id']} {len(audio)/16000:.1f}s {ms:.0f}ms | {txt}")
+                log(f"{job['id']} {len(audio)/16000:.1f}s {ms:.0f}ms | {txt}" + (f" | gemma {gms:.0f}ms {g.get('kind')} u={g.get('unit')} c={g.get('confidence')}" if g else ""))
             time.sleep(max(1, min(120, j.get("sleep", 3))))
         except Exception as e:
             fails += 1

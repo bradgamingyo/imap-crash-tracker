@@ -484,7 +484,8 @@ export default {
       if (url.pathname === "/api/asr-jobs" && !imapModel) return new Response(JSON.stringify({ jobs: [], sleep: 600 }), { headers: cors });
       if (url.pathname === "/api/asr-result") {
         const res = (await env.KV.get("asrres", "json")) || {};
-        res[String(b.id || "").slice(0, 80)] = { t: String(b.text || "").slice(0, 1000), raw: String(b.raw || "").slice(0, 1000), err: String(b.err || "").slice(0, 200) || undefined, at: Math.floor(Date.now() / 1000), ms: Math.round(+b.ms || 0) };
+        const g = b.g && typeof b.g === "object" && !Array.isArray(b.g) ? Object.fromEntries(Object.entries(b.g).slice(0, 14).map(([k, v]) => [String(k).slice(0, 20), typeof v === "string" ? v.slice(0, 200) : v])) : undefined;
+        res[String(b.id || "").slice(0, 80)] = { t: String(b.text || "").slice(0, 1000), raw: String(b.raw || "").slice(0, 1000), err: String(b.err || "").slice(0, 200) || undefined, at: Math.floor(Date.now() / 1000), ms: Math.round(+b.ms || 0), g, gms: g ? Math.round(+b.gms || 0) : undefined };
         const keep = Object.entries(res).sort((x, y) => y[1].at - x[1].at).slice(0, 300);
         await env.KV.put("asrres", JSON.stringify(Object.fromEntries(keep)));
         return new Response(JSON.stringify({ ok: true }), { headers: cors });
@@ -496,46 +497,6 @@ export default {
       const now = Math.floor(Date.now() / 1000);
       const jobs = !ASR_PRIMARY ? [] : (st.queue || []).filter(q => IMAP_DISPATCH.has(q.groupId) && !res[q.id] && now - q.ts < 1800).map(q => ({ id: q.id, url: q.url, dur: q.duration }));
       return new Response(JSON.stringify({ jobs, units: Object.keys(st.onduty?.units || {}), sleep: !ASR_PRIMARY ? 600 : jobs.length ? 1 : (wk && m >= 5 * 60 + 15 && m < 21 * 60 + 45 ? 3 : 60) }), { headers: cors });
-    }
-    if (url.pathname === "/api/gemma-jobs" || (url.pathname === "/api/gemma-result" && req.method === "POST")) {
-      // SHADOW MODE: Gemma 4 E4B on the supervisor's PC reads IMAP transmissions alongside Groq. Its readings are
-      // only stored and compared (supervisor page) — nothing in the CAD, unit status or alerts uses them.
-      const b = req.method === "POST" ? await req.json().catch(() => ({})) : {};
-      const key = String(b.key || url.searchParams.get("key") || "");
-      if (!env.BCFY_SECRET || key !== await asrKey(env)) return new Response(JSON.stringify({ error: "bad key" }), { status: 403, headers: cors });
-      const day = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-      const gk = `gemmares:${day}`;
-      const res = (await env.KV.get(gk, "json")) || {};
-      if (url.pathname === "/api/gemma-result") {
-        // Results come in batches (one storage write per batch, not per transmission).
-        for (const x of (Array.isArray(b.items) ? b.items : []).slice(0, 200)) {
-          const id = String(x.id || "").slice(0, 80); if (!id) continue;
-          const g = x.g && typeof x.g === "object" ? Object.fromEntries(Object.entries(x.g).slice(0, 14).map(([k, v]) => [String(k).slice(0, 20), typeof v === "string" ? v.slice(0, 200) : v])) : { error: String(x.err || "no answer").slice(0, 160) };
-          res[id] = { g, ms: Math.round(+x.ms || 0), at: Math.floor(Date.now() / 1000) };
-        }
-        await env.KV.put(gk, JSON.stringify(res), { expirationTtl: 8 * 86400 });
-        await env.KV.put("gemmaseen", JSON.stringify({ at: Date.now(), model: String(b.model || "").slice(0, 60), n: Object.keys(res).length }));
-        return new Response(JSON.stringify({ ok: true, stored: Object.keys(res).length }), { headers: cors });
-      }
-      const pending = new Set(String(url.searchParams.get("pending") || "").split(",").filter(Boolean));
-      const list = ((await env.KV.get(`radiolog:${day}`, "json")) || []).filter(r => r.text).sort((x, y) => x.at - y.at);
-      const now = Math.floor(Date.now() / 1000);
-      const jobs = [];
-      list.forEach((r, i) => {
-        if (res[r.id] || pending.has(r.id) || now - r.at > 1800 || jobs.length >= 20) return;
-        const before = list.slice(Math.max(0, i - 6), i).filter(x => r.at - x.at < 600).slice(-4).map(x => String(x.text).slice(0, 160));
-        jobs.push({ id: r.id, at: r.at, text: r.text, before });
-      });
-      return new Response(JSON.stringify({ jobs, sleep: jobs.length ? 1 : 10 }), { headers: cors });
-    }
-    if (url.pathname === "/api/gemma-shadow") {
-      // Supervisor page: Gemma's reading + the radio-ID rules next to what the live app (Groq + rules) decided.
-      if (!env.BCFY_SECRET || String(url.searchParams.get("k") || "").toLowerCase() !== await supKey(env)) return new Response(JSON.stringify({ error: "supervisor only" }), { status: 403, headers: cors });
-      const day = url.searchParams.get("d") || new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
-      const [list0, res, rids, seen] = await Promise.all([env.KV.get(`radiolog:${day}`, "json"), env.KV.get(`gemmares:${day}`, "json"), env.KV.get("radioids", "json"), env.KV.get("gemmaseen", "json")]);
-      const rows = (list0 || []).filter(r => r.text).sort((x, y) => x.at - y.at);
-      const out = rows.map((r, k) => res?.[r.id] ? { ...gemmaShadowRow(rows, k, res[r.id], rids || {}), id: r.id } : null).filter(Boolean);
-      return new Response(JSON.stringify({ day, seen: seen || null, total: rows.length, rows: out.reverse() }), { headers: cors });
     }
     if (url.pathname === "/api/sup-set" && req.method === "POST") {
       // Change the supervisor code. Needs the current supervisor token (or the old v1 code, once, to move over).
@@ -2190,7 +2151,7 @@ async function bcfyPollOnce(env) {
   // NeMo is the only transcriber for IMAP: its text is used as is (empty = no speech). Only a clip the PC
   // couldn't process (download/decode error) falls back to Whisper.
   for (const { c } of clips) if (ASR_PRIMARY && isImap(c) && asrRes[c.id] && !asrRes[c.id].err) {
-    texts.set(c, fixImapCodes(asrRes[c.id].t || "")); c.engine = "nemo"; c.nemoRaw = asrRes[c.id].raw || ""; H.nemo = (H.nemo || 0) + 1; }
+    texts.set(c, fixImapCodes(asrRes[c.id].t || "")); c.engine = "nemo"; c.nemoRaw = asrRes[c.id].raw || ""; c.gemma = asrRes[c.id].g || null; H.nemo = (H.nemo || 0) + 1; }
   // 1st choice: Groq's free Whisper (2,000 clips a day) — keeps Cloudflare's AI allowance free.
   if (env.GROQ_KEY && !aiOut) {
     for (const { c, bytes } of clips.filter(x => !texts.has(x.c))) {
@@ -2277,6 +2238,7 @@ async function bcfyPollOnce(env) {
         if (odd.length) n.offDuty = `P-${odd.join(", P-")} hasn't checked in today — number may be misheard`;
         if (c.second) n.second = c.second;
         n.eng = c.engine || "whisper";
+        if (c.engine === "nemo" && c.gemma) n.gemma = c.gemma;   // Gemma read exactly this text (not a Whisper redo)
         notes.push(n);
       }
       continue;
@@ -2395,7 +2357,7 @@ async function bcfyPollOnce(env) {
     }
     await env.KV.put("scanner", JSON.stringify(list.slice(-50)));
   }
-  if (notes.length) await imapAi(env, notes).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); });
+  if (notes.length) await imapBrain(env, notes, H).catch(e => { imapAiErr = String(e?.message || e).slice(0, 100); });
   if (notes.length || idLearn.length) await radioIds(env, notes, idLearn).catch(e => { st.log = [`${new Date().toISOString()} radioids ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   if (notes.length) await cadAdd(env, notes);
   if (notes.length || dutyEv.length) await unitStatusUpdate(env, notes, dutyEv).catch(e => { st.log = [`${new Date().toISOString()} unitstatus ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
@@ -2649,6 +2611,52 @@ const AI_TYPES = ["Crash", "Disabled motorist", "Disabled vehicle", "Debris", "V
   "Motorist assist", "Wrecker needed", "Ambulance needed", "Improperly parked vehicle", "Hit and run", "Livestock on highway", "Assist fire with traffic", "Escort"];
 const AI_ROADS = ["I-40", "I-85", "I-74", "I-77", "I-73", "I-285", "US-52", "US-421"];
 let imapAiErr = "";
+// ---------- The radio brain ----------
+// Gemma 4 E4B on the supervisor's PC reads every IMAP transmission right after NeMo transcribes it (tested 12/10:
+// 96-97% unit agreement, almost nothing made up, ~2.6 s each, no daily limit). Groq (GPT-OSS 120B, free daily
+// allowance) only gets the transmissions Gemma isn't sure about. Unit rules: a unit's own radio decides who is
+// talking; otherwise only a unit number actually said; never a guess. If Groq can't help (limit reached), Gemma's
+// reading is kept, marked unconfirmed, with no unit filled in that wasn't said or radioed.
+async function imapBrain(env, notes, H = {}) {
+  const rids = (await env.KV.get("radioids", "json")) || {};
+  const isUnit = u => /^\d{3}$/.test(String(u || "")) && +u >= IMAP_UNIT_MIN && +u <= IMAP_UNIT_MAX;
+  const unsure = [];
+  for (const n of notes) {
+    const g = n.gemma;
+    if (!g || g.error) { unsure.push(n); continue; }
+    const conf = Math.max(0, Math.min(1, Number(g.confidence) || 0));
+    const kind = g.kind === "callup" ? "chatter" : ["dispatch", "self_report", "status", "info", "chatter"].includes(g.kind) ? g.kind : "chatter";
+    // Unit: own radio > number said (Gemma's, only if it is in the words) > numbers the rules already found in the words.
+    const own = n.rid != null && !DISPATCH_RADIOS[String(n.rid)] ? ridUnit(rids, String(n.rid), n.at) : null;
+    const gd = String(g.unit ?? "").replace(/\D/g, "");
+    const said = isUnit(gd) && String(n.text).replace(/\D/g, "").includes(gd) ? gd : null;
+    const unit = isUnit(own) ? own : said || (n.units.length === 1 ? n.units[0] : null);
+    const road = AI_ROADS.includes(g.road) ? g.road : null;
+    const mp = road && g.mp != null && Number.isFinite(Number(g.mp)) && mpFitsAny(road, Number(g.mp)) ? Number(g.mp) : null;
+    const dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(g.dir) ? g.dir : "";
+    const status = ["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(g.status) ? g.status : "";
+    n.ai = { kind, unit, road, dir, mp, type: AI_TYPES.includes(g.type) ? g.type : "", status, vehicle: "", call: null, confidence: Math.round(conf * 100) / 100,
+      ustat: status === "Clear" ? "available" : status === "En route" || status === "On scene" ? "on_call" : "", by: "gemma" };
+    n.kind = kind;
+    // Not sure: low confidence, or call content (not chatter) with no unit we can stand behind.
+    if (conf < 0.7 || (kind !== "chatter" && !unit)) { unsure.push(n); continue; }
+    if (!n.units.length && unit) n.units = [unit];
+    if (n.mp == null && road && mp != null) { n.road = road; n.dir = n.dir || dir; n.mp = mp; }
+    else if (!n.road && road) { n.road = road; n.dir = n.dir || dir; }
+    if (!n.zones.length && n.mp != null) n.zones = zonesAt(n.road, n.mp);
+  }
+  H.gemma = (H.gemma || 0) + notes.length - unsure.length;
+  if (!unsure.length) return;
+  H.groqAsked = (H.groqAsked || 0) + unsure.length;
+  const kept = unsure.map(n => n.ai);
+  await imapAi(env, unsure);
+  unsure.forEach((n, i) => {
+    if (n.ai && n.ai !== kept[i]) { n.ai.by = "groq"; if (kept[i]) n.ai.gemma = { kind: kept[i].kind, confidence: kept[i].confidence }; return; }
+    if (!kept[i]) return;   // no Gemma reading and no Groq answer: rules only, as before
+    // Groq couldn't answer: keep Gemma's reading, marked unconfirmed; fill nothing in from it.
+    n.ai = { ...kept[i], confidence: Math.min(kept[i].confidence, 0.5), unconfirmed: true }; n.kind = n.ai.kind;
+  });
+}
 async function imapAi(env, notes) {
   if (!env.GROQ_KEY || !notes.length) return;
   const cad = (await env.KV.get("imapcad", "json")) || { items: [] };
@@ -2920,46 +2928,6 @@ const SHARED_TRUCK = { am: "363", pm: "360" };
 const etMinutes = ts => { const d = new Date(new Date(ts * 1000).toLocaleString("en-US", { timeZone: "America/New_York" })); return d.getHours() * 60 + d.getMinutes(); };
 // Dispatch consoles, known for sure (told by the supervisor): their transmissions are never a driver talking,
 // whatever unit number is said on them. "Triad" = the dispatcher role in the CAD rules.
-// ---------- Gemma shadow mode: the radio-ID rules (tested 12/10 on 240 transmissions, 96-97% agreement) ----------
-// 1. A unit's own radio decides who is talking. 2. On dispatch (or unknown) radios: a full 350-399 number Gemma
-// read counts only if it was said; then a unit number read from the words (one unit on duty only); then Gemma's
-// short number if it fits exactly one unit on duty. 3. Still unsure: the radio ID of the unit dispatch is talking
-// with — the unit that keys up next for "go ahead", the one that spoke last for "10-4" — marked UNCONFIRMED.
-function gemmaShadowRow(rows, k, gr, rids) {
-  const r = rows[k], g = gr.g || {};
-  const isUnit = u => /^3[5-9]\d$/.test(String(u || ""));
-  const own = j => { const u = ridUnit(rids, rows[j].rid, rows[j].at); return isUnit(u) ? u : null; };
-  const subseq = (sh, full) => { let i = 0; for (const ch of full) if (ch === sh[i]) i++; return i === sh.length; };
-  const onDuty = new Set(); for (let j = k - 1; j >= 0 && r.at - rows[j].at < 10800; j--) for (const u of rows[j].units || []) if (isUnit(u)) onDuty.add(u);
-  const digits = String(r.text).replace(/\D/g, "");
-  const pick = () => {
-    if (!DISPATCH_RADIOS[String(r.rid)]) { const o = own(k); if (o) return [o, "own radio ID", true]; }
-    const d = String(g.unit ?? "").replace(/\D/g, "");
-    if (isUnit(d) && digits.includes(d)) return [d, "number said (Gemma)", true];
-    const said = new Set();
-    for (const run of String(r.text).match(/\d+(?:[-. ]+\d+)*/g) || []) {
-      let dd = run.replace(/\D/g, ""); if (run.startsWith("10-") && dd.length > 3) dd = dd.replace(/^10\d/, "");
-      for (const u of onDuty) if (dd.includes(u)) said.add(u);
-    }
-    if (said.size === 1) return [[...said][0], "number read from the words", true];
-    const short = d.length >= 1 && d.length <= 2 ? [...onDuty].filter(u => subseq(d, u)) : [];
-    if (short.length === 1) return [short[0], `Gemma heard "${d}", only one unit on duty fits`, false];
-    const nxt = [], prv = [];
-    for (let j = k + 1; j < rows.length && j <= k + 5 && rows[j].at - r.at <= 20; j++) { const o = own(j); if (o && rows[j].at > r.at) nxt.push(o); }
-    for (let j = k - 1; j >= 0 && j >= k - 8 && r.at - rows[j].at <= 30; j--) { const o = own(j); if (o && rows[j].at < r.at) prv.push(o); }
-    const order = /go ahead/i.test(r.text) ? [["next", nxt], ["last", prv]] : [["last", prv], ["next", nxt]];
-    for (const [nm, lst] of order) if (lst.length && (!short.length || short.includes(lst[0]))) return [lst[0], `radio ID of the unit that spoke ${nm}`, false];
-    return [null, "no unit", false];
-  };
-  const [unit, why, confirmed] = pick();
-  const app = (r.units || []).filter(isUnit);
-  const kind = ["callup", "dispatch", "self_report", "status", "info", "chatter"].includes(g.kind) ? g.kind : null;
-  const conf = typeof g.confidence === "number" ? g.confidence : null;
-  const askGroq = !g.error && kind !== "chatter" && kind !== "callup" ? (!confirmed || (conf != null && conf < 0.6)) : false;
-  return { at: r.at, rid: r.rid ?? null, text: r.text, app: { units: app, kind: r.kind || r.ai?.kind || "", status: r.status || "", cad: r.cad || null, road: r.road || null, dir: r.dir || null, mp: r.mp ?? null },
-    gemma: { kind, unit: g.unit ?? null, road: g.road ?? null, dir: g.dir ?? null, mp: g.mp ?? null, type: g.type ?? null, status: g.status ?? null, confidence: conf, evidence: g.evidence ?? null, error: g.error || null, ms: gr.ms },
-    unit, why, confirmed, askGroq, agree: !app.length ? (unit ? "extra" : "both none") : unit ? (app.includes(unit) ? "same" : "different") : "blank" };
-}
 const DISPATCH_RADIOS = { "2499835": "Triad TMC console", "2499970": "STOC (Raleigh dispatch)" };
 function ridUnit(rids, rid, at) {
   if (DISPATCH_RADIOS[String(rid)]) return "Triad";

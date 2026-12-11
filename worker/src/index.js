@@ -320,68 +320,6 @@ export default {
       catch (err) { return new Response(JSON.stringify({ error: String(err?.message || err).slice(0, 120) }), { status: 500, headers: cors }); }
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
-    if (url.pathname === "/api/fill") {
-      // For the phone automation that fills in the Incident Clear app: one call as flat, ready-to-type fields.
-      // ?u=385 → that unit's most recent call today; ?no=1211-031 → that call.
-      const cad = await cadLoad(env);
-      const u = (String(url.searchParams.get("u") || "").match(/\d{3}/) || [""])[0], no = url.searchParams.get("no");
-      const x = no ? (cad.items || []).find(i => i.no === no)
-        : (cad.items || []).filter(i => (i.units || []).includes(u)).sort((a, b) => b.upd - a.upd)[0];
-      if (!x) return new Response(JSON.stringify({ error: no ? "no such call today" : `no call today for unit ${u || "?"}` }), { status: 404, headers: { ...cors, "Cache-Control": "no-store" } });
-      const tz = { timeZone: "America/New_York" };
-      const tm = s => s ? new Date(s * 1000).toLocaleTimeString("en-US", { ...tz, hour: "numeric", minute: "2-digit" }) : "";
-      const t24 = s => s ? new Date(s * 1000).toLocaleTimeString("en-GB", { ...tz, hour: "2-digit", minute: "2-digit" }) : "";
-      const first = re => (x.log || []).find(l => re.test(l.status || ""))?.at || null;
-      const times = { received: x.log?.[0]?.at || null, enroute: first(/^En route$/), onscene: first(/^On scene$/), clear: [...(x.log || [])].reverse().find(l => /^(Clear|Completed|Cancelled)$/.test(l.status || ""))?.at || null };
-      const plate = x.plate?.plate ? x.plate : null;
-      const f = {
-        no: x.no, unit: (x.units || [])[0] || u, units: (x.units || []).join(", "), type: x.type || "", status: x.status || "",
-        road: x.road || "", direction: x.dir || "", dir_short: { Northbound: "NB", Southbound: "SB", Eastbound: "EB", Westbound: "WB" }[x.dir] || "",
-        mile_marker: x.mp != null ? String(x.mp) : "", location: [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : ""].filter(Boolean).join(" "),
-        date: new Date((times.received || Date.now() / 1000) * 1000).toLocaleDateString("en-US", tz),
-        received: tm(times.received), enroute: tm(times.enroute), onscene: tm(times.onscene), clear: tm(times.clear),
-        received_24: t24(times.received), enroute_24: t24(times.enroute), onscene_24: t24(times.onscene), clear_24: t24(times.clear),
-        vehicle: x.veh || "", plate_state: plate?.state || "", plate: plate?.plate || "", outcome: x.outcome || "",
-        summary: x.summary?.text || "",
-      };
-      // Checkbox labels exactly as the Incident Clear app shows them (only what the radio clearly said; the driver checks the rest).
-      const said = (x.log || []).filter(l => !l.app).map(l => l.text || "").join(" \n ").toLowerCase();
-      const N = { one: 1, won: 1, two: 2, to: 2, too: 2, three: 3, four: 4, for: 4, five: 5, six: 6, seven: 7, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7 };
-      const lanes = new Set();
-      if (/\ball (?:travel )?lanes? (?:are |is )?(?:blocked|closed|shut)|\b10[\s-]?53\b/.test(said)) lanes.add("All Lanes");
-      for (const m of said.matchAll(/\blanes? (?:number )?(one|won|two|to|too|three|four|for|five|six|seven|[1-7])(?:\s*(?:and|&|,)\s*(one|two|three|four|five|six|seven|[1-7]))?\b/g))
-        for (const w of [m[1], m[2]]) if (w && N[w]) lanes.add(`Lane ${N[w]}`);
-      if (/\bleft shoulder\b/.test(said)) lanes.add("Left Shoulder");
-      if (/\bright shoulder\b|\bshoulder\b(?! left)/.test(said) && !/\bleft shoulder\b/.test(said)) lanes.add("Right Shoulder");
-      if (/\b(?:on|off|exit|entrance) ramp\b|\bramp\b/.test(said)) lanes.add("Exit/Entrance Ramp");
-      if (/\bgore\b/.test(said)) lanes.add("Gore");
-      const v = `${x.veh || ""} ${said}`.toLowerCase(), vt = new Set();
-      if (/tractor[\s-]?trailer|\bsemi\b|18[\s-]?wheeler|\btt\b/.test(v)) vt.add("TTL - Tractor-Trailer");
-      if (/box truck/.test(v)) vt.add("BOX - Box Truck");
-      if (/pick ?up|f-?150|f-?250|silverado|sierra|\bram\b|tacoma|tundra|colorado|frontier|ranger/.test(x.veh || "")) vt.add("PKT - Pick Up Truck");
-      if (/\bsuv\b|tahoe|suburban|explorer|expedition|equinox|escape|rav ?4|cr-?v|highlander|pilot|jeep|4runner|durango|traverse|rogue|pathfinder|santa fe|tucson|sorento|telluride/.test(x.veh || "")) vt.add("SUV - Sport Utility");
-      if (/\bvan\b|minivan|\brv\b|\bbus\b|camper|motor ?home/.test(x.veh || "")) vt.add("RVB - RV/Van/Bus");
-      if (/motorcycle|\bbike\b|harley/.test(v)) vt.add("MCY - Motorcycle");
-      if (/pedestrian/.test(v)) vt.add("PED - Pedestrian");
-      if (!vt.size && x.veh) vt.add("PAS - Passenger Vehicle");
-      if (!vt.size && /debris/i.test(x.type || "")) vt.add("NON - None");
-      const sv = new Set(), oc = x.outcome || "", ty = x.type || "";
-      if (/advance(?:d)? warning/.test(said)) sv.add("Advanced Warning");
-      if (/traffic control/i.test(ty) || /traffic control/.test(said)) sv.add("1 - Traffic Control");
-      if (/tagged/i.test(oc)) sv.add("3 - Tagged Vehicle");
-      if (/debris/i.test(ty) && x.status === "Clear" && !/unable/i.test(oc)) sv.add("7 - Removed Debris");
-      if (/tire/i.test(oc)) sv.add("8 - Tire");
-      if (/fuel/i.test(oc)) sv.add("9 - Fuel");
-      if (/jump/i.test(oc)) sv.add("10 - Jump Start");
-      if (/push(?:ed)?|pull(?:ed)? (?:it|him|her|them|the)/.test(said)) sv.add("17 - Pushed/Pulled");
-      if (/unable to locate/i.test(oc)) sv.add("24 - Unable to Locate");
-      if (x.status === "Cancelled") sv.add("21 - Disregard/Cancel Stop");
-      if (/oil dry|speedy dry/.test(said)) sv.add("42 - Oil Dry");
-      Object.assign(f, { lanes: [...lanes], vehicle_types: [...vt], services: [...sv],
-        lanes_text: [...lanes].join("|"), vehicle_types_text: [...vt].join("|"), services_text: [...sv].join("|"),
-        comments: [f.summary, x.plate?.plate ? `Plate ${[x.plate.state, x.plate.plate].filter(Boolean).join(" ")}` : "", x.veh ? `Vehicle: ${x.veh}` : ""].filter(Boolean).join(" · ").slice(0, 400) });
-      return new Response(JSON.stringify(f), { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
-    }
     if (url.pathname === "/api/cad-item") {
       // One call in full: map point, nearest camera and an AI summary of its radio log.
       const no = String(url.searchParams.get("no") || ""), d = String(url.searchParams.get("d") || "");

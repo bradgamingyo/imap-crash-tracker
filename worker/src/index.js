@@ -644,6 +644,17 @@ export default {
         if (x.road && x.mp != null) x.zones = zonesAt(x.road, x.mp);
         x.upd = Math.max(...x.log.map(l => l.at));
         await env.KV.put("imapcad", JSON.stringify(cad));
+        // A hand edit from the app would still win: put the same value there too (noted in the call's change log).
+        const ed = (await env.KV.get("cadedits", "json")) || {};
+        const e = ed.calls?.[x.no];
+        if (e) {
+          let ch = false;
+          for (const k of ["road", "dir", "type", "status", "veh"]) if (q(k) != null && k in (e.fields || {}) && e.fields[k] !== q(k)) {
+            e.audit = [...(e.audit || []), { at: Math.floor(Date.now() / 1000), by: "Supervisor (via Claude)", field: k, from: e.fields[k], to: q(k) }].slice(-100);
+            e.fields[k] = q(k); if (k === "status") e.statusAt = Math.floor(Date.now() / 1000); ch = true;
+          }
+          if (ch) await env.KV.put("cadedits", JSON.stringify(ed));
+        }
         return new Response(`#${x.no} ${x.type} ${x.road} ${x.dir} ${x.mp} ${x.status} zones=${(x.zones || []).join(",")}`);
       }
       if (fmt === "cadsplit") {

@@ -2678,6 +2678,9 @@ function imapNote(c, text) {
 // "UL" / "UTL" = unable to locate. Spoken "UL" comes through as "you al", "you el", "u l", "yule": only counted
 // after "I'm / I'll be / show me / on / we're / it's / 10-8 / clear …" so "you all" and ordinary words don't trip it.
 const UL_RE = /\b(?:unable to locate|u\.?\s?t\.?\s?l\.?|(?:(?:i'?m|i am|i'?ll be|i will be|be|show(?:\s+(?:me|us|him))?|on|we'?re|we are|it'?s|it is|its|10-8|clear(?:ing)?|and)\s+(?:a\s+|an\s+)?)(?:u\.?\s?l\.?|you\s?(?:al|el|ell|l)|yule|ul)\b)(?!\s*(?:the|this|that|go|be|need|know|have|can|get|right|good|doing|see)\b)/i;
+// The unit's own status, not a call: lunch / meal / break, 10-7, on and off duty, fuel, radio check, shift change, mileage.
+const DUTY_RE = /\b(?:10[\s-]?7|10[\s-]?41|10[\s-]?42|lunch|meal|break|dinner|breakfast|on duty|off duty|clocking (?:in|out)|fuel(?:ing)?|gas up|getting gas|radio check|shift change|mileage|restroom|bathroom|10[\s-]?100)\b/i;
+const DUTY_CODES = new Set([4, 7, 8, 9, 41, 42, 100]);
 const CAD_STATUS = [
   ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],
   ["Clear", /\b(?:clear(?:ed|ing)?|back in service|in service|gone on arrival|g\.?o\.?a\.?|unable to locate|u\.?t\.?l\.?)\b/i],
@@ -3549,7 +3552,10 @@ async function cadAdd(env, notes) {
     // A unit calling out a call by its 10-code ("I've got a 10-50 coming off at the 421…") starts it, even when
     // the location didn't parse.
     const typeCode = codes.some(c => cadType(`10-${c}`));
-    const starts = !aiSaysTalk && ((n.opener && (n.type || codes.length)) || (n.type && n.mp != null) || (unitTalking && n.type && typeCode)
+    // A unit's own duty status ("10-7 meal break", "going to lunch", "10-41", "10-42", "back from lunch", fuel, radio check,
+    // shift change) is never a call by itself: only a call type or a location makes it one.
+    const dutyOnly = !cadType(n.text) && n.mp == null && !n.veh && (DUTY_RE.test(n.text) || (codes.length && codes.every(c => DUTY_CODES.has(c))));
+    const starts = !aiSaysTalk && !dutyOnly && ((n.opener && (n.type || codes.length)) || (n.type && n.mp != null) || (unitTalking && n.type && typeCode)
       || (n.opener === "self" && n.mp != null && n.units.length)   // "385, Triad" … "Eastbound 201, left shoulder"
       || (["dispatch", "self_report"].includes(n.kind) && conf >= 0.7 && (n.type || n.mp != null)));
     if (!starts) {

@@ -33,6 +33,7 @@ export class Store extends DurableObject {
   async get(k) { return (await this.ctx.storage.get(k)) ?? null; }
   async put(k, v) { await this.ctx.storage.put(k, v); }
   async del(k) { await this.ctx.storage.delete(k); }
+  async keys() { return [...(await this.ctx.storage.list()).keys()]; }
 }
 const KV_KEYS = /^(?:sub:|cams$|flowpts$|voicepack$)/;
 // Dec 11: the Durable Object ran out of its free 100,000 requests a day, so the main store is now a D1 database
@@ -673,6 +674,94 @@ export default {
         if (ty) x.type = ty;
         await env.KV.put("imapcad", JSON.stringify(cad));
         return new Response(`#${x.no} type=${x.type} codes=${x.codes.join(",")} first="${x.log[0]?.text}"`);
+      }
+      if (fmt === "merge") {
+        // Dec 11 one-off: bring this morning's data back from the Durable Object (unreachable 10:13 AM–7 PM) into D1.
+        // step=special merges the busy records; step=rest&from=N copies other keys that D1 only has stale KV copies of.
+        const stub = env.STORE.get(env.STORE.idFromName("main"));
+        const doGet = async k => { const v = await stub.get(k); try { return v == null ? null : JSON.parse(v); } catch { return v; } };
+        const out = [];
+        if (url.searchParams.get("step") === "special") {
+          const iso = isoDay(), us = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
+          // CAD: every call from both stores (the new store's copy wins), in order.
+          {
+            const a = await doGet("imapcad"), b = (await env.KV.get("imapcad", "json")) || {};
+            if (a?.day && a.day === b.day) {
+              const have = new Set((b.items || []).map(x => x.no));
+              const add = (a.items || []).filter(x => !have.has(x.no));
+              b.items = [...add, ...(b.items || [])].sort((x, y) => (x.log?.[0]?.at || 0) - (y.log?.[0]?.at || 0));
+              b.seq = Math.max(b.seq || 0, a.seq || 0);
+              await env.KV.put("imapcad", JSON.stringify(b)); out.push(`imapcad +${add.length} calls (${add.map(x => x.no).join(", ")})`);
+            } else out.push(`imapcad skipped (days ${a?.day} / ${b.day})`);
+          }
+          for (const k of ["cadclears", "cadedits"]) {
+            const a = await doGet(k), b = (await env.KV.get(k, "json")) || {};
+            if (a?.day && (a.day === b.day || !b.day)) { const n = Object.keys(a.calls || {}).filter(c => !(c in (b.calls || {}))).length; await env.KV.put(k, JSON.stringify({ ...b, day: a.day, calls: { ...(a.calls || {}), ...(b.calls || {}) } })); out.push(`${k} +${n}`); }
+          }
+          for (const k of ["cadsum"]) {
+            const a = await doGet(k), b = await env.KV.get(k, "json");
+            if (a && typeof a === "object" && !Array.isArray(a)) { await env.KV.put(k, JSON.stringify({ ...a, ...(b || {}) })); out.push(`${k} merged`); }
+          }
+          // Radio IDs: for each radio, the record heard most recently.
+          {
+            const a = (await doGet("radioids")) || {}, b = (await env.KV.get("radioids", "json")) || {};
+            let n = 0; for (const [r, e] of Object.entries(a)) if (!b[r] || (e?.last || 0) > (b[r]?.last || 0)) { b[r] = e; n++; }
+            await env.KV.put("radioids", JSON.stringify(b)); out.push(`radioids ${n} from the old store`);
+          }
+          // Today's radio log.
+          {
+            const k = `radiolog:${iso}`, a = (await doGet(k)) || [], b = (await env.KV.get(k, "json")) || [];
+            const ids = new Set(b.map(x => x.id)), add = a.filter(x => !ids.has(x.id));
+            await env.KV.put(k, JSON.stringify([...add, ...b].sort((x, y) => x.at - y.at))); out.push(`${k} +${add.length}`);
+          }
+          // Unit status board: both halves of each unit's history; the current status is the newer store's.
+          {
+            const k = `unitstatus:${iso}`, a = (await doGet(k)) || { units: {} }, b = (await env.KV.get(k, "json")) || { day: iso, units: {} };
+            let n = 0;
+            for (const [u, x] of Object.entries(a.units || {})) {
+              const y = b.units[u];
+              if (!y) { b.units[u] = x; n++; continue; }
+              const seen = new Set((y.history || []).map(h => `${h.at}|${h.to}`));
+              y.history = [...(x.history || []).filter(h => !seen.has(`${h.at}|${h.to}`)), ...(y.history || [])].sort((p, q) => p.at - q.at);
+              y.clockIn = [x.clockIn, y.clockIn].filter(Boolean).sort((p, q) => p - q)[0] || null;
+              y.clockOut = y.clockOut || x.clockOut || null;
+              const ls = new Set((y.lunches || []).map(l => l.start));
+              y.lunches = [...(x.lunches || []).filter(l => !ls.has(l.start)), ...(y.lunches || [])].sort((p, q) => p.start - q.start);
+              n++;
+            }
+            await env.KV.put(k, JSON.stringify(b)); out.push(`${k} ${n} units merged`);
+          }
+          // Broadcastify: today's clip count (the daily spending cap) and who's on duty.
+          {
+            const a = await doGet("bcfy"), b = (await env.KV.get("bcfy", "json")) || {};
+            if (a?.day && a.day === b.day && !b.mergedDO) {
+              b.count = (b.count || 0) + (a.count || 0);
+              b.byCh = { ...(a.byCh || {}) }; for (const [c, v] of Object.entries((await env.KV.get("bcfy", "json"))?.byCh || {})) b.byCh[c] = (b.byCh[c] || 0) + v;
+              if (a.onduty?.day === b.onduty?.day) {
+                for (const [u, t] of Object.entries(a.onduty.units || {})) b.onduty.units[u] = Math.min(t, b.onduty.units[u] || t);
+                b.onduty.off = { ...(a.onduty.off || {}), ...(b.onduty.off || {}) };
+              } else if (a.onduty) b.onduty = a.onduty;
+              b.heard = [...(b.heard || []), ...(a.heard || [])].slice(0, 200);
+              b.mergedDO = true;
+              await env.KV.put("bcfy", JSON.stringify(b)); out.push(`bcfy count now ${b.count} (old store ${a.count})`);
+            } else out.push(`bcfy skipped (${a?.day} / ${b.day}${b.mergedDO ? ", already merged" : ""})`);
+          }
+          { const a = await stub.get("supcode"); if (a) { await env.KV.put("supcode", a); out.push("supcode from the old store"); } }
+          return new Response(out.join("\n"));
+        }
+        // Other keys: D1 only has a stale KV copy (or nothing) → take the old store's value. 10 keys per call.
+        const SKIP = /^(imapcad|cadclears|cadedits|cadsum|radioids|radiolog:|unitstatus:|bcfy|supcode|state|unitpos|scanner|camhits|cleared|ttstall|flowstate|asrres)/;
+        const keys = (await stub.keys()).filter(k => !KV_KEYS.test(k) && !SKIP.test(k)).sort();
+        const from = +(url.searchParams.get("from") || 0);
+        for (const k of keys.slice(from, from + 10)) {
+          const d1 = await env.DB.prepare("SELECT v FROM kv WHERE k = ?").bind(k).first();
+          const kvv = await env.KV.get(k).catch(() => null);
+          if (!d1 || d1.v == null || (kvv != null && d1.v === kvv)) {
+            const v = await stub.get(k);
+            if (v != null) { await env.DB.prepare("INSERT OR REPLACE INTO kv (k, v, at) VALUES (?, ?, ?)").bind(k, String(v), Date.now()).run(); out.push(`copied ${k}`); }
+          } else out.push(`kept ${k} (newer in D1)`);
+        }
+        return new Response(`${keys.length} keys, next from=${from + 10 < keys.length ? from + 10 : "done"}\n${out.join("\n")}`);
       }
       if (fmt === "cadset") {
         // One-off repair: set a call's fields (road, dir, mp, type, status, veh) back to what they should be.

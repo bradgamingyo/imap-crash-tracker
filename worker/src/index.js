@@ -2714,6 +2714,11 @@ function imapNote(c, text) {
 // after "I'm / I'll be / show me / on / we're / it's / 10-8 / clear …" so "you all" and ordinary words don't trip it.
 const UL_RE = /\b(?:unable to locate|u\.?\s?t\.?\s?l\.?|(?:(?:i'?m|i am|i'?ll be|i will be|be|show(?:\s+(?:me|us|him))?|on|we'?re|we are|it'?s|it is|its|10-8|clear(?:ing)?|and)\s+(?:a\s+|an\s+)?)(?:u\.?\s?l\.?|you\s?(?:al|el|ell|l)|yule|ul)\b)(?!\s*(?:the|this|that|go|be|need|know|have|can|get|right|good|doing|see)\b)/i;
 // The unit's own status, not a call: lunch / meal / break, 10-7, on and off duty, fuel, radio check, shift change, mileage.
+// A unit waving off another unit ("you can 10-22 buddy, appreciate your help", said unit to unit) cancels that unit's
+// response, not the call. Only from a unit's own radio or right after a "399 to 395 direct" call-up — dispatch saying
+// "you can 10-22" to the only unit on a call still cancels it.
+const WAVEOFF_RE = /\b(?:you (?:can|could|may|go ahead and|can go ahead and(?: go)?)|go ahead and|y'?all can|disregard,?)\s*(?:go\s+)?10[\s-]?22\b|\b10[\s-]?22\b[^.]{0,30}\b(?:buddy|bud|brother|bro|man|sir|thanks|thank you|appreciate)/i;
+const DIRECT_RE = /\b\d{3}\b.{0,25}\b\d{3}\b.{0,15}\bdirect\b|\bon (?:a |the )?direct\b/i;
 const DUTY_RE = /\b(?:10[\s-]?7|10[\s-]?41|10[\s-]?42|lunch|meal|break|dinner|breakfast|on duty|off duty|clocking (?:in|out)|fuel(?:ing)?|gas up|getting gas|radio check|shift change|mileage|restroom|bathroom|10[\s-]?100)\b/i;
 const DUTY_CODES = new Set([4, 7, 8, 9, 41, 42, 100]);
 const CAD_STATUS = [
@@ -3525,6 +3530,8 @@ async function cadAdd(env, notes) {
     const codes = cadCodes(n.text);
     let status = cadStatus(n.text) || n.ai?.status || "";
     if (["Clear", "Completed"].includes(status) && laneOnlyClear(n.text)) status = "";
+    if (DIRECT_RE.test(n.text)) cad.directAt = n.at;
+    if (status === "Cancelled" && WAVEOFF_RE.test(n.text) && (n.ridUnit || n.at - (cad.directAt || 0) <= 180)) status = "";
     // A unit calling out that it's on / got a call ("378, Triad, I got a 10-82", "show me on a 10-78") is on scene:
     // IMAP units call in what they found where they are. (Dispatch sending a unit stays "Dispatched".)
     const unitTalking = n.kind !== "dispatch" && opener !== "dispatched" && (n.ridUnit || n.kind === "self_report" || opener === "self");

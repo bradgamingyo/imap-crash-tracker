@@ -810,9 +810,12 @@ export default {
       if (fmt === "notice") {
         // Announcement for every driver (must tap OK). text= sets a new one; clear=1 takes it down.
         if (url.searchParams.get("clear")) { await env.KV.put("notice", JSON.stringify({})); return new Response("notice cleared"); }
-        const text = String(url.searchParams.get("text") || "").replace(/[<>]/g, "").slice(0, 600);
-        if (!text) return new Response(JSON.stringify(await env.KV.get("notice", "json")));
-        const n = { id: `n${Date.now()}`, title: String(url.searchParams.get("title") || "Notice").replace(/[<>]/g, "").slice(0, 80), text, at: Math.floor(Date.now() / 1000) };
+        // add= appends to the current text (long notices are set in pieces).
+        const cur = (await env.KV.get("notice", "json")) || {};
+        const add = url.searchParams.get("add");
+        const text = (add != null ? `${cur.text || ""}${add}` : String(url.searchParams.get("text") || "")).replace(/[<>]/g, "").slice(0, 600);
+        if (!text) return new Response(JSON.stringify(cur));
+        const n = { id: `n${Date.now()}`, title: String(url.searchParams.get("title") || (add != null ? cur.title : "") || "Notice").replace(/[<>]/g, "").slice(0, 80), text, at: Math.floor(Date.now() / 1000) };
         await env.KV.put("notice", JSON.stringify(n));
         return new Response(`notice ${n.id} set: ${n.title} — ${n.text}`);
       }

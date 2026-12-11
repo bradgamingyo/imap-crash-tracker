@@ -320,6 +320,32 @@ export default {
       catch (err) { return new Response(JSON.stringify({ error: String(err?.message || err).slice(0, 120) }), { status: 500, headers: cors }); }
       return new Response(JSON.stringify({ ok: true }), { headers: cors });
     }
+    if (url.pathname === "/api/fill") {
+      // For the phone automation that fills in the Incident Clear app: one call as flat, ready-to-type fields.
+      // ?u=385 → that unit's most recent call today; ?no=1211-031 → that call.
+      const cad = await cadLoad(env);
+      const u = (String(url.searchParams.get("u") || "").match(/\d{3}/) || [""])[0], no = url.searchParams.get("no");
+      const x = no ? (cad.items || []).find(i => i.no === no)
+        : (cad.items || []).filter(i => (i.units || []).includes(u)).sort((a, b) => b.upd - a.upd)[0];
+      if (!x) return new Response(JSON.stringify({ error: no ? "no such call today" : `no call today for unit ${u || "?"}` }), { status: 404, headers: { ...cors, "Cache-Control": "no-store" } });
+      const tz = { timeZone: "America/New_York" };
+      const tm = s => s ? new Date(s * 1000).toLocaleTimeString("en-US", { ...tz, hour: "numeric", minute: "2-digit" }) : "";
+      const t24 = s => s ? new Date(s * 1000).toLocaleTimeString("en-GB", { ...tz, hour: "2-digit", minute: "2-digit" }) : "";
+      const first = re => (x.log || []).find(l => re.test(l.status || ""))?.at || null;
+      const times = { received: x.log?.[0]?.at || null, enroute: first(/^En route$/), onscene: first(/^On scene$/), clear: [...(x.log || [])].reverse().find(l => /^(Clear|Completed|Cancelled)$/.test(l.status || ""))?.at || null };
+      const plate = x.plate?.plate ? x.plate : null;
+      const f = {
+        no: x.no, unit: (x.units || [])[0] || u, units: (x.units || []).join(", "), type: x.type || "", status: x.status || "",
+        road: x.road || "", direction: x.dir || "", dir_short: { Northbound: "NB", Southbound: "SB", Eastbound: "EB", Westbound: "WB" }[x.dir] || "",
+        mile_marker: x.mp != null ? String(x.mp) : "", location: [x.road, x.dir, x.mp != null ? `MM ${x.mp}` : ""].filter(Boolean).join(" "),
+        date: new Date((times.received || Date.now() / 1000) * 1000).toLocaleDateString("en-US", tz),
+        received: tm(times.received), enroute: tm(times.enroute), onscene: tm(times.onscene), clear: tm(times.clear),
+        received_24: t24(times.received), enroute_24: t24(times.enroute), onscene_24: t24(times.onscene), clear_24: t24(times.clear),
+        vehicle: x.veh || "", plate_state: plate?.state || "", plate: plate?.plate || "", outcome: x.outcome || "",
+        summary: x.summary?.text || "",
+      };
+      return new Response(JSON.stringify(f), { headers: { ...cors, "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/api/cad-item") {
       // One call in full: map point, nearest camera and an AI summary of its radio log.
       const no = String(url.searchParams.get("no") || ""), d = String(url.searchParams.get("d") || "");

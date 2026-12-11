@@ -79,6 +79,13 @@ export default {
 
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === "/api/diag") {
+      // Storage health check: which store answers, and the error if one doesn't.
+      const out = {};
+      try { const stub = env.STORE.get(env.STORE.idFromName("main")); out.do = (await stub.get("state")) ? "ok" : "empty"; } catch (e) { out.do = String(e?.message || e).slice(0, 300); }
+      try { out.kv = (await env.KV.get("flowpts")) ? "ok" : "empty"; } catch (e) { out.kv = String(e?.message || e).slice(0, 300); }
+      return new Response(JSON.stringify(out), { headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" } });
+    }
     env = withStore(env);
     if (url.pathname === "/api/tick") {
       // One 15-second radio check (called by the minute's scheduled run through the SELF binding).

@@ -255,23 +255,39 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const off = offline || !navigator.onLine;
     $("netBar").hidden = !off;
     if (off) $("netText").textContent = !navigator.onLine ? `No internet connection${lastGoodAt ? ` · showing data from ${new Date(lastGoodAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""} · not live`
-      : `Can't reach the alert server${lastGoodAt ? ` · showing data from ${new Date(lastGoodAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""} · retrying`;
+      : `Can't reach the alert server${netWhy ? ` (${netWhy})` : ""}${lastGoodAt ? ` · showing data from ${new Date(lastGoodAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}` : ""} · retrying`;
   }
   window.addEventListener("online", () => { paintNet(); if (me) refresh(); });
   window.addEventListener("offline", paintNet);
+  // One failed check isn't an outage: try again right away, and only show the bar after two checks in a row fail.
+  // The bar says why (server error code, timeout, or no answer) so a real outage can be traced.
+  let netFails = 0, netWhy = "";
+  async function fetchCrashes() {
+    let last = null;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 12000);
+        const r = await fetch(`${API_BASE}/api/crashes`, { cache: "no-store", signal: ctl.signal });
+        clearTimeout(to);
+        if (r.ok) return r;
+        last = new Error(`error ${r.status}`);
+      } catch (e) { last = new Error(e?.name === "AbortError" ? "timed out" : "no answer"); }
+      if (i === 0) await new Promise(res => setTimeout(res, 1500));
+    }
+    throw last;
+  }
   async function getCrashes() {
     try {
-      const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 15000);
-      const [r, extra] = await Promise.all([fetch(`${API_BASE}/api/crashes`, { cache: "no-store", signal: ctl.signal }), pushedCrashes()]);
-      clearTimeout(to);
-      if (!r.ok) throw new Error(r.status);
+      const [r, extra] = await Promise.all([fetchCrashes(), pushedCrashes()]);
+      netFails = 0; netWhy = "";
       const data = await r.json();
       const have = new Set((data.crashes || []).map(c => String(c.id)));
       for (const c of extra) if (!have.has(String(c.id)) && Date.now() - (c.at || 0) < 5 * 60000) data.crashes = [...(data.crashes || []), { cams: [], nearby: [], routes: [], possible: [], ...c }];
       lastGood = data; lastGoodAt = Date.now(); offline = false; paintNet();
       return data;
-    } catch {
-      offline = true; paintNet();
+    } catch (e) {
+      netFails++; netWhy = String(e?.message || "");
+      if (netFails >= 2 || !lastGood) { offline = true; paintNet(); }
       return { stale: true, ...(lastGood || { crashes: [], notes: [] }) };
     }
   }

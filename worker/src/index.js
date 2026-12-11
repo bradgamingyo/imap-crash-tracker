@@ -834,16 +834,16 @@ export default {
         const cad = (await env.KV.get("imapcad", "json")) || {};
         const x = (cad.items || []).find(i => i.no === q("no")), into = (cad.items || []).find(i => i.no === q("into"));
         const ats = q("at").split(",").map(Number).filter(Boolean);
-        if (!x || !into || !ats.length) return new Response("need no, into, at", { status: 400 });
+        const drop = !!url.searchParams.get("drop");   // drop=1: take it off the call (it stays in the radio log)
+        if (!x || (!into && !drop) || !ats.length) return new Response("need no, into (or drop=1), at", { status: 400 });
         const hit = l => !l.app && ats.some(a => Math.abs(l.at - a) <= 2);
         const moved = x.log.filter(hit);
         if (!moved.length) return new Response(`nothing at ${ats.join(",")} on #${x.no}: ${x.log.map(l => l.at).join(",")}`);
         x.log = x.log.filter(l => !hit(l));
-        into.log = [...into.log, ...moved].sort((a, b) => a.at - b.at);
-        into.upd = Math.max(into.upd, ...moved.map(l => l.at));
+        if (into) { into.log = [...into.log, ...moved].sort((a, b) => a.at - b.at); into.upd = Math.max(into.upd, ...moved.map(l => l.at)); }
         if (x.log.length) x.upd = Math.max(...x.log.map(l => l.at));
         await env.KV.put("imapcad", JSON.stringify(cad));
-        return new Response(`moved ${moved.length} from #${x.no} into #${into.no}: ${moved.map(l => String(l.text).slice(0, 80)).join(" | ")}`);
+        return new Response(`moved ${moved.length} from #${x.no} ${into ? `into #${into.no}` : "off the call"}: ${moved.map(l => String(l.text).slice(0, 80)).join(" | ")}`);
       }
       if (fmt === "cadsplit") {
         // One-off repair: move a call's transmissions from time `from` on into a new call for `unit` at road/dir/mp.
@@ -3559,6 +3559,9 @@ async function cadAdd(env, notes) {
     const codes = cadCodes(n.text);
     let status = cadStatus(n.text) || n.ai?.status || "";
     if (["Clear", "Completed"].includes(status) && laneOnlyClear(n.text)) status = "";
+    // The AI alone never clears a call: the words have to say it (10-8, 10-24, clear, tagged, in service…).
+    // "I think I'm 10-4 for now, I have a queue built up" isn't a clear.
+    if (["Clear", "Completed"].includes(status) && !cadStatus(n.text) && !UNIT_CLEAR_RE.test(dropAskClear(n.text))) status = "";
     if (DIRECT_RE.test(n.text)) cad.directAt = n.at;
     if (status === "Cancelled" && WAVEOFF_RE.test(n.text) && (n.ridUnit || n.at - (cad.directAt || 0) <= 180)) status = "";
     // A unit calling out that it's on / got a call ("378, Triad, I got a 10-82", "show me on a 10-78") is on scene:

@@ -2742,7 +2742,7 @@ const UL_RE = /\b(?:unable to locate|u\.?\s?t\.?\s?l\.?|(?:(?:i'?m|i am|i'?ll be
 // "you can 10-22" to the only unit on a call still cancels it.
 const WAVEOFF_RE = /\b(?:you (?:can|could|may|go ahead and|can go ahead and(?: go)?)|go ahead and|y'?all can|disregard,?)\s*(?:go\s+)?10[\s-]?22\b|\b10[\s-]?22\b[^.]{0,30}\b(?:buddy|bud|brother|bro|man|sir|thanks|thank you|appreciate)/i;
 const DIRECT_RE = /\b\d{3}\b.{0,25}\b\d{3}\b.{0,15}\bdirect\b|\bon (?:a |the )?direct\b/i;
-const DUTY_RE = /\b(?:10[\s-]?7|10[\s-]?41|10[\s-]?42|lunch|meal|break|dinner|breakfast|on duty|off duty|clocking (?:in|out)|fuel(?:ing)?|gas up|getting gas|radio check|shift change|mileage|restroom|bathroom|10[\s-]?100|switch(?:ing)? (?:back )?(?:to |over to )?(?:truck|trucks|\d{3})|truck swap|swap(?:ping)? trucks)\b/i;
+const DUTY_RE = /\b(?:10[\s-]?7|10[\s-]?41|10[\s-]?42|lunch|meal|break|dinner|breakfast|on duty|off duty|clocking (?:in|out)|(?:getting|go(?:ing)? to|go get|stop(?:ping)? (?:for|to)|10[\s-]?7(?: for)?) (?:fuel|gas)|fuel(?:ing)? up|fuel stop|gas up|radio check|shift change|mileage|restroom|bathroom|10[\s-]?100|switch(?:ing)? (?:back )?(?:to |over to )?(?:truck|trucks|\d{3})|truck swap|swap(?:ping)? trucks)\b/i;
 const DUTY_CODES = new Set([4, 7, 8, 9, 41, 42, 100]);
 const CAD_STATUS = [
   ["Cancelled", /\b(?:disregard|cancel(?:led)?)\b/i],

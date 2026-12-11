@@ -226,6 +226,7 @@ export default {
       }
       const changed = [];
       if (ai) {
+        if (["Clear", "Completed"].includes(ai.status) && laneOnlyClear(r.text)) ai.status = "";
         if (["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(ai.status) && ai.status !== x.status) { x.status = ai.status; x.statusAt = r.at; changed.push(`status ${ai.status}`); }
         if (AI_ROADS.includes(ai.road) && Number.isFinite(+ai.mp) && ai.mp !== null && (x.road !== ai.road || x.mp !== +ai.mp)) {
           x.road = ai.road; x.mp = Math.round(+ai.mp * 10) / 10; if (["Eastbound", "Westbound", "Northbound", "Southbound"].includes(ai.dir)) x.dir = ai.dir;
@@ -2526,7 +2527,13 @@ const dropAskClear0 = t => String(t || "").replace(ASK_CLEAR_RE, " ");
 // "10-51 is 10-17" / "wrecker en route" / "trooper's on scene": someone ELSE is coming or there (wrecker, ambulance,
 // trooper, family…). That isn't our unit's status, so it never changes the call's status.
 const OTHER_PARTY_RE = /\b(?:10[\s-]?5[12]|wrecker|tow(?:\s*truck)?|rollback|trooper|highway patrol|hp|state patrol|pd|police|sheriff|deputy|fire\s*(?:department|truck|engine)|fd|ems|ambulance|medic|family|friend|his ride|her ride|their ride|ride|aaa|roadside|insurance|husband|wife|son|daughter|owner|mechanic|dot|maintenance|crew)(?:\s+(?:is|are|was|has been|'s|s|will be|should be))?\s*(?:10[\s-]?17|10[\s-]?23|en\s?route|on the way|on scene|coming|headed|responding|out here|here)\b/gi;
-const dropAskClear = t => dropAskClear0(t).replace(OTHER_PARTY_RE, " ");
+// A lane / shoulder / ramp being back open ("lane 2 is back 10-8", "both lanes are 10-8", "shoulder's clear") is the road, not the unit:
+// the unit is still working the call, so it must not clear it.
+const LANE_OPEN_RE = /\b(?:(?:all|both|the|left|right|middle|center|inside|outside|travel|fast|slow|passing|hov|turn|exit|entrance|on|off)\s+)?(?:lanes?|shoulders?|ramps?|travel\s*lanes?|road(?:way)?|interstate|highway)(?:\s+(?:number\s+)?(?:\d|one|two|three|four|five|won|to|too|tree|for))?(?:\s+(?:and|&)\s+(?:\d|one|two|three|four|five|won|to|too|tree|for))?(?:\s*(?:is|are|'s|s|was|were|has been|have been|should be|gonna be|going to be|will be|now|being|all|got|getting))*\s*(?:back\s*)?(?:10[\s-]?8|10[\s-]?24|open(?:ed)?|re-?open(?:ed|ing)?|clear(?:ed)?|back\s+open|back\s+up)\b/gi;
+const dropAskClear = t => dropAskClear0(t).replace(OTHER_PARTY_RE, " ").replace(LANE_OPEN_RE, " ");
+const UNIT_CLEAR_RE = /\b10[\s-]?(?:8|24|22)\b|\bclear\b|\btagged\b|\bin service\b|\bcompleted?\b|\bgone\b/i;
+// The only "clear" words in it are about a lane reopening: not a unit clearing.
+const laneOnlyClear = t => { const has = LANE_OPEN_RE.test(t); LANE_OPEN_RE.lastIndex = 0; return has && !UNIT_CLEAR_RE.test(dropAskClear(t)); };
 const cadStatus = t0 => {
   const t = dropAskClear(t0);
   const codes = tenCodesIn(t);
@@ -2668,6 +2675,7 @@ async function imapBrain(env, notes, H = {}) {
     const mp = road && g.mp != null && Number.isFinite(Number(g.mp)) && mpFitsAny(road, Number(g.mp)) ? Number(g.mp) : null;
     const dir = ["Eastbound", "Westbound", "Northbound", "Southbound"].includes(g.dir) ? g.dir : "";
     let status = ["En route", "On scene", "Completed", "Clear", "Cancelled"].includes(g.status) ? g.status : "";
+    if ((status === "Clear" || status === "Completed") && laneOnlyClear(n.text)) status = "";
     if (status === "Clear" && ASK_CLEAR_RE.test(n.text) && !/\b(?:clear|10-8|10-24|tagged|in service)\b/i.test(dropAskClear(n.text))) status = "";
     ASK_CLEAR_RE.lastIndex = 0;
     if ((status === "En route" || status === "On scene") && OTHER_PARTY_RE.test(n.text) && !/\b(?:10[\s-]?17|10[\s-]?23|en\s?route|on scene|on the way|arrived)\b/i.test(dropAskClear(n.text))) status = "";
@@ -3240,6 +3248,7 @@ async function cadAdd(env, notes) {
     n.type = cadType(n.text) || n.ai?.type || "";
     const codes = cadCodes(n.text);
     let status = cadStatus(n.text) || n.ai?.status || "";
+    if (["Clear", "Completed"].includes(status) && laneOnlyClear(n.text)) status = "";
     // A unit calling out that it's on / got a call ("378, Triad, I got a 10-82", "show me on a 10-78") is on scene:
     // IMAP units call in what they found where they are. (Dispatch sending a unit stays "Dispatched".)
     const unitTalking = n.kind !== "dispatch" && opener !== "dispatched" && (n.ridUnit || n.kind === "self_report" || opener === "self");

@@ -2338,7 +2338,20 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     setInterval(() => { if (pending && Date.now() - lastTouch > 60000) go(); }, 10000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) { if (pending) go(); else check(); } });
     setTimeout(check, 15000);
-    try { if (sessionStorage.getItem("imapct.updated") === mine) { sessionStorage.removeItem("imapct.updated"); setTimeout(() => toast?.("App updated to the latest version.", 4000), 1500); } } catch {}
+    // After an automatic reload the phone won't play sound until the screen is touched once (browser rule), and alerts
+    // would fall back to the phone's own voice. Ask for that one tap.
+    try {
+      if (sessionStorage.getItem("imapct.updated") === mine) {
+        sessionStorage.removeItem("imapct.updated");
+        const bar = document.createElement("button");
+        bar.type = "button";
+        bar.textContent = "🔊 App updated — tap here to turn alert sound back on";
+        bar.style.cssText = "position:fixed;left:8px;right:8px;top:calc(8px + env(safe-area-inset-top));z-index:90;background:#ffd400;color:#000;font-weight:800;font-size:16px;border:0;border-radius:12px;padding:14px 12px;box-shadow:0 6px 24px rgba(0,0,0,.5)";
+        const done = () => { unlockAudio(true); bar.remove(); for (const ev of ["pointerdown", "keydown"]) document.removeEventListener(ev, done, true); };
+        for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, done, true);
+        document.body.appendChild(bar);
+      }
+    } catch {}
   })();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(refreshPush).catch(() => refreshPush());
   else refreshPush();

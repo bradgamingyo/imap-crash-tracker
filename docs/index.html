@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta name="imap-version" content="live-20261211k">
+<meta name="imap-version" content="live-20261211l">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>IMAP CAD · Triad Dispatch</title>
 <meta name="description" content="Live incident alerts, CAD and cameras for Incident Clear IMAP operators.">
@@ -737,6 +737,13 @@ details.cad>summary::-webkit-details-marker{display:none}
 <!-- =================== FULL-SCREEN ALARM =================== -->
 <style>
 #alarm{position:fixed;inset:0;z-index:70;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:calc(24px + var(--sat)) 20px calc(24px + var(--sab));text-align:center;color:#fff;background:#991b1b;animation:flash .9s steps(1) infinite;overflow:auto}
+/* Lower-priority alerts: a small card at the bottom instead of the full red screen. */
+#alarm.mini{inset:auto 10px calc(10px + var(--sab)) 10px;max-height:60vh;justify-content:flex-start;gap:8px;padding:14px 16px;border-radius:16px;background:#7c4a03;animation:none;box-shadow:0 10px 40px rgba(0,0,0,.6);border:2px solid #f59e0b}
+#alarm.mini h2{font-size:18px;margin:0}
+#alarm.mini .where{font-size:17px}
+#alarm.mini #alarmDesc{font-size:14px;max-height:5.5em;overflow:auto;margin:0}
+#alarm.mini #alarmCam{width:min(100%,280px)}
+#alarm.mini #alarmAck{padding:10px 26px;font-size:16px}
 @keyframes flash{50%{background:#dc2626}}
 #alarm h2{margin:0;font-size:clamp(28px,8vw,52px);line-height:1.05;font-weight:800}
 #alarm .where{font-size:22px;font-weight:800}
@@ -776,8 +783,8 @@ details.cad>summary::-webkit-details-marker{display:none}
 </div>
 
 <div id="toast" hidden style="position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--navH) + var(--sab) + 14px);z-index:90;max-width:min(92vw,440px);background:var(--panel3);border:1px solid var(--line2);color:var(--ink);padding:10px 14px;border-radius:12px;font-size:14px;font-weight:600;box-shadow:var(--sh)"></div>
-<link rel="stylesheet" href="dispatch.css?v=live-20261211k">
-<script type="module" src="app.js?v=live-20261211k"></script>
-<script type="module" src="dispatch.js?v=live-20261211k"></script>
+<link rel="stylesheet" href="dispatch.css?v=live-20261211l">
+<script type="module" src="app.js?v=live-20261211l"></script>
+<script type="module" src="dispatch.js?v=live-20261211l"></script>
 </body>
 </html>

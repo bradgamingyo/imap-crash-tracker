@@ -1,5 +1,5 @@
 // IMAP Crash Tracker — driver app
-import { GROUPS, ALL_ROUTES, zoneName, KINDS, NS_ROADS, TEN_CODES, ALIASES, roadNames } from "./routes.js";
+import { GROUPS, ALL_ROUTES, zoneName, KINDS, NS_ROADS, TEN_CODES, ALIASES, roadNames, blocksLanes } from "./routes.js";
 import { alertKeys } from "./voice.js";
 
 // Address of your alert worker, e.g. "https://imap-crash-tracker.yourname.workers.dev".
@@ -1662,11 +1662,23 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     cycle();
   }
 
+  let miniTimer = 0;
   function alarm(c, sure, level) {   // level: "fatal", "entrap" or nothing
     const fatal = level === "fatal";
     unlockAudio();
     const snd = level || (c.kind === "camera" ? "camera" : c.kind === "slow" ? "slow" : c.closed ? "closure" : !sure ? "maybe" : ["disabled", "debris", "fire"].includes(c.kind) ? c.kind : "crash");
-    fatalAlarm(snd, c);   // plays until "Got it" is tapped, or times out
+    // Lower-priority alerts (disabled vehicle, debris, camera sighting, slowdown — nothing blocking a lane) get a small
+    // pop-up at the bottom with one siren + one announcement. Crashes, fires, closures, fatalities and entrapments stay full screen.
+    const minor = !level && ["disabled", "debris", "camera", "slow"].includes(snd) && !blocksLanes(c);
+    clearTimeout(miniTimer);
+    if (minor) {
+      stopSiren(); fatalOn = false;
+      const L = LEVELS[snd] || LEVELS.crash;
+      siren(L.burst, snd);
+      setTimeout(() => speak(c, snd, announcement(c, snd)), L.burst + 100);
+      miniTimer = setTimeout(() => { if ($("alarm").classList.contains("mini")) $("alarm").hidden = true; }, 3 * 60000);
+    } else fatalAlarm(snd, c);   // plays until "Got it" is tapped, or times out
+    $("alarm").classList.toggle("mini", minor);
     // Vibration gets stronger with severity too.
     const VIB = { debris: [3, 200, 800], disabled: [4, 300, 600], maybe: [8, 400, 400], camera: [4, 400, 500], slow: [4, 400, 500], crash: [30, 700, 300], fire: [25, 500, 200], closure: [30, 900, 200], entrap: [15, 700, 250], fatal: [30, 1000, 200] }[snd];
     try { navigator.vibrate?.(Array(VIB[0]).fill([VIB[1], VIB[2]]).flat()); } catch {}
@@ -1677,7 +1689,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     try {
       if (!c.test && "Notification" in window && Notification.permission === "granted") {
         new Notification(fatal ? "☠️ FATALITY REPORTED" : level === "entrap" ? "🚑 ENTRAPMENT REPORTED" : c.kind === "camera" ? "📷 POSSIBLE INCIDENT ON CAMERA" : c.kind === "slow" ? "🐢 CONGESTION DETECTED" : sure ? "Crash on your route" : "Possible crash on your road",
-          { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: true });
+          { body: `${c.road} ${c.dir || ""} ${c.mp != null ? "MM " + c.mp : ""}\n${c.desc}`, tag: c.id, requireInteraction: !minor });
       }
     } catch {}
   }

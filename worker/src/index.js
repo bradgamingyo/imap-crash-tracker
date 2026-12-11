@@ -3477,6 +3477,8 @@ async function cadAdd(env, notes) {
       n.result = { status: callish ? "review" : "chatter", note: callish ? "not sure which call this belongs to — not made into a new call" : "no call type, 10-code, location or vehicle heard" };
       continue;
     }
+    // Dec 11: calls #1211-001… from before 10:20 are in the old store (back after 7 PM): start new ones at #1211-031.
+    if (cad.day === "12/11/2026" && cad.seq < 30) cad.seq = 30;
     cad.seq++;
     cad.lastNo = `${md}-${String(cad.seq).padStart(3, "0")}`;
     n.result = { status: "new", no: cad.lastNo, note: (n.opener || (n.kind === "self_report" ? "self" : n.kind === "dispatch" ? "dispatched" : "")) === "self" ? "self-dispatched" : n.opener === "dispatched" || n.kind === "dispatch" ? "dispatched" : "" };

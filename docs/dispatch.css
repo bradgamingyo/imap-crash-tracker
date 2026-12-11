@@ -282,3 +282,18 @@ main.view{padding-top:68px}
 .supfoot{text-align:center;margin:20px 0 8px;font-size:11px;line-height:1.5;color:var(--mute)}
 .supfoot a{display:inline-block;padding:3px 10px;border:1px solid var(--line2);border-radius:3px;color:var(--ink2);font-size:11px;font-weight:600;text-decoration:none}
 .supfoot .costline{display:block;margin-top:4px}
+/* ---------- MapLibre map ---------- */
+#mapBox.maplibregl-map,.maplibregl-map{background:#0b0f15;font:13px Inter,system-ui,sans-serif;isolation:isolate;z-index:0}
+.maplibregl-popup-content{background:var(--panel);color:var(--ink);border:1px solid var(--line2);border-radius:6px;padding:12px 14px;min-width:200px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.maplibregl-popup-anchor-top .maplibregl-popup-tip,.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,.maplibregl-popup-anchor-top-right .maplibregl-popup-tip{border-bottom-color:var(--panel)}
+.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip{border-top-color:var(--panel)}
+.maplibregl-popup-anchor-left .maplibregl-popup-tip{border-right-color:var(--panel)}.maplibregl-popup-anchor-right .maplibregl-popup-tip{border-left-color:var(--panel)}
+.maplibregl-popup-close-button{color:var(--ink2);font-size:20px;padding:0 6px}
+.maplibregl-popup-content b{font-size:15px}
+.maplibregl-popup-content .muted{color:var(--mute);font-size:12.5px}
+.maplibregl-popup-content .pp{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.maplibregl-popup-content .pp a,.maplibregl-popup-content .pp button{display:inline-flex;align-items:center;min-height:34px;padding:0 10px;border-radius:4px;background:var(--blue);color:#fff;border:0;font:600 13px Inter,system-ui,sans-serif;text-decoration:none}
+.maplibregl-popup-content img{width:100%;border-radius:4px;margin-top:8px;display:block}
+.maplibregl-ctrl-attrib{background:rgba(13,17,23,.8)!important;color:var(--mute)!important}.maplibregl-ctrl-attrib a{color:var(--ink2)!important}
+.maplibregl-ctrl-group{background:var(--panel)!important;border:1px solid var(--line2)}.maplibregl-ctrl-group button .maplibregl-ctrl-icon{filter:invert(1)}
+.maplibregl-marker .mk,.mk{cursor:pointer}

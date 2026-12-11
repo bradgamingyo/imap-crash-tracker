@@ -1975,11 +1975,13 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     }
   });
 
-  // ---------- Map: incidents, CAD calls and cameras placed at their real mile marker ----------
+  // ---------- Map (MapLibre GL): calls, units, incidents, cameras and live traffic on our zone highways ----------
   // Positions come from the incident's own coordinates, or from NCDOT's mile-marker signs for road + MM.
-  // Nothing is placed without one of those; unit positions are not shown.
-  let map = null, mapLayers = {}, mapFitted = false;
+  // Base map: Esri satellite (no key) with road and place names, or Esri dark grey. Traffic: TomTom's live flow
+  // as vector data, drawn by us — only highways (motorway / trunk) inside the box around our IMAP zones.
+  let map = null, mapReady = false, mapFitted = false;
   const mapOn = { inc: true, cad: true, unit: true, traffic: store.get("imapct.traffic") === "on", cam: false };   // traffic: off until tapped, then remembered on this phone
+  const marks = { inc: [], cad: [], unit: [], cam: [], me: [] };
   const signCache = new Map();
   // NCDOT mile-marker signs for one road between two mile markers (small queries, cached).
   function roadSigns(road, a, b) {
@@ -2006,130 +2008,160 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
     const f = b.SignMP === a.SignMP ? 0 : (mp - a.SignMP) / (b.SignMP - a.SignMP);
     return [a.Latitude + (b.Latitude - a.Latitude) * f, a.Longitude + (b.Longitude - a.Longitude) * f];
   }
-  const mk = (cls, txt = "", size = 22) => window.L.divIcon({ className: "", html: `<div class="mk ${cls}" style="width:${size}px;height:${size}px">${txt}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
-  let leafletTries = 0;
-  function loadLeaflet() {
-    // Main copy comes from cdnjs (in the page); if that didn't arrive, try a second CDN.
-    if (window.L || loadLeaflet.on) return;
-    loadLeaflet.on = true;
-    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.append(css);
-    const sc = document.createElement("script"); sc.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"; document.head.append(sc);
+  // All IMAP zone highways as lines (lat/lon), from the mile-marker signs. Used for the traffic box.
+  let zoneLinesP = null;
+  const zoneLines = () => zoneLinesP ||= Promise.all(ALL_ROUTES.filter(r => !r.weekend).flatMap(r => r.seg.map(async ([road, a, b]) =>
+    (await roadSigns(road, a, b)).filter(x => x.SignMP >= Math.min(a, b) - 0.3 && x.SignMP <= Math.max(a, b) + 0.3).map(x => [x.Latitude, x.Longitude]))))
+    .then(ls => ls.filter(l => l.length > 1)).catch(() => { zoneLinesP = null; return []; });
+
+  function loadMapLib() {
+    if (window.maplibregl || loadMapLib.on) return;
+    loadMapLib.on = true;
+    const v = "4.7.1", base = `https://cdn.jsdelivr.net/npm/maplibre-gl@${v}/dist/`;
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = base + "maplibre-gl.css"; document.head.append(css);
+    const sc = document.createElement("script"); sc.src = base + "maplibre-gl.js";
+    sc.onerror = () => { const s2 = document.createElement("script"); s2.src = `https://unpkg.com/maplibre-gl@${v}/dist/maplibre-gl.js`; document.head.append(s2);
+      const c2 = document.createElement("link"); c2.rel = "stylesheet"; c2.href = `https://unpkg.com/maplibre-gl@${v}/dist/maplibre-gl.css`; document.head.append(c2); };
+    document.head.append(sc);
   }
-  let tileErrs = 0, tileOk = 0;
+  let mapTries = 0;
   async function mapOpen() {
-    if (!window.L) {
-      leafletTries++;
-      if (leafletTries === 8) loadLeaflet();
-      $("mapNote").textContent = leafletTries > 25 ? "The map library couldn't load — check your connection, then reopen Map." : "Map is loading…";
-      if (leafletTries <= 25) setTimeout(() => { if (cadTab === "map" || cadTab === "home") mapOpen(); }, 600);
+    loadMapLib();
+    if (!window.maplibregl) {
+      mapTries++;
+      $("mapNote").textContent = mapTries > 40 ? "The map couldn't load — check your connection, then reopen Map." : "Map is loading…";
+      if (mapTries <= 40) setTimeout(() => { if (cadTab === "map" || cadTab === "home") mapOpen(); }, 400);
       return;
     }
     try { mapInit(); } catch (e) { $("mapNote").textContent = `Map error: ${String(e?.message || e).slice(0, 120)}`; return; }
-    setTimeout(() => { map.invalidateSize(); mapDraw(); }, 80);
-    setTimeout(() => map.invalidateSize(), 600);
+    setTimeout(() => { map.resize(); if (mapReady) mapDraw(); }, 80);
+    setTimeout(() => map.resize(), 600);
   }
+  const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
+  const ras = (url, max = 19) => ({ type: "raster", tiles: [url], tileSize: 256, maxzoom: max });
   function mapInit() {
-    if (!map) {
-      map = window.L.map("mapBox", { zoomControl: true, attributionControl: true, preferCanvas: true }).setView([36.0, -80.0], 8);
-      // Esri's dark grey basemap (no key needed) with its labels on top; standard OpenStreetMap if it fails.
-      const ESRI = "https://services.arcgisonline.com/arcgis/rest/services/Canvas/";
-      // Base map: satellite (Esri World Imagery, no key) with road and place names on top; "Dark map" switches back.
-      const SAT = "https://server.arcgisonline.com/ArcGIS/rest/services/";
-      const sat = [window.L.tileLayer(`${SAT}World_Imagery/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" }),
-                   window.L.tileLayer(`${SAT}Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, zIndex: 3, opacity: .75 }),
-                   window.L.tileLayer(`${SAT}Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, zIndex: 6 })];
-      const tiles = window.L.tileLayer(`${ESRI}World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" });
-      const labels = window.L.tileLayer(`${ESRI}World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16, zIndex: 3 });
-      const dark = [tiles, labels];
-      const setBase = b => {
-        for (const l of [...sat, ...dark]) if (map.hasLayer(l)) map.removeLayer(l);
-        for (const l of b === "dark" ? dark : sat) l.addTo(map);
-        store.set("imapct.base", b);
-        document.querySelectorAll("[data-base]").forEach(x => { x.textContent = b === "dark" ? "Satellite" : "Dark map"; x.setAttribute("aria-pressed", "false"); });
-      };
-      setBase(store.get("imapct.base") === "dark" ? "dark" : "sat");
-      document.querySelectorAll("[data-base]").forEach(x => x.addEventListener("click", () => setBase(store.get("imapct.base") === "dark" ? "sat" : "dark")));
-      // Traffic: TomTom's live flow colours, only along our IMAP zone highways. Each TomTom tile is drawn on a
-      // canvas and cut to a band around the zone roads (from NCDOT's mile-marker signs); tiles with no zone road
-      // in them are never requested, which also keeps TomTom usage down. Off without a key.
-      if (TOMTOM_MAP_KEY) {
-        const tt = window.imapTraffic = { ok: 0, bad: 0 };
-        const show = () => { const n = $("mapNote"); if (n) n.dataset.traffic = ` · traffic tiles ${tt.ok} loaded${tt.bad ? `, ${tt.bad} failed` : ""}`; };
-        let linesP = null;
-        const zoneLines = () => linesP ||= Promise.all(ALL_ROUTES.filter(r => !r.weekend).flatMap(r => r.seg.map(async ([road, a, b]) =>
-          (await roadSigns(road, a, b)).filter(x => x.SignMP >= Math.min(a, b) - 0.3 && x.SignMP <= Math.max(a, b) + 0.3).map(x => [x.Latitude, x.Longitude]))))
-          .then(ls => ls.filter(l => l.length > 1)).catch(() => { linesP = null; return []; });
-        const Traffic = window.L.GridLayer.extend({
-          createTile(coords, done) {
-            const tile = document.createElement("canvas"), sz = this.getTileSize();
-            tile.width = sz.x; tile.height = sz.y;
-            zoneLines().then(lines => {
-              const o = coords.scaleBy(sz), pad = 40;
-              const px = lines.map(l => l.map(([la, lo]) => map.project([la, lo], coords.z).subtract(o)));
-              const inTile = px.some(l => l.some((p, k) => k > 0 && Math.max(p.x, l[k - 1].x) > -pad && Math.min(p.x, l[k - 1].x) < sz.x + pad && Math.max(p.y, l[k - 1].y) > -pad && Math.min(p.y, l[k - 1].y) < sz.y + pad));
-              if (!inTile) { done(null, tile); return; }
-              const img = new Image();
-              img.onload = () => {
-                const c = tile.getContext("2d");
-                // TomTom's colours are dark-on-dark; brighten them so green/orange/red stand out on satellite photos.
-                try { c.filter = "brightness(1.5) saturate(1.8)"; } catch {}
-                c.drawImage(img, 0, 0, sz.x, sz.y); c.drawImage(img, 0, 0, sz.x, sz.y);   // twice = more solid lines
-                try { c.filter = "none"; } catch {}
-                c.globalCompositeOperation = "destination-in";   // keep only the band along our roads
-                c.lineWidth = Math.max(16, Math.min(70, 2 ** (coords.z - 12) * 28)); c.lineCap = c.lineJoin = "round"; c.strokeStyle = "#000";
-                for (const l of px) { c.beginPath(); l.forEach((p, k) => k ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y)); c.stroke(); }
-                tt.ok++; show(); done(null, tile);
-              };
-              img.onerror = () => { tt.bad++; show(); done(new Error("traffic tile"), tile); };
-              img.src = `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/${coords.z}/${coords.x}/${coords.y}.png?key=${encodeURIComponent(TOMTOM_MAP_KEY)}`;
-            });
-            return tile;
-          },
-        });
-        mapLayers.traffic = new Traffic({ minZoom: 9, maxZoom: 19, zIndex: 5, opacity: 1, updateWhenIdle: true, keepBuffer: 1, attribution: "Traffic &copy; TomTom" });
+    if (map) return;
+    const base = store.get("imapct.base") === "dark" ? "dark" : "sat";
+    map = new window.maplibregl.Map({
+      container: "mapBox", center: [-80.0, 36.0], zoom: 8, attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false,
+      style: { version: 8,
+        sources: {
+          sat: { ...ras(`${ESRI}World_Imagery/MapServer/tile/{z}/{y}/{x}`, 18), attribution: "Imagery © Esri, Maxar, Earthstar Geographics" },
+          satRoads: ras(`${ESRI}Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}`, 18),
+          satPlaces: ras(`${ESRI}Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, 18),
+          dark: { ...ras(`${ESRI}Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, 16), attribution: "Tiles © Esri, HERE, Garmin, © OpenStreetMap contributors" },
+          darkLabels: ras(`${ESRI}Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, 16),
+          zones: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+        },
+        layers: [
+          { id: "dark", type: "raster", source: "dark", layout: { visibility: base === "dark" ? "visible" : "none" } },
+          { id: "sat", type: "raster", source: "sat", layout: { visibility: base === "sat" ? "visible" : "none" } },
+          { id: "satRoads", type: "raster", source: "satRoads", paint: { "raster-opacity": .55 }, layout: { visibility: base === "sat" ? "visible" : "none" } },
+          { id: "zones", type: "line", source: "zones", paint: { "line-color": "#3b82f6", "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 14, 9], "line-opacity": .45 }, layout: { "line-cap": "round", "line-join": "round" } },
+          { id: "darkLabels", type: "raster", source: "darkLabels", layout: { visibility: base === "dark" ? "visible" : "none" } },
+          { id: "satPlaces", type: "raster", source: "satPlaces", layout: { visibility: base === "sat" ? "visible" : "none" } },
+        ] },
+    });
+    map.addControl(new window.maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+    map.on("load", () => { mapReady = true; trafficSetup(); mapDraw(); });
+    map.on("error", e => { const m = String(e?.error?.message || ""); if (/traffic|tomtom/i.test(m) || e?.sourceId === "traffic") trafficStat.err = m.slice(0, 80) || "error"; });
+    map.on("dragstart", () => { mapFollow = false; paintFollow(); });
+    const setBase = b => {
+      if (!mapReady) return;
+      for (const [id, on] of [["dark", b === "dark"], ["darkLabels", b === "dark"], ["sat", b === "sat"], ["satRoads", b === "sat"], ["satPlaces", b === "sat"]]) map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+      store.set("imapct.base", b);
+      document.querySelectorAll("[data-base]").forEach(x => { x.textContent = b === "dark" ? "Satellite" : "Dark map"; x.setAttribute("aria-pressed", "false"); });
+    };
+    document.querySelectorAll("[data-base]").forEach(x => { x.textContent = base === "dark" ? "Satellite" : "Dark map"; x.addEventListener("click", () => setBase(store.get("imapct.base") === "dark" ? "sat" : "dark")); });
+  }
+  // ---- Traffic (TomTom vector flow tiles, coloured by us) ----
+  const trafficStat = { pieces: 0, err: "" };
+  async function trafficSetup() {
+    if (!TOMTOM_MAP_KEY || !map || map.getSource("traffic")) return;
+    const lines = await zoneLines();
+    const pts = lines.flat();
+    const bounds = pts.length ? [Math.min(...pts.map(p => p[1])) - .05, Math.min(...pts.map(p => p[0])) - .05, Math.max(...pts.map(p => p[1])) + .05, Math.max(...pts.map(p => p[0])) + .05] : undefined;
+    map.addSource("traffic", { type: "vector", tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf?key=${encodeURIComponent(TOMTOM_MAP_KEY)}`],
+      minzoom: 0, maxzoom: 22, ...(bounds ? { bounds } : {}), attribution: "Traffic © TomTom" });
+    const highway = ["any",
+      ["in", ["get", "road_category"], ["literal", ["motorway", "trunk"]]],
+      ["in", ["get", "road_type"], ["literal", ["Motorway", "International road", "Major road"]]]];
+    const lvl = ["to-number", ["coalesce", ["get", "traffic_level"], 1]];
+    map.addLayer({ id: "traffic", type: "line", source: "traffic", "source-layer": "Traffic flow", minzoom: 8, filter: highway,
+      layout: { visibility: mapOn.traffic ? "visible" : "none", "line-cap": "round", "line-join": "round" },
+      paint: { "line-width": ["interpolate", ["linear"], ["zoom"], 8, 2, 12, 4, 15, 7], "line-opacity": .95,
+        "line-color": ["step", lvl, "#7f1d1d", .25, "#ef4444", .5, "#f59e0b", .75, "#22c55e"] } }, "darkLabels");
+    // A plain-English count on the map note, so we can see whether TomTom data is arriving.
+    map.on("sourcedata", e => {
+      if (e.sourceId !== "traffic" || !e.isSourceLoaded) return;
+      let all = [], hw = [];
+      try { all = map.querySourceFeatures("traffic", { sourceLayer: "Traffic flow" }); hw = map.querySourceFeatures("traffic", { sourceLayer: "Traffic flow", filter: highway }); } catch {}
+      trafficStat.pieces = hw.length;
+      if (all.length && !hw.length && map.getFilter("traffic")) {   // TomTom's field names differ from what we expected: show all roads rather than nothing
+        trafficStat.note = `fields: ${Object.keys(all[0].properties || {}).slice(0, 6).join(", ")}`;
+        map.setFilter("traffic", null); trafficStat.pieces = all.length;
       }
-      if (mapLayers.traffic && mapOn.traffic) mapLayers.traffic.addTo(map);
-      setInterval(() => { if (mapLayers.traffic && mapOn.traffic && !document.hidden && (cadTab === "map" || cadTab === "home")) mapLayers.traffic.redraw(); }, 300000);
-      tiles.on("tileload", () => { tileOk++; });
-      tiles.on("tileerror", () => {
-        if (++tileErrs === 6 && !tileOk) { map.removeLayer(tiles); map.removeLayer(labels); window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map); }
-      });
-      for (const k of ["zones", "inc", "cad", "unit", "cam", "me"]) mapLayers[k] = window.L.layerGroup().addTo(map);
-      map.removeLayer(mapLayers.cam);
-      map.on("dragstart", () => { mapFollow = false; paintFollow(); });
-      map.on("popupopen", e => { const el = e.popup.getElement(); el?.querySelector("[data-opencad]")?.addEventListener("click", ev => { map.closePopup(); window.imapOpenCall(ev.currentTarget.dataset.opencad); }); });
-    }
+      const n = $("mapNote"); if (n) n.dataset.traffic = mapOn.traffic ? ` · traffic: ${trafficStat.pieces} road pieces${trafficStat.err ? ` (${trafficStat.err})` : ""}` : "";
+    });
+    setInterval(() => {   // fresh traffic every 5 minutes while the map is on screen
+      if (!mapOn.traffic || document.hidden || !(cadTab === "map" || cadTab === "home")) return;
+      const s = map.getSource("traffic"); if (s?.setTiles) s.setTiles([`https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.pbf?key=${encodeURIComponent(TOMTOM_MAP_KEY)}&t=${Date.now() / 300000 | 0}`]);
+    }, 300000);
   }
   // Asks TomTom for one traffic tile and says plainly what went wrong if the colours can't load.
   async function trafficCheck() {
     if (!TOMTOM_MAP_KEY) return;
     if (!map) { toast("Traffic will show once the map has loaded."); return; }
-    if (map.getZoom() < 9) { toast("Zoom in to see traffic on our zones."); return; }
-    const c = map.getCenter(), z = Math.max(9, Math.min(18, Math.round(map.getZoom())));
+    if (map.getZoom() < 8) { toast("Zoom in to see traffic on our zones."); return; }
+    const c = map.getCenter(), z = Math.max(8, Math.min(18, Math.round(map.getZoom())));
     const n = 2 ** z, x = Math.floor((c.lng + 180) / 360 * n), y = Math.floor((1 - Math.log(Math.tan(c.lat * Math.PI / 180) + 1 / Math.cos(c.lat * Math.PI / 180)) / Math.PI) / 2 * n);
     try {
-      const r = await fetch(`https://api.tomtom.com/traffic/map/4/tile/flow/relative0-dark/${z}/${x}/${y}.png?key=${encodeURIComponent(TOMTOM_MAP_KEY)}`, { cache: "no-store" });
+      const r = await fetch(`https://api.tomtom.com/traffic/map/4/tile/flow/relative/${z}/${x}/${y}.pbf?key=${encodeURIComponent(TOMTOM_MAP_KEY)}`, { cache: "no-store" });
       if (r.ok) { toast("Traffic on — green is moving, orange slow, red stopped."); return; }
       const why = (await r.text().catch(() => "")).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
       toast(`Traffic didn't load: TomTom answered ${r.status}${why ? " — " + why : ""}`, 9000);
     } catch (e) { toast(`Traffic didn't load: couldn't reach TomTom (${String(e?.message || e).slice(0, 60)})`, 9000); }
   }
+  // ---- markers ----
+  function mkEl(cls, txt = "", size = 22) {
+    const el = document.createElement("div");
+    el.className = `mk ${cls}`; el.style.width = el.style.height = size + "px"; el.innerHTML = txt;
+    return el;
+  }
+  function addMark(layer, latlon, cls, txt, size, html, z = 0) {
+    const el = mkEl(cls, txt, size); el.style.zIndex = z;
+    const m = new window.maplibregl.Marker({ element: el }).setLngLat([latlon[1], latlon[0]]);
+    if (html) {
+      const p = new window.maplibregl.Popup({ offset: size / 2 + 4, maxWidth: "300px" }).setHTML(html);
+      p.on("open", () => p.getElement()?.querySelector("[data-opencad]")?.addEventListener("click", ev => { p.remove(); window.imapOpenCall(ev.currentTarget.dataset.opencad); }));
+      m.setPopup(p);
+    }
+    if (mapOn[layer] !== false) m.addTo(map);
+    marks[layer].push(m);
+    return m;
+  }
+  function clearMarks(layer) { for (const m of marks[layer]) m.remove(); marks[layer] = []; }
   document.querySelectorAll('[data-layer="traffic"]').forEach(b => { b.hidden = !TOMTOM_MAP_KEY; b.setAttribute("aria-pressed", String(mapOn.traffic)); });
   document.querySelectorAll("[data-layer]").forEach(b => b.addEventListener("click", () => {
     const k = b.dataset.layer; mapOn[k] = !mapOn[k]; b.setAttribute("aria-pressed", String(mapOn[k]));
-    if (k === "traffic") { store.set("imapct.traffic", mapOn.traffic ? "on" : "off"); if (mapOn.traffic) trafficCheck(); }
-    if (!map || !mapLayers[k]) return;
-    if (mapOn[k]) mapLayers[k].addTo(map); else map.removeLayer(mapLayers[k]);
+    if (k === "traffic") {
+      store.set("imapct.traffic", mapOn.traffic ? "on" : "off");
+      if (mapReady && map.getLayer("traffic")) map.setLayoutProperty("traffic", "visibility", mapOn.traffic ? "visible" : "none");
+      if (mapOn.traffic) trafficCheck();
+      return;
+    }
+    if (!map) return;
+    for (const m of marks[k] || []) if (mapOn[k]) m.addTo(map); else m.remove();
     if (k === "cam" && mapOn.cam) mapDraw();
   }));
   // Follow me: the map keeps you in the middle as you drive. Dragging the map stops it; tap "Me" to follow again.
   let mapFollow = true, meMark = null;
   function followMe() {
-    if (!map || !lastFix || !window.L) return;
-    const ll = [lastFix.lat, lastFix.lon];
-    if (!meMark) meMark = window.L.marker(ll, { icon: mk("me", "", 18), zIndexOffset: 3000 }).bindTooltip("You");
-    meMark.setLatLng(ll); if (!mapLayers.me.hasLayer(meMark)) meMark.addTo(mapLayers.me);
-    if (mapFollow && !document.hidden && (cadTab === "map" || cadTab === "home")) map.setView(ll, Math.max(map.getZoom(), 13), { animate: true });
+    if (!map || !mapReady || !lastFix) return;
+    const ll = [lastFix.lon, lastFix.lat];
+    if (!meMark) { meMark = new window.maplibregl.Marker({ element: mkEl("me", "", 18) }); meMark.getElement().title = "You"; meMark.getElement().style.zIndex = 30; }
+    meMark.setLngLat(ll).addTo(map);
+    if (mapFollow && !document.hidden && (cadTab === "map" || cadTab === "home")) map.easeTo({ center: ll, zoom: Math.max(map.getZoom(), 13), duration: 600 });
   }
   function paintFollow() { const b = $("mapMe"); if (!b) return; b.setAttribute("aria-pressed", String(mapFollow)); b.lastChild.textContent = mapFollow ? "Following" : "Me"; }
   $("mapMe").addEventListener("click", () => {
@@ -2141,69 +2173,68 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   let mapBusy = false;
   // Redraw calls and units whenever new CAD data arrives (the map may open before the first CAD load).
   let mapDrawnAt = 0;
-  window.addEventListener("imap:cad", () => { if (map && (cadTab === "map" || cadTab === "home") && Date.now() - mapDrawnAt > 15000) { mapDrawnAt = Date.now(); mapDraw(); } });
+  window.addEventListener("imap:cad", () => { if (map && mapReady && (cadTab === "map" || cadTab === "home") && Date.now() - mapDrawnAt > 15000) { mapDrawnAt = Date.now(); mapDraw(); } });
   async function mapDraw() {
-    if (!map || mapBusy || !me) return;
+    if (!map || !mapReady || mapBusy || !me) return;
     mapBusy = true;
-    const L = window.L, bounds = [];
+    const bounds = [];
     const where = c => [c.road, c.dir, c.mp != null ? `MM ${c.mp}` : null].filter(Boolean).join(" · ");
     let nInc = 0, nCad = 0, nUnit = 0, step = "incidents";
     try {
       // 1) Incidents with their own coordinates — instant.
-      mapLayers.inc.clearLayers();
+      clearMarks("inc");
       for (const [set, cls] of [[lists.mine, "inc"], [lists.maybe, "warn"], [lists.other, "warn"]]) for (const c of set) {
         const lat = +c.lat, lon = +c.lon;
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || !lat) continue;
         const k = c.kind || "crash", severe = set === lists.mine && ["crash", "fire"].includes(k);
         const cam = (c.cams || []).find(x => safeUrl(x.img));
         const nav = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
-        L.marker([lat, lon], { icon: mk(severe ? "inc" : cls, "!", severe ? 26 : 22), zIndexOffset: severe ? 1000 : 0 })
-          .bindPopup(`<b>${esc(KINDS[k] || "Incident")}</b><div class="muted">${esc(where(c))}</div><div style="margin-top:6px">${esc(String(c.desc || "").slice(0, 160))}</div>${cam ? `<img src="${esc(bust(cam.img))}" alt="">` : ""}<div class="pp"><a href="${nav}" target="_blank" rel="noopener">Navigate</a>${cam ? `<button type="button" class="live" data-img="${esc(cam.img)}" data-name="${esc(cam.name)}">Camera</button>` : ""}</div>`)
-          .addTo(mapLayers.inc);
+        addMark("inc", [lat, lon], severe ? "inc" : cls, "!", severe ? 26 : 22,
+          `<b>${esc(KINDS[k] || "Incident")}</b><div class="muted">${esc(where(c))}</div><div style="margin-top:6px">${esc(String(c.desc || "").slice(0, 160))}</div>${cam ? `<img src="${esc(bust(cam.img))}" alt="">` : ""}<div class="pp"><a href="${nav}" target="_blank" rel="noopener">Navigate</a>${cam ? `<button type="button" class="live" data-img="${esc(cam.img)}" data-name="${esc(cam.name)}">Camera</button>` : ""}</div>`, severe ? 5 : 1);
         bounds.push([lat, lon]); nInc++;
       }
-      mapLayers.me.clearLayers();
-      meMark = null; followMe();
+      followMe();
       const note = extra => { $("mapNote").textContent = `${nCad} call${nCad === 1 ? "" : "s"} · ${nUnit} unit${nUnit === 1 ? "" : "s"} on the map · ${nInc} DriveNC incident${nInc === 1 ? "" : "s"}${lastData?.stale ? " · not live" : ""}${extra || ""}${$("mapNote").dataset.traffic || ""}`; };
       note(" · placing calls…");
       // 2) Open CAD calls, placed at their mile marker.
       step = "CAD calls";
-      const cadMarks = [];
-      await Promise.all((cadData?.items || []).filter(x => !cadClosed(x)).map(async x => {
-        const pt = await mmPoint(x.road, x.mp); if (!pt) return;
-        cadMarks.push(L.marker(pt, { icon: mk("cad", "C", 22) }).bindPopup(`<b>#${esc(x.no)} · ${esc(x.type || "Call")}</b>${x.cam?.img ? `<img src="${esc(bust(x.cam.img))}" alt=""><div class="muted">${esc(x.cam.name || "NCDOT camera")}</div>` : ""}<div class="muted">${esc(where(x))}</div><div style="margin-top:4px">${esc((x.units || []).map(u => "P-" + u).join(", ") || "Unassigned")} · ${esc(x.status || "")}</div><div class="pp"><button type="button" data-opencad="${esc(x.no)}">Open call</button></div>`));
+      const cadPts = (await Promise.all((cadData?.items || []).filter(x => !cadClosed(x)).map(async x => [x, await mmPoint(x.road, x.mp)]))).filter(([, p]) => p);
+      clearMarks("cad");
+      for (const [x, pt] of cadPts) {
+        addMark("cad", pt, "cad", "C", 22, `<b>#${esc(x.no)} · ${esc(x.type || "Call")}</b>${x.cam?.img ? `<img src="${esc(bust(x.cam.img))}" alt=""><div class="muted">${esc(x.cam.name || "NCDOT camera")}</div>` : ""}<div class="muted">${esc(where(x))}</div><div style="margin-top:4px">${esc((x.units || []).map(u => "P-" + u).join(", ") || "Unassigned")} · ${esc(x.status || "")}</div><div class="pp"><button type="button" data-opencad="${esc(x.no)}">Open call</button></div>`, 6);
         bounds.push(pt); nCad++;
-      }));
-      mapLayers.cad.clearLayers(); cadMarks.forEach(m => m.addTo(mapLayers.cad));
+      }
       // 2b) Units signed into the app with GPS on, placed at the mile marker their phone last reported.
       step = "units";
       try {
         const [uj, sj] = await Promise.all([
           fetch(`${API_BASE}/api/units`, { cache: "no-store" }).then(r => r.json()),
           fetch(`${API_BASE}/api/unit-status`, { cache: "no-store" }).then(r => r.json()).catch(() => ({}))]);
-        const unitMarks = [];
-        await Promise.all((uj.units || []).filter(u => u.pos?.road && u.pos.mp != null).map(async u => {
-          const pt = await mmPoint(u.pos.road, u.pos.mp); if (!pt) return;
+        const ups = (await Promise.all((uj.units || []).filter(u => u.pos?.road && u.pos.mp != null).map(async u => [u, await mmPoint(u.pos.road, u.pos.mp)]))).filter(([, p]) => p);
+        clearMarks("unit");
+        for (const [u, pt] of ups) {
           const st = sj?.units?.[u.unit]?.status || (u.call?.open ? "On call" : "Available");
           const cls = { "On call": "uoncall", Available: "uavail", Lunch: "ulunch", "Out of service": "uoos" }[st] || "uunk";
           const mins = Math.round((Date.now() - u.pos.at) / 60000);
-          unitMarks.push(L.marker(pt, { icon: mk("unit " + cls, esc(u.unit), 30), zIndexOffset: 2000 })
-            .bindPopup(`<b>P-${esc(u.unit)} · ${esc(st)}</b><div class="muted">${esc(where(u.pos))}${u.pos.zone ? " · " + esc(u.pos.zone) : ""}</div><div class="muted">GPS ${mins < 1 ? "just now" : mins + " min ago"}</div>${u.call?.open ? `<div class="pp"><button type="button" data-opencad="${esc(u.call.no)}">Open call #${esc(u.call.no)}</button></div>` : ""}`));
+          addMark("unit", pt, "unit " + cls, esc(u.unit), 30, `<b>P-${esc(u.unit)} · ${esc(st)}</b><div class="muted">${esc(where(u.pos))}${u.pos.zone ? " · " + esc(u.pos.zone) : ""}</div><div class="muted">GPS ${mins < 1 ? "just now" : mins + " min ago"}</div>${u.call?.open ? `<div class="pp"><button type="button" data-opencad="${esc(u.call.no)}">Open call #${esc(u.call.no)}</button></div>` : ""}`, 10);
           bounds.push(pt); nUnit++;
-        }));
-        mapLayers.unit.clearLayers(); unitMarks.forEach(m => m.addTo(mapLayers.unit));
+        }
       } catch {}
       // 3) Your zones as lines along the highway (first time only).
       step = "zones";
       if (!mapFitted) {
-        mapLayers.zones.clearLayers();
-        await Promise.all(routeInfo().rs.flatMap(r => r.seg.map(async ([road, a, b]) => {
+        const feats = (await Promise.all(routeInfo().rs.flatMap(r => r.seg.map(async ([road, a, b]) => {
           const signs = (await roadSigns(road, a, b)).filter(x => x.SignMP >= Math.min(a, b) && x.SignMP <= Math.max(a, b));
-          if (signs.length > 1) { const ll = signs.map(x => [x.Latitude, x.Longitude]); L.polyline(ll, { color: "#3b82f6", weight: 6, opacity: .55 }).bindTooltip(zoneName(r) || r.label).addTo(mapLayers.zones); bounds.push(...ll); }
-        })));
+          if (signs.length < 2) return null;
+          const ll = signs.map(x => [x.Latitude, x.Longitude]); bounds.push(...ll);
+          return { type: "Feature", properties: { name: zoneName(r) || r.label }, geometry: { type: "LineString", coordinates: ll.map(([la, lo]) => [lo, la]) } };
+        })))).filter(Boolean);
+        map.getSource("zones")?.setData({ type: "FeatureCollection", features: feats });
         if (mapFollow && lastFix) { followMe(); mapFitted = true; }
-        else if (bounds.length) { map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 }); mapFitted = true; }
-        else if (lastFix) map.setView([lastFix.lat, lastFix.lon], 11);
+        else if (bounds.length) {
+          const lons = bounds.map(p => p[1]), lats = bounds.map(p => p[0]);
+          map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 30, maxZoom: 12, duration: 0 }); mapFitted = true;
+        } else if (lastFix) map.jumpTo({ center: [lastFix.lon, lastFix.lat], zoom: 11 });
       }
       note("");
       // 4) Cameras (only when switched on: there are a lot of them).
@@ -2211,12 +2242,10 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
         step = "cameras";
         const seen = new Set(), list = [];
         for (const z of (await camsLoad())?.zones || []) for (const k of z.cams) if (!seen.has(k.name)) { seen.add(k.name); list.push(k); }
-        const marks = (await Promise.all(list.map(async k => {
-          const pt = await mmPoint(k.road, k.mp); if (!pt) return null;
-          return L.marker(pt, { icon: mk("cam", "", 14) }).bindPopup(`<b>${esc(k.road)} ${esc(k.dir)} · MM ${esc(k.mp)}</b><div class="muted">${esc(k.name)}</div><img src="${esc(bust(k.img))}" alt=""><div class="pp"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">Full screen</button>${k.dn ? `<a href="${esc(k.dn)}" target="_blank" rel="noopener">DriveNC</a>` : ""}</div>`);
-        }))).filter(Boolean);
-        mapLayers.cam.clearLayers(); marks.forEach(m => m.addTo(mapLayers.cam));
-        note(` · ${marks.length} cameras`);
+        const cps = (await Promise.all(list.map(async k => [k, await mmPoint(k.road, k.mp)]))).filter(([, p]) => p);
+        clearMarks("cam");
+        for (const [k, pt] of cps) addMark("cam", pt, "cam", "", 14, `<b>${esc(k.road)} ${esc(k.dir)} · MM ${esc(k.mp)}</b><div class="muted">${esc(k.name)}</div><img src="${esc(bust(k.img))}" alt=""><div class="pp"><button type="button" class="live" data-img="${esc(k.img)}" data-name="${esc(k.name)}">Full screen</button>${k.dn ? `<a href="${esc(k.dn)}" target="_blank" rel="noopener">DriveNC</a>` : ""}</div>`, 0);
+        note(` · ${cps.length} cameras`);
       }
     } catch (e) { $("mapNote").textContent = `Map couldn't draw ${step}: ${String(e?.message || e).slice(0, 100)}`; }
     mapBusy = false;

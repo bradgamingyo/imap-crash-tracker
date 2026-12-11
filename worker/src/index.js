@@ -496,7 +496,7 @@ export default {
       const res = (await env.KV.get("asrres", "json")) || {};
       const now = Math.floor(Date.now() / 1000);
       const jobs = !ASR_PRIMARY ? [] : (st.queue || []).filter(q => IMAP_DISPATCH.has(q.groupId) && !res[q.id] && now - q.ts < 1800).map(q => ({ id: q.id, url: q.url, dur: q.duration }));
-      return new Response(JSON.stringify({ jobs, units: Object.keys(st.onduty?.units || {}), sleep: !ASR_PRIMARY ? 600 : jobs.length ? 1 : (wk && m >= 5 * 60 + 15 && m < 21 * 60 + 45 ? 3 : 60) }), { headers: cors });
+      return new Response(JSON.stringify({ jobs, units: Object.keys(st.onduty?.units || {}), sleep: !ASR_PRIMARY ? 600 : jobs.length ? 1 : (wk && m >= 5 * 60 + 5 && m < 21 * 60 + 55 ? 3 : 60) }), { headers: cors });
     }
     if (url.pathname === "/api/sup-set" && req.method === "POST") {
       // Change the supervisor code. Needs the current supervisor token (or the old v1 code, once, to move over).
@@ -1844,7 +1844,7 @@ async function sendPush(env, sub, msg) {
 // ---------- Broadcastify ----------
 const BCFY_API = "https://api.bcfy.io";
 // Scanner calls are only pulled during weekday shift hours (Eastern) to keep the metered cost down.
-const BCFY_HOURS = { start: "05:30", end: "21:30" };
+const BCFY_HOURS = { start: "05:20", end: "21:40" };
 function bcfyOnShift(now = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(now).map(x => [x.type, x.value]));
@@ -2052,7 +2052,7 @@ async function bcfyPoll(env) {
 }
 async function bcfyPollOnce(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
-  if (!bcfyOnShift()) return "off shift (weekdays 5:30 AM–9:30 PM)";
+  if (!bcfyOnShift()) return "off shift (weekdays 5:20 AM–9:40 PM)";
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   const st = (await env.KV.get("bcfy", "json")) || {};
   let dirty = false;   // free KV plan allows ~1,000 saves a day, so only save when something changed

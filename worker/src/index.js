@@ -2990,6 +2990,17 @@ async function radioIds(env, notes, extra = []) {
     if (!rid || !unit) return;
     const e = (rids[String(rid)] ||= { c: {}, first: at });
     e.c[unit] = (e.c[unit] || 0) + 1; e.last = at; changed = true;
+    // A radio can change hands (an operator leaves and the radio goes to someone else). When its last 5 self-IDs
+    // in a row all name the same unit and that isn't who the radio is counted as, it becomes that unit's radio
+    // now (old counts dropped, kept in e.prev for the record). Driver radios are never locked; only the dispatch
+    // consoles are fixed. The shared 363/360 truck radio is left alone (it is two units by design).
+    e.recent = [...(e.recent || []), unit].slice(-5);
+    const shared = e.c[SHARED_TRUCK.am] && e.c[SHARED_TRUCK.pm] && [SHARED_TRUCK.am, SHARED_TRUCK.pm].includes(unit);
+    const top = Object.entries(e.c).sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (!DISPATCH_RADIOS[String(rid)] && !shared && e.recent.length === 5 && e.recent.every(u => u === unit) && top !== unit) {
+      e.prev = [...(e.prev || []), { c: { ...e.c, [unit]: e.c[unit] - 5 }, until: at }].slice(-3);
+      e.c = { [unit]: 5 }; e.changedAt = at;
+    }
   };
   for (const x of extra) learn(x.rid, x.unit, x.at);
   for (const n of notes.sort((a, b) => a.at - b.at)) {

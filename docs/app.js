@@ -1033,6 +1033,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       ${x.plate?.plate ? `<div class="meta"><span>🔖 10-28: <b style="color:#fff;letter-spacing:.06em">${esc([x.plate.state, x.plate.plate].filter(Boolean).join(" "))}</b></span></div>` : ""}
       ${(x.codes || []).length ? `<div class="r5">${x.codes.map(n => `<b>10-${n}</b> ${esc(TEN_CODES[n] || "")}`).join(" · ")}</div>` : ""}
       ${x.outcome ? `<div class="meta" style="color:#86efac">✔ ${esc(x.outcome)}</div>` : ""}
+      ${x.summary?.text ? `<div class="meta" style="color:#cbd5e1;display:block">📝 <b>Summary:</b> ${esc(x.summary.text)}</div>` : ""}
       ${x.autoClosed ? `<div class="meta" style="color:#fbbf24">⏱ Closed due to inactivity${x.autoClosed.why ? ` — AI: ${esc(x.autoClosed.why)}` : ""}</div>` : ""}
       <div class="lastup">Last radio ${esc(t(last.at || x.upd))}${x.log.length > 1 ? ` · ${x.log.length} transmissions` : ""}<br><q>${esc(last.text || "")}</q></div>
     </summary></details>${!/^(clear|completed|cancelled|closed)$/i.test(x.status || "") && !String(x.no).startsWith("TEST") ? `<button type="button" class="cadclear" data-cadclear="${esc(x.no)}">✓ Clear call</button>` : ""}${main ? `<div class="cplay"><button type="button" class="aplay${cadAu.dataset.url === main && !cadAu.paused ? " on" : ""}" data-au="${esc(main)}">${cadAu.dataset.url === main && !cadAu.paused ? "⏸ Stop" : "▶ Play"}</button><span>${x.log.length > 1 ? "Latest call" : "Dispatch call"} · ${esc(t(last.at))}</span></div>` : ""}</div>`;

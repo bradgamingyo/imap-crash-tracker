@@ -2362,6 +2362,7 @@ async function bcfyPollOnce(env) {
   if (notes.length) await cadAdd(env, notes);
   if (notes.length || dutyEv.length) await unitStatusUpdate(env, notes, dutyEv).catch(e => { st.log = [`${new Date().toISOString()} unitstatus ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   if (new Date().getSeconds() < 12) await cadAutoClose(env).catch(e => { st.log = [`${new Date().toISOString()} autoclose ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
+  if (new Date().getSeconds() >= 30 && new Date().getSeconds() < 45 && !aiOut) await cadSummaries(env, H).catch(e => { st.log = [`${new Date().toISOString()} summary ${String(e?.message || e).slice(0, 120)}`, ...(st.log || [])].slice(0, 10); dirty = true; });
   // Radio Activity: every IMAP transmission, with what became of it.
   for (const n of notes) rlog.push({ id: n.id, at: n.at, dur: n.dur, url: n.url, text: n.text, units: n.units, road: n.road, dir: n.dir, mp: n.mp, veh: n.veh,
     zones: n.zones, kind: n.kind || "", conf: n.ai?.confidence ?? null, ai: n.ai || null, status: n.result?.status || "chatter", cad: n.result?.no, rid: n.rid ?? null, eng: n.eng,
@@ -2844,6 +2845,48 @@ const mpFitsAny = (road, mp) => ALL_ROUTES.some(r => r.seg.some(([rd, a, b]) => 
 // or the updates went to another call. Its finding goes in the call's notes. Runs inside the radio check
 // (same lock as the CAD updates, so nothing overwrites anything).
 const CAD_IDLE_MIN = 45;
+// Call summaries (Cloudflare Workers AI, free daily allowance): a few sentences written once a call is closed
+// (2 minutes after its last update, so late details make it in). Facts from the call's own radio log only.
+// A call that reopens and closes again gets a new summary. Small model on purpose: ~15 of the 10,000 free daily
+// "neurons" per call, so it never crowds out the Whisper backup that shares the allowance.
+const SUMMARY_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
+let summaryPauseUntil = 0;
+async function cadSummaries(env, H = {}) {
+  if (!env.AI || Date.now() < summaryPauseUntil) return;
+  const now = Math.floor(Date.now() / 1000);
+  const cad = (await env.KV.get("imapcad", "json")) || {};
+  const view = cadWithEdits(cadWithClears(cad, await env.KV.get("cadclears", "json")), await env.KV.get("cadedits", "json"));
+  const todo = (view.items || []).filter(x => CAD_CLOSED.has(x.status) && !String(x.no).startsWith("TEST") && (x.log || []).length &&
+    now - x.upd > 120 && now - x.upd < 6 * 3600 && (!x.summary || x.upd > (x.summary.upd || 0) + 60)).slice(0, 2);
+  if (!todo.length) return;
+  const tm = s => new Date(s * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  let changed = false;
+  for (const x of todo) {
+    const facts = { call: x.no, type: x.type || "", units: (x.units || []).map(u => "P-" + u), location: [x.road, x.dir, x.mp != null ? "mile marker " + x.mp : ""].filter(Boolean).join(" "),
+      vehicle: x.veh || "", plate: x.plate?.plate ? [x.plate.state, x.plate.plate].filter(Boolean).join(" ") : "", final_status: x.status, outcome: x.outcome || "",
+      closed_for_inactivity: !!x.autoClosed, opened: tm(x.at), last_update: tm(x.upd) };
+    const log = (x.log || []).slice(0, 30).map(l => `${tm(l.at)}${l.status ? " [" + l.status + "]" : ""}: ${String(l.text || "").slice(0, 220)}`).join("\n");
+    const messages = [
+      { role: "system", content: "You write the closing summary of an NCDOT IMAP (Incident Management Assistance Patrol) CAD call for a supervisor. Radio lines are machine transcripts and may be garbled. " +
+        "Write 2 to 4 plain sentences: what the call was, where, which unit(s), key times (dispatched/arrived/cleared when stated), and how it ended. " +
+        "Use ONLY the facts and radio lines given. Never invent units, locations, times, vehicles or outcomes; if something isn't stated, leave it out. " +
+        "If the call was closed for inactivity, say no clear was heard on the radio. 10-codes: 10-8 clear/in service, 10-17 en route, 10-23 on scene, 10-24 completed, 10-22 cancelled, 10-28 plate, 10-50 crash, 10-51 wrecker, 10-63 debris, 10-78 abandoned vehicle, 10-82 disabled motorist. Answer with the summary only." },
+      { role: "user", content: `Call facts: ${JSON.stringify(facts)}\nRadio log:\n${log}` }];
+    try {
+      const out = await env.AI.run(SUMMARY_MODEL, { messages, max_tokens: 220, temperature: 0 });
+      const text = String(out?.response || "").replace(/\s+/g, " ").trim().slice(0, 700);
+      if (!text) continue;
+      const item = (cad.items || []).find(y => y.no === x.no); if (!item) continue;
+      item.summary = { text, at: now, upd: x.upd, by: "Cloudflare AI" };
+      changed = true; H.summaries = (H.summaries || 0) + 1;
+    } catch (e) {
+      const msg = String(e?.message || e);
+      summaryPauseUntil = Date.now() + (/neuron|4006|daily free allocation|Workers Paid/i.test(msg) ? 6 * 3600000 : 10 * 60000);
+      throw e;
+    }
+  }
+  if (changed) await env.KV.put("imapcad", JSON.stringify(cad));
+}
 async function cadAutoClose(env) {
   const now = Math.floor(Date.now() / 1000);
   let cad = (await env.KV.get("imapcad", "json")) || {};

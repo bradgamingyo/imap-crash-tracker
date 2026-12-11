@@ -2856,6 +2856,8 @@ const mpFitsAny = (road, mp) => ALL_ROUTES.some(r => r.seg.some(([rd, a, b]) => 
 // or the updates went to another call. Its finding goes in the call's notes. Runs inside the radio check
 // (same lock as the CAD updates, so nothing overwrites anything).
 const CAD_IDLE_MIN = 45;
+// Turned off 12/11 at the supervisor's request: calls stay open until a unit clears them on the radio or someone clears them in the app.
+const CAD_AUTOCLOSE = false;
 // Call summaries (Cloudflare Workers AI, free daily allowance): a few sentences written once a call is closed
 // (2 minutes after its last update, so late details make it in). Facts from the call's own radio log only.
 // A call that reopens and closes again gets a new summary. Small model on purpose: ~15 of the 10,000 free daily
@@ -2899,6 +2901,7 @@ async function cadSummaries(env, H = {}) {
   if (changed) await env.KV.put("imapcad", JSON.stringify(cad));
 }
 async function cadAutoClose(env) {
+  if (!CAD_AUTOCLOSE) return;
   const now = Math.floor(Date.now() / 1000);
   let cad = (await env.KV.get("imapcad", "json")) || {};
   if (!cad.items?.length) return;

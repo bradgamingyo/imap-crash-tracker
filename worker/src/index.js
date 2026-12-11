@@ -1378,7 +1378,6 @@ const PATROL_EVERY_MIN = 10;
 const PATROL_MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite"];
 const PATROL_PER_REQ = 10;
 const PATROL_TTL_MIN = 30;            // a camera sighting stays on the board this long
-const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-flash-latest"];
 let geminiModel = null;               // the first model name that works, remembered while the worker stays warm
 
 // Sun height above the horizon (degrees) at a place, now. Simple NOAA formula, plenty for "is it daylight".

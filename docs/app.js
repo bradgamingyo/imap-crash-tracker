@@ -2037,7 +2037,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const SAT = "https://server.arcgisonline.com/ArcGIS/rest/services/";
       const sat = [window.L.tileLayer(`${SAT}World_Imagery/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, attribution: "Imagery &copy; Esri, Maxar, Earthstar Geographics" }),
                    window.L.tileLayer(`${SAT}Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, zIndex: 3, opacity: .75 }),
-                   window.L.tileLayer(`${SAT}Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, zIndex: 4 })];
+                   window.L.tileLayer(`${SAT}Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 19, maxNativeZoom: 18, zIndex: 6 })];
       const tiles = window.L.tileLayer(`${ESRI}World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16, attribution: "Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors" });
       const labels = window.L.tileLayer(`${ESRI}World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, { maxZoom: 16, zIndex: 3 });
       const dark = [tiles, labels];
@@ -2083,7 +2083,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
             return tile;
           },
         });
-        mapLayers.traffic = new Traffic({ minZoom: 9, maxZoom: 19, zIndex: 2, opacity: 1, updateWhenIdle: true, keepBuffer: 1, attribution: "Traffic &copy; TomTom" });
+        mapLayers.traffic = new Traffic({ minZoom: 9, maxZoom: 19, zIndex: 5, opacity: 1, updateWhenIdle: true, keepBuffer: 1, attribution: "Traffic &copy; TomTom" });
       }
       if (mapLayers.traffic && mapOn.traffic) mapLayers.traffic.addTo(map);
       setInterval(() => { if (mapLayers.traffic && mapOn.traffic && !document.hidden && (cadTab === "map" || cadTab === "home")) mapLayers.traffic.redraw(); }, 300000);

@@ -223,7 +223,9 @@ export default {
     if (url.pathname === "/api/crashes") {
       const state = (await env.KV.get("state", "json")) || { crashes: [], checked: 0 };
       // Public list: just the crashes and when we last checked.
-      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, notes: state.notes || [] }), { headers: cors });
+      // An announcement every driver has to tap OK on (set by a supervisor; shown once per phone).
+      const notice = await env.KV.get("notice", "json").catch(() => null);
+      return new Response(JSON.stringify({ crashes: state.crashes, checked: state.checked, sources: state.sources, notes: state.notes || [], ...(notice?.text ? { notice } : {}) }), { headers: cors });
     }
     if (url.pathname === "/api/cad-clear" && req.method === "POST") {
       // A driver marks a CAD call clear from the app. Kept in its own small list (so the scanner, which
@@ -804,6 +806,15 @@ export default {
           if (ch) await env.KV.put("cadedits", JSON.stringify(ed));
         }
         return new Response(`#${x.no} ${x.type} ${x.road} ${x.dir} ${x.mp} ${x.status} zones=${(x.zones || []).join(",")}`);
+      }
+      if (fmt === "notice") {
+        // Announcement for every driver (must tap OK). text= sets a new one; clear=1 takes it down.
+        if (url.searchParams.get("clear")) { await env.KV.put("notice", JSON.stringify({})); return new Response("notice cleared"); }
+        const text = String(url.searchParams.get("text") || "").replace(/[<>]/g, "").slice(0, 600);
+        if (!text) return new Response(JSON.stringify(await env.KV.get("notice", "json")));
+        const n = { id: `n${Date.now()}`, title: String(url.searchParams.get("title") || "Notice").replace(/[<>]/g, "").slice(0, 80), text, at: Math.floor(Date.now() / 1000) };
+        await env.KV.put("notice", JSON.stringify(n));
+        return new Response(`notice ${n.id} set: ${n.title} — ${n.text}`);
       }
       if (fmt === "cadmove") {
         // One-off repair: move single transmissions (said at `at` ±2 s, epoch seconds; comma list) from call `no` to call `into`.

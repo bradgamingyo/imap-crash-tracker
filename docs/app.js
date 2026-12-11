@@ -262,6 +262,19 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
   // One failed check isn't an outage: try again right away, and only show the bar after two checks in a row fail.
   // The bar says why (server error code, timeout, or no answer) so a real outage can be traced.
   let netFails = 0, netWhy = "";
+  // Supervisor announcement: a pop-up that stays until the driver taps OK (once per phone per announcement).
+  function showNotice(n) {
+    if (!n?.id || !n.text || store.get("imapct.notice") === n.id || $("noticeBox")) return;
+    const box = document.createElement("div");
+    box.id = "noticeBox"; box.setAttribute("role", "alertdialog");
+    box.style.cssText = "position:fixed;inset:0;z-index:95;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;padding:20px";
+    box.innerHTML = `<div style="background:#0f172a;color:#fff;border:2px solid #f59e0b;border-radius:16px;max-width:420px;width:100%;padding:20px;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,.6)">
+      <div style="font-size:30px">📢</div><h2 style="margin:6px 0 10px;font-size:20px">${esc(n.title || "Notice")}</h2>
+      <p style="margin:0 0 18px;font-size:16px;line-height:1.45;white-space:pre-line">${esc(n.text)}</p>
+      <button type="button" style="background:#f59e0b;color:#000;font-weight:800;font-size:17px;border:0;border-radius:12px;padding:12px 40px">OK</button></div>`;
+    box.querySelector("button").addEventListener("click", () => { store.set("imapct.notice", n.id); box.remove(); });
+    document.body.appendChild(box);
+  }
   async function fetchCrashes() {
     let last = null;
     for (let i = 0; i < 2; i++) {
@@ -281,6 +294,7 @@ const VAPID_PUBLIC = "BNjjx28kikzySU7GndCFOYcwjuOJX9wWzhlhHMv2kGe_NHVWGDp6RXMHxj
       const [r, extra] = await Promise.all([fetchCrashes(), pushedCrashes()]);
       netFails = 0; netWhy = "";
       const data = await r.json();
+      try { showNotice(data.notice); } catch {}
       const have = new Set((data.crashes || []).map(c => String(c.id)));
       for (const c of extra) if (!have.has(String(c.id)) && Date.now() - (c.at || 0) < 5 * 60000) data.crashes = [...(data.crashes || []), { cams: [], nearby: [], routes: [], possible: [], ...c }];
       lastGood = data; lastGoodAt = Date.now(); offline = false; paintNet();

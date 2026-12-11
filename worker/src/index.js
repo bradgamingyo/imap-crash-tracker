@@ -991,6 +991,12 @@ async function poll(env, opt = {}) {
   await locate(flow.events);
   const crashes = raw.map(ev => matchEvent(ev, locs[String(ev.ID)]));
   for (const c of crashes) if (flow.backs?.[String(c.id)]) c.flow = flow.backs[String(c.id)];   // TomTom slowdown behind it
+  // A unit called out at a scanner / camera alert's spot after it went up: the alert goes onto that unit's CAD call
+  // and comes off the board (cleared for everyone, like "No incident found", noted as claimed by the unit).
+  try {
+    const claimed = await claimAlerts(env, crashes);
+    for (let i = crashes.length - 1; i >= 0; i--) if (claimed.has(crashes[i].id)) crashes.splice(i, 1);
+  } catch {}
   // Fatalities warn every zone in the area, not just the zone it's on.
   crashes.forEach((c, i) => {
     if (c.fatal) c.entrap = false;   // fatality is the higher level
@@ -2918,6 +2924,39 @@ async function cadSummaries(env, H = {}) {
     }
   }
   if (changed) await env.KV.put("imapcad", JSON.stringify(cad));
+}
+async function claimAlerts(env, crashes) {
+  const out = new Set();
+  const cand = crashes.filter(c => /^(scan|cam)-/.test(c.id) && c.road && c.mp != null && Number.isFinite(+c.mp));
+  if (!cand.length) return out;
+  const cad = (await env.KV.get("imapcad", "json")) || {};
+  const now = Math.floor(Date.now() / 1000);
+  const open = (cad.items || []).filter(x => !CAD_CLOSED.has(x.status) && (x.units || []).length && x.road && x.mp != null && now - x.upd < 3600);
+  if (!open.length) return out;
+  const tm = s => new Date(s).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+  const claims = []; let changed = false;
+  for (const c of cand) {
+    const road = ALIASES[c.road] || c.road, dir = String(c.dir || "").toLowerCase();
+    const x = open.find(x => (ALIASES[x.road] || x.road) === road && Math.abs(+x.mp - +c.mp) <= 1.5
+      && (!x.dir || !dir || x.dir.toLowerCase() === dir)
+      && x.at * 1000 >= (c.reported || 0) - 10 * 60000);   // the unit called it in after the alert went up (10 min grace)
+    if (!x) continue;
+    x.alerts ||= [];
+    if (!x.alerts.some(a => a.id === c.id)) {
+      const what = String(c.summary || c.desc || KINDS[c.kind] || "").replace(/\s+/g, " ").slice(0, 160);
+      x.alerts.push({ id: c.id, source: c.source, kind: c.kind, desc: what, reported: Math.floor((c.reported || 0) / 1000), at: now });
+      x.log.push({ at: now, app: true, text: `${c.source} alert at this spot (${tm(c.reported || Date.now())}) added to this call: ${what} — alert taken down, P-${x.units[0]} is on it.`, url: "", status: "", codes: [] });
+      changed = true;
+    }
+    claims.push({ id: c.id, at: Date.now(), by: `P-${x.units[0]} (#${x.no})` });
+    out.add(c.id);
+  }
+  if (changed) await env.KV.put("imapcad", JSON.stringify(cad));
+  if (claims.length) {
+    const cl = ((await env.KV.get("cleared", "json")) || []).filter(y => Date.now() - y.at < 6 * 3600000 && !claims.some(k => k.id === y.id));
+    await env.KV.put("cleared", JSON.stringify([...cl, ...claims].slice(-200)));
+  }
+  return out;
 }
 async function cadAutoClose(env) {
   if (!CAD_AUTOCLOSE) return;

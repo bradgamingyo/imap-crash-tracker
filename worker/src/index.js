@@ -2174,18 +2174,12 @@ async function bcfyProxy(url, env) {
 
 // ---------- Broadcastify Calls → scanner incidents ----------
 // Fire/EMS dispatch channels only (no police). Group IDs are "{system}-{talkgroup}".
+// 12/11 evening: cut back to fire + IMAP only (Highway Patrol and Winston-Salem PD channels removed to save clips).
 const BCFY_GROUPS = [
   "12693-1200",   // Forsyth County Fire Alarm (pages every Forsyth fire dept, incl. Winston-Salem FD; dispatch with address)
   "12693-1201",   // Forsyth County Fire COMM ("Firecom") — where the location often follows the page
-  "7118-52182",   // NC Highway Patrol Troop E District 4 (Forsyth Co) dispatch, on VIPER
-  "7118-52170",   // NC Highway Patrol Troop D District 2 (Guilford Co) dispatch, on VIPER
   "7118-51830",   // NCDOT IMAP Dispatch Forsyth (IMDspFDR), on VIPER — call notes only (see IMAP_DISPATCH)
-  "7118-52185",   // NC Highway Patrol Troop E District 7 (Yadkin / Davie), on VIPER (2nd request: 5 channels per request)
   "7118-15504",   // Davie County Fire Dispatch (DAVIEFIRE), on VIPER
-  "12693-2000",   // Winston-Salem PD Dispatch Ch. 1 (District 1/4), W-S/Forsyth P25 — added 12/11 at the supervisor's request
-  "12693-2001",   // Winston-Salem PD Dispatch Ch. 2
-  "12693-2002",   // Winston-Salem PD Dispatch Ch. 3
-  "12693-2003",   // Winston-Salem PD Dispatch Ch. 4
 ];
 // IMAP dispatch: not used for crash alerts. When dispatch sends a unit somewhere, the call note is
 // shown on that zone's board (single zones only, not supervisors).
@@ -2200,7 +2194,7 @@ const COUNTY_AREA = { Forsyth: "g1", Guilford: "g2", Davie: "g1" };
 const countyOf = c => BCFY_COUNTY[c?.groupId] || "Forsyth";
 // What Broadcastify charges per call read, worked out from the account: $5.39 for Dec 7–8, 2026 (≈4,700 calls).
 const BCFY_PER_CALL = 0.00115;
-const BCFY_DAILY_MAX = 5000;    // hard stop: calls read per day (≈ $3; raised from 2,500 on 12/11 to make room for WSPD)
+const BCFY_DAILY_MAX = 5000;    // hard stop: calls read per day (≈ $5.75). IMAP radio alone can pass 3,000 a day, so this stays above it
 const BCFY_MAX_PER_RUN = 8;     // transcriptions per 15-second check (Groq: 20 a minute per model, large-v3 then Turbo)
 const SCAN_TTL_MIN = 45;        // scanner incidents drop off after 45 minutes
 // IMAP dispatch speaks differently from fire: callsigns to "Triad", "at the 191" locations, 10-codes, plates read phonetically.

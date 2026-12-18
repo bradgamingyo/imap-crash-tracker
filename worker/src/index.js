@@ -2135,6 +2135,7 @@ async function sendPush(env, sub, msg) {
 const BCFY_API = "https://api.bcfy.io";
 // Scanner calls are only pulled during weekday shift hours (Eastern) to keep the metered cost down.
 const BCFY_HOURS = { start: "05:20", end: "21:40" };
+const BCFY_PAUSED = true;      // Jacob paused the scanner 12/17 (NeMo/Ollama off on the PC) — set false to resume
 function bcfyOnShift(now = new Date()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(now).map(x => [x.type, x.value]));
@@ -2340,6 +2341,7 @@ async function bcfyPoll(env) {
 }
 async function bcfyPollOnce(env) {
   if (!env.BCFY_KID || !env.BCFY_ISS || !env.BCFY_SECRET || !env.AI) return "off (missing settings)";
+  if (BCFY_PAUSED) return "paused (scanner turned off by supervisor)";
   if (!bcfyOnShift()) return "off shift (weekdays 5:20 AM–9:40 PM)";
   const day = new Date().toLocaleDateString("en-US", { timeZone: "America/New_York" });
   const st = (await env.KV.get("bcfy", "json")) || {};
